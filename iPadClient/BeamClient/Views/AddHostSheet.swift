@@ -12,9 +12,6 @@ public struct AddHostSheet: View {
     @State private var directHost: String = ""
     @State private var tailscaleHost: String = ""
     @State private var portText: String = "\(BeamWire.defaultDirectPort)"
-    @State private var relayHost: String = ""
-    @State private var relayPortText: String = "\(BeamWire.defaultRelayPort)"
-    @State private var roomCode: String = ""
     @State private var pin: String = ""
     @State private var connectionMode: ConnectionMode = .auto
     @State private var showQRScanner: Bool = false
@@ -36,9 +33,9 @@ public struct AddHostSheet: View {
                                 .font(.title2)
                                 .foregroundStyle(.blue)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("맥북 QR 코드로 1초 페어링")
+                                Text("맥북 QR 코드로 페어링")
                                     .font(.headline)
-                                Text("IP · Tailscale · 릴레이 · PIN을 자동으로 채웁니다")
+                                Text("집 Wi-Fi · Tailscale 주소와 페어링 정보를 자동 입력합니다")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -52,7 +49,7 @@ public struct AddHostSheet: View {
                 }
 
                 Section("맥북 기본 정보") {
-                    TextField("이름 (예: 내 맥북 프로)", text: $name)
+                    TextField("이름 (예: 내 MacBook Air)", text: $name)
                     SecureField("6자리 페어링 PIN", text: $pin)
                         .keyboardType(.numberPad)
                     Picker("연결 방식", selection: $connectionMode) {
@@ -62,29 +59,17 @@ public struct AddHostSheet: View {
                     }
                 }
 
-                Section("직접 연결 (초저지연 · Tailscale / Wi-Fi / 포트포워딩)") {
-                    TextField("Tailscale IP (예: 100.x.y.z · 외부 추천)", text: $tailscaleHost)
+                Section("연결 주소 (집 Wi-Fi / Tailscale)") {
+                    TextField("집 Wi-Fi IP (예: 192.168.0.10)", text: $directHost)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    TextField("로컬 LAN / DDNS 주소 (예: 192.168.0.10)", text: $directHost)
+                    TextField("Tailscale IP (예: 100.x.y.z · 외부 핫스팟)", text: $tailscaleHost)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    TextField("직접 포트 (기본 47920)", text: $portText)
+                    TextField("포트 (기본 47920)", text: $portText)
                         .keyboardType(.numberPad)
-                }
-
-                Section("BeamRelay 인터넷 중계 (공유기 설정 없이 카페/LTE/5G 접속)") {
-                    TextField("릴레이 서버 주소 (선택)", text: $relayHost)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    TextField("릴레이 포트 (기본 47921)", text: $relayPortText)
-                        .keyboardType(.numberPad)
-                    TextField("방 코드 (예: ABCD-1234)", text: $roomCode)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.characters)
                 }
             }
             .navigationTitle(editingHost == nil ? "맥북 추가" : "맥북 설정 편집")
@@ -96,7 +81,7 @@ public struct AddHostSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("저장") { saveHost() }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty ||
-                                  (directHost.isEmpty && tailscaleHost.isEmpty && relayHost.isEmpty))
+                                  (directHost.isEmpty && tailscaleHost.isEmpty))
                 }
             }
             .onAppear(perform: populateInitialValues)
@@ -107,9 +92,6 @@ public struct AddHostSheet: View {
                     directHost = payload.directHost
                     tailscaleHost = payload.tailscaleHost ?? ""
                     portText = "\(payload.port)"
-                    relayHost = payload.relayHost ?? ""
-                    relayPortText = "\(payload.relayPort ?? BeamWire.defaultRelayPort)"
-                    roomCode = payload.roomCode ?? ""
                     pin = payload.pin
                     connectionMode = .auto
                 }
@@ -124,9 +106,6 @@ public struct AddHostSheet: View {
         directHost = h.directHost
         tailscaleHost = h.tailscaleHost
         portText = "\(h.port)"
-        relayHost = h.relayHost
-        relayPortText = "\(h.relayPort)"
-        roomCode = h.roomCode
         connectionMode = h.connectionMode
         pin = KeychainStore.load(account: KeychainStore.pinKey(for: h.id)) ?? ""
     }
@@ -139,9 +118,6 @@ public struct AddHostSheet: View {
             directHost: directHost.trimmingCharacters(in: .whitespaces),
             tailscaleHost: tailscaleHost.trimmingCharacters(in: .whitespaces),
             port: UInt16(portText) ?? BeamWire.defaultDirectPort,
-            relayHost: relayHost.trimmingCharacters(in: .whitespaces),
-            relayPort: UInt16(relayPortText) ?? BeamWire.defaultRelayPort,
-            roomCode: roomCode.trimmingCharacters(in: .whitespaces).uppercased(),
             connectionMode: connectionMode,
             lastConnectedAt: editingHost?.lastConnectedAt
         )

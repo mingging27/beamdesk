@@ -9,11 +9,15 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "[1/4] Building BeamHost & BeamRelay (Release)..."
+SKIP_SIGN=0
+if [ "${1:-}" = "--skip-sign" ]; then
+    SKIP_SIGN=1
+fi
+
+echo "[1/4] Building BeamHost (Release)..."
 cd "$ROOT_DIR"
 BUILD_FLAGS=(${=SWIFT_BUILD_FLAGS:-})
 swift build "${BUILD_FLAGS[@]}" -c release --product BeamHost
-swift build "${BUILD_FLAGS[@]}" -c release --product BeamRelay
 
 echo "[2/4] Assembling BeamDesk Host.app bundle..."
 rm -rf "$APP_BUNDLE"
@@ -86,19 +90,9 @@ func renderIconPNG(px: Int) -> Data {
     return data as Data
 }
 
-// Standard Apple ICNS PNG chunks (16@2x through 512@2x Retina)
 let entries: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("ic11", 32),
-    ("icp6", 64),
-    ("ic12", 64),
-    ("ic07", 128),
-    ("ic13", 256),
-    ("ic08", 256),
-    ("ic14", 512),
-    ("ic09", 512),
-    ("ic10", 1024)
+    ("icp4", 16), ("icp5", 32), ("ic11", 32), ("icp6", 64), ("ic12", 64),
+    ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024)
 ]
 
 var body = Data()
@@ -147,14 +141,32 @@ cat > "$CONTENTS_DIR/Info.plist" << 'PLIST_EOF'
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>iPad BeamDesk 클라이언트와 초저지연 원격 접속 스트리밍 연결을 수립합니다.</string>
+    <string>집 Wi-Fi 또는 Tailscale VPN의 iPad와 저지연 UDP 원격 스트리밍 연결을 수립합니다.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>iPad로 맥북 화면과 시스템 사운드를 실시간 저지연 전송합니다.</string>
+    <string>iPad로 맥북 화면을 실시간 저지연 전송합니다.</string>
 </dict>
 </plist>
 PLIST_EOF
 
-echo "[4/4] Ad-hoc code signing bundle..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+if [ "$SKIP_SIGN" -eq 1 ]; then
+    echo "[4/4] Skipped signing (--skip-sign). Bundle assembled: $APP_BUNDLE"
+    exit 0
+fi
 
-echo "Done! Packaged: $APP_BUNDLE"
+echo "[4/4] Signing with fixed Apple Development certificate..."
+SIGN_ID="${BEAM_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development:/ {print $2; exit}')"
+fi
+
+if [ -z "$SIGN_ID" ]; then
+    echo "ERROR: 유효한 'Apple Development' 코드 서명 인증서를 찾을 수 없습니다." >&2
+    echo "       Xcode → Settings → Accounts → Manage Certificates에서 인증서를 확인하거나 BEAM_SIGN_IDENTITY를 지정하세요." >&2
+    exit 1
+fi
+
+echo "Using signing identity: $SIGN_ID"
+codesign --force --deep --options runtime --sign "$SIGN_ID" "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+echo "Done! Signed & Packaged: $APP_BUNDLE"

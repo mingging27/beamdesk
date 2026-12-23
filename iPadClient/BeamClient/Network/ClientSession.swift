@@ -8,74 +8,84 @@ public enum ClientConnectionState: Equatable {
     case idle
     case connecting(String)
     case authenticating
+    case verifyingUDP(String)
     case connected
     case reconnecting(attempt: Int)
     case failed(String)
 }
 
-/// Complete iPadOS E2EE Dual-Transport Client Session:
-/// - Auto-routes Direct (Tailscale/LAN) -> BeamRelay + UDP Hole Punching -> Auto TCP Fallback
-/// - X25519 + AES-256-GCM mutual authentication + automatic Keychain Trusted Device Token storage
-/// - 0ms XOR-FEC video reassembly -> VideoToolbox -> 120Hz Metal Renderer + Drift-Guarded Audio
-/// - NWPathMonitor seamless Wi-Fi <-> 5G auto-reconnect + Bidirectional Clipboard Sync
+/// Lock-protected hot-path state shared safely between background UDP/TCP network threads and `@MainActor` UI.
+private final class ClientHotPathState: @unchecked Sendable {
+    let lock = NSLock()
+    let reassembler = FrameReassembler()
+    var e2eeSession: E2EESession?
+    var expectedUDPProbeNonce: UInt64 = 0
+    var udpPathVerified: Bool = false
+    var lastKeyframeRequestTime: TimeInterval = 0
+    var framesPresentedWindow: Int = 0
+    var bytesReceivedWindow: Int = 0
+    var latestHostSentFrameID: UInt32 = 0
+    var lastPresentedFrameID: UInt32 = 0
+    var latestWidth: Int = 0
+    var latestHeight: Int = 0
+}
+
+/// iPadOS Client Session cleanly separated from `ClientTransportLayer`.
+/// - UDP-only video streaming (verifies encrypted UDP probe/ack before entering `.connected`; zero TCP video fallback).
+/// - Full Step 1 Measurement HUD (`LatencyMetricsTracker`: click->display p50/p95, no-change exclusions, live pending click wait, stage breakdown, stalls, data usage).
 @MainActor
 public final class ClientSession: ObservableObject {
     @Published public var state: ClientConnectionState = .idle
-    @Published public var telemetry: StreamTelemetry = StreamTelemetry()
+    @Published public var hud: MeasurementHUDSnapshot = MeasurementHUDSnapshot()
     @Published public var hostName: String = ""
     @Published public var displays: [DisplayInfo] = []
-    @Published public var activeConfig: StreamConfig = StreamConfig()
+    @Published public var activeConfig: StreamConfig = StreamConfig.codingDefault()
     @Published public var isAudioMuted: Bool = false {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
     @Published public var clipboardNotice: String? = nil
 
-    public let transformState = ViewportTransformState()
-    public lazy var metalRenderer: MetalVideoRenderer? = MetalVideoRenderer(transformState: transformState)
+    public nonisolated let transformState = ViewportTransformState()
+    public let metalRenderer: MetalVideoRenderer?
 
-    private let videoDecoder = VideoDecoder()
-    private let audioPlayer = AudioDecoderPlayer()
-    private let netQueue = DispatchQueue(label: "com.beamdesk.ipad.net", qos: .userInteractive)
+    private nonisolated let transport: DirectClientTransport
+    private nonisolated let videoDecoder = VideoDecoder()
+    private nonisolated let audioPlayer = AudioDecoderPlayer()
+    private nonisolated let metrics = LatencyMetricsTracker()
+    private nonisolated let hot = ClientHotPathState()
+
     private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "com.beamdesk.ipad.pathmonitor", qos: .utility)
 
-    private let stateLock = NSLock()
-    private var tcpConn: NWConnection?
-    private var udpConn: NWConnection?
-    private var punchUDPConn: NWConnection?
-    private let deframer = TCPPacketDeframer()
-    private let reassembler = FrameReassembler()
-
-    private var e2eeSession: E2EESession?
     private var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
     private var clientNonce: Data = Data()
     private var activeHost: SavedHost?
+    private var activeTargetAddress: String = ""
+    private var activePathKind: TransportPathKind = .homeWiFi
     private var activeAuthSecret: String = ""
     private var clientDeviceID: String = ""
-    private var usingRelay: Bool = false
-    private var usingTCPFallback: Bool = false
-    private var p2pPunched: Bool = false
-    private var receivedAnyUDP: Bool = false
     private var userRequestedDisconnect: Bool = false
     private var reconnectAttempt: Int = 0
 
     private var mouseMoveSeq: UInt32 = 0
-    private var lastKeyframeRequestTime: TimeInterval = 0
+    private var inputIDCounter: UInt32 = 0
     private var lastClipboardHash: String = ""
-    private var decodeMsAvg: Double = 0
-    private var framesRenderedWindow: Int = 0
-    private var bytesReceivedWindow: Int = 0
-    private var lastRTTMs: Double = 0
+    private var latestFPS: Double = 0
+    private var latestBitrateMbps: Double = 0
     private var lastStatsDate = Date()
 
     private var pingTimer: Timer?
     private var abrTimer: Timer?
-    private var udpFallbackCheckTask: Task<Void, Never>?
-    private var relayKeepaliveTimer: Timer?
+    private var hudRefreshTimer: Timer?
+    private var udpVerifyTask: Task<Void, Never>?
     private var autoReconnectEnabled: Bool = true
     private var autoClipboardSyncEnabled: Bool = true
     private var notificationObservers: [NSObjectProtocol] = []
 
-    public init() {
+    public init(transport: DirectClientTransport = DirectClientTransport()) {
+        self.transport = transport
+        self.metalRenderer = MetalVideoRenderer(transformState: transformState)
+        setupTransportCallbacks()
         setupMediaOutputs()
         setupClipboardObservers()
         setupNetworkPathMonitor()
@@ -97,8 +107,9 @@ public final class ClientSession: ObservableObject {
         self.autoReconnectEnabled = settings.autoReconnect
         self.autoClipboardSyncEnabled = settings.autoClipboardSync
         self.reconnectAttempt = 0
+        self.metrics.reset()
+        self.hud = MeasurementHUDSnapshot()
 
-        // Prefer saved 256-bit Trusted Device Token; fall back to 6-digit Pairing PIN on first pair
         if let token = KeychainStore.load(account: KeychainStore.tokenKey(for: host.id)) {
             self.activeAuthSecret = token
         } else if let pin = KeychainStore.load(account: KeychainStore.pinKey(for: host.id)) {
@@ -120,19 +131,20 @@ public final class ClientSession: ObservableObject {
 
         pingTimer?.invalidate(); pingTimer = nil
         abrTimer?.invalidate(); abrTimer = nil
-        relayKeepaliveTimer?.invalidate(); relayKeepaliveTimer = nil
-        udpFallbackCheckTask?.cancel(); udpFallbackCheckTask = nil
+        hudRefreshTimer?.invalidate(); hudRefreshTimer = nil
+        udpVerifyTask?.cancel(); udpVerifyTask = nil
 
-        stateLock.withLock {
-            tcpConn?.cancel(); tcpConn = nil
-            udpConn?.cancel(); udpConn = nil
-            punchUDPConn?.cancel(); punchUDPConn = nil
-            e2eeSession = nil
-            deframer.reset()
-            reassembler.reset()
-            usingTCPFallback = false
-            p2pPunched = false
-            receivedAnyUDP = false
+        transport.disconnect()
+
+        hot.lock.withLock {
+            hot.e2eeSession = nil
+            hot.reassembler.reset()
+            hot.udpPathVerified = false
+            hot.expectedUDPProbeNonce = 0
+            hot.latestHostSentFrameID = 0
+            hot.lastPresentedFrameID = 0
+            hot.framesPresentedWindow = 0
+            hot.bytesReceivedWindow = 0
         }
 
         videoDecoder.reset()
@@ -142,6 +154,11 @@ public final class ClientSession: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = false
             state = .idle
         }
+    }
+
+    public func resetMeasurements() {
+        metrics.reset()
+        refreshHUDSnapshot()
     }
 
     // MARK: - Controls & Input Sending
@@ -156,12 +173,19 @@ public final class ClientSession: ObservableObject {
             }
         }()
 
-        var inner = Data(capacity: 32)
-        inner.append(InnerPayloadType.inputBinary.rawValue)
-        inner.append(event.encode())
+        let inputID: UInt32
+        if event.isMeasurableClickOrKey {
+            inputIDCounter &+= 1
+            if inputIDCounter == 0 { inputIDCounter = 1 }
+            inputID = inputIDCounter
+            metrics.recordInputSent(inputID: inputID)
+        } else {
+            inputID = 0
+        }
 
+        let inner = TrackedInputPacket(inputID: inputID, event: event).encodeInner()
         if isFastUDP {
-            sendEncryptedMediaOrFallback(inner)
+            sendEncryptedUDP(inner)
         } else {
             sendEncryptedControl(inner)
         }
@@ -173,8 +197,10 @@ public final class ClientSession: ObservableObject {
     }
 
     public func updateStreamConfig(_ config: StreamConfig) {
-        activeConfig = config
-        sendControlMessage(.updateConfig(config))
+        var sanitized = config
+        sanitized.fps = max(15, min(60, config.fps))
+        activeConfig = sanitized
+        sendControlMessage(.updateConfig(sanitized))
     }
 
     public func applyQualityPreset(_ preset: QualityPreset) {
@@ -199,219 +225,108 @@ public final class ClientSession: ObservableObject {
         showClipboardNotice("iPad 클립보드 → 맥북 전송됨")
     }
 
-    // MARK: - Smart Routing (Tailscale / Direct LAN / BeamRelay)
+    // MARK: - Direct Routing (Home Wi-Fi / Tailscale)
 
     private func startConnectionAttempt(host: SavedHost) {
         switch host.connectionMode {
-        case .relay:
-            guard !host.relayHost.isEmpty, !host.roomCode.isEmpty else {
-                state = .failed("릴레이 서버 주소와 방 코드를 입력하세요.")
+        case .homeWiFi:
+            guard !host.directHost.isEmpty else {
+                state = .failed("집 Wi-Fi 주소가 설정되지 않았습니다.")
                 return
             }
-            connectViaRelay(host: host)
+            connectToAddress(host.directHost, port: host.port, pathKind: .homeWiFi)
 
-        case .direct:
-            let target = !host.tailscaleHost.isEmpty ? host.tailscaleHost : host.directHost
-            guard !target.isEmpty else {
-                state = .failed("직접 연결할 호스트 IP/도메인을 입력하세요.")
+        case .tailscale:
+            guard !host.tailscaleHost.isEmpty else {
+                state = .failed("Tailscale 주소가 설정되지 않았습니다.")
                 return
             }
-            connectDirect(address: target, port: host.port, fallbackToRelay: false, host: host)
+            connectToAddress(host.tailscaleHost, port: host.port, pathKind: .tailscale)
 
         case .auto:
-            // Try Tailscale first (lowest latency over LTE/5G), then direct LAN, then BeamRelay
-            if !host.tailscaleHost.isEmpty {
-                connectDirect(address: host.tailscaleHost, port: host.port, fallbackToRelay: true, host: host)
-            } else if !host.directHost.isEmpty {
-                connectDirect(address: host.directHost, port: host.port, fallbackToRelay: true, host: host)
-            } else if !host.relayHost.isEmpty && !host.roomCode.isEmpty {
-                connectViaRelay(host: host)
+            if !host.directHost.isEmpty {
+                connectToAddress(host.directHost, port: host.port, pathKind: .homeWiFi)
+            } else if !host.tailscaleHost.isEmpty {
+                connectToAddress(host.tailscaleHost, port: host.port, pathKind: .tailscale)
             } else {
-                state = .failed("연결 가능한 호스트 주소가 없습니다.")
+                state = .failed("연결할 집 Wi-Fi 또는 Tailscale 주소가 없습니다.")
             }
         }
     }
 
-    private func connectDirect(address: String, port: UInt16, fallbackToRelay: Bool, host: SavedHost) {
-        state = .connecting("직접 연결 중 (\(address))...")
-        stateLock.withLock {
-            usingRelay = false
-            usingTCPFallback = false
-            p2pPunched = false
-            receivedAnyUDP = false
+    private func connectToAddress(_ address: String, port: UInt16, pathKind: TransportPathKind) {
+        activeTargetAddress = address
+        activePathKind = NetworkDiscovery.isTailscaleCGNAT(address) ? .tailscale : pathKind
+        state = .connecting("\(activePathKind.rawValue) 연결 중 (\(address))...")
+        hot.lock.withLock {
+            hot.udpPathVerified = false
+            hot.expectedUDPProbeNonce = 0
+        }
+        transport.connect(address: address, port: port, timeoutSeconds: 3)
+    }
+
+    // MARK: - Transport Callbacks
+
+    private func setupTransportCallbacks() {
+        let hotState = self.hot
+        let metricsTracker = self.metrics
+
+        transport.onBytesTransferred = { rx, tx in
+            metricsTracker.recordBytes(rx: rx, tx: tx)
+            if rx > 0 {
+                hotState.lock.withLock { hotState.bytesReceivedWindow += rx }
+            }
         }
 
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            state = .failed("잘못된 포트 번호")
-            return
+        transport.onTCPReady = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.beginE2EEHandshake()
+            }
         }
 
-        let tcpOpts = NWProtocolTCP.Options()
-        tcpOpts.noDelay = true
-        tcpOpts.connectionTimeout = 3
-        let params = NWParameters(tls: nil, tcp: tcpOpts)
-        let conn = NWConnection(host: NWEndpoint.Host(address), port: nwPort, using: params)
-
-        stateLock.withLock {
-            tcpConn?.cancel()
-            tcpConn = conn
-            deframer.reset()
+        transport.onTCPPacket = { [weak self] pkt in
+            self?.dispatchIncomingTCPPacket(pkt)
         }
 
-        var didConnect = false
-        conn.stateUpdateHandler = { [weak self] nwState in
-            guard let self else { return }
-            Task { @MainActor in
-                switch nwState {
-                case .ready:
-                    didConnect = true
-                    self.startDirectUDP(address: address, port: port)
-                    self.beginE2EEHandshake()
-                    self.receiveTCPLoop(conn)
-                case let .failed(err):
-                    if !didConnect && fallbackToRelay && !host.relayHost.isEmpty && !host.roomCode.isEmpty {
-                        self.connectViaRelay(host: host)
-                    } else if !didConnect && fallbackToRelay && address == host.tailscaleHost && !host.directHost.isEmpty {
-                        self.connectDirect(address: host.directHost, port: host.port, fallbackToRelay: true, host: host)
-                    } else {
-                        self.handleConnectionDropped("연결 실패: \(err.localizedDescription)")
-                    }
-                case .waiting:
-                    if !didConnect && fallbackToRelay && !host.relayHost.isEmpty && !host.roomCode.isEmpty {
-                        conn.cancel()
-                        self.connectViaRelay(host: host)
-                    }
-                default:
-                    break
+        transport.onTCPClosed = { [weak self] reason in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if case .connecting = self.state,
+                   let host = self.activeHost,
+                   host.connectionMode == .auto,
+                   self.activePathKind == .homeWiFi,
+                   !host.tailscaleHost.isEmpty {
+                    self.connectToAddress(host.tailscaleHost, port: host.port, pathKind: .tailscale)
+                    return
+                }
+                self.handleConnectionDropped(reason)
+            }
+        }
+
+        transport.onUDPReady = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.startUDPVerificationLoop()
+            }
+        }
+
+        transport.onUDPDatagram = { [weak self] pkt in
+            if pkt.type == .encryptedMedia {
+                self?.handleEncryptedMedia(pkt.payload)
+            }
+        }
+
+        transport.onUDPFailed = { [weak self] errMsg in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !self.hot.lock.withLock({ self.hot.udpPathVerified }) {
+                    self.state = .failed("UDP 경로 확인 실패: \(errMsg)")
+                    self.disconnect(userInitiated: false)
                 }
             }
         }
-        conn.start(queue: netQueue)
     }
 
-    private func startDirectUDP(address: String, port: UInt16) {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        let udp = NWConnection(host: NWEndpoint.Host(address), port: nwPort, using: .udp)
-        stateLock.withLock {
-            udpConn?.cancel()
-            udpConn = udp
-        }
-        udp.stateUpdateHandler = { [weak self] s in
-            if case .ready = s {
-                let probe = OuterPacket(type: .udpPunchProbe, payload: Data()).encode()
-                udp.send(content: probe, completion: .idempotent)
-                self?.receiveUDPLoop(udp)
-            }
-        }
-        udp.start(queue: netQueue)
-    }
-
-    private func connectViaRelay(host: SavedHost) {
-        state = .connecting("BeamRelay 인터넷 중계 연결 중...")
-        stateLock.withLock {
-            usingRelay = true
-            usingTCPFallback = false
-            p2pPunched = false
-            receivedAnyUDP = false
-        }
-
-        guard let nwPort = NWEndpoint.Port(rawValue: host.relayPort) else {
-            state = .failed("잘못된 릴레이 포트")
-            return
-        }
-
-        let tcpOpts = NWProtocolTCP.Options()
-        tcpOpts.noDelay = true
-        tcpOpts.connectionTimeout = 5
-        let conn = NWConnection(host: NWEndpoint.Host(host.relayHost), port: nwPort, using: NWParameters(tls: nil, tcp: tcpOpts))
-
-        stateLock.withLock {
-            tcpConn?.cancel()
-            tcpConn = conn
-            deframer.reset()
-        }
-
-        conn.stateUpdateHandler = { [weak self] nwState in
-            guard let self else { return }
-            Task { @MainActor in
-                switch nwState {
-                case .ready:
-                    let reg = RelayControlMessage.register(
-                        role: .client,
-                        roomCode: host.roomCode,
-                        deviceName: UIDevice.current.name
-                    )
-                    if let json = try? JSONEncoder().encode(reg) {
-                        self.sendRawTCP(OuterPacket(type: .relayControl, payload: json))
-                    }
-                    self.startRelayUDP(host: host)
-                    self.receiveTCPLoop(conn)
-                case let .failed(err):
-                    self.handleConnectionDropped("릴레이 연결 실패: \(err.localizedDescription)")
-                default:
-                    break
-                }
-            }
-        }
-        conn.start(queue: netQueue)
-    }
-
-    private func startRelayUDP(host: SavedHost) {
-        guard let nwPort = NWEndpoint.Port(rawValue: host.relayPort) else { return }
-        let udp = NWConnection(host: NWEndpoint.Host(host.relayHost), port: nwPort, using: .udp)
-        stateLock.withLock {
-            udpConn?.cancel()
-            udpConn = udp
-        }
-        udp.stateUpdateHandler = { [weak self] s in
-            if case .ready = s {
-                self?.sendRelayUDPBind(roomCode: host.roomCode)
-                self?.receiveUDPLoop(udp)
-            }
-        }
-        udp.start(queue: netQueue)
-
-        relayKeepaliveTimer?.invalidate()
-        relayKeepaliveTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.sendRelayUDPBind(roomCode: host.roomCode)
-            }
-        }
-    }
-
-    private func sendRelayUDPBind(roomCode: String) {
-        let codeBytes = Data(roomCode.utf8)
-        var payload = Data(capacity: 2 + codeBytes.count)
-        payload.append(UInt8(min(codeBytes.count, 255)))
-        payload.append(codeBytes.prefix(255))
-        payload.append(0x02) // client
-        let pkt = OuterPacket(type: .relayUDPBind, payload: payload).encode()
-        stateLock.withLock { udpConn }?.send(content: pkt, completion: .idempotent)
-    }
-
-    private func attemptUDPHolePunch(host: String, port: UInt16) {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .udp)
-        stateLock.withLock {
-            punchUDPConn?.cancel()
-            punchUDPConn = conn
-        }
-        conn.stateUpdateHandler = { [weak self] s in
-            guard let self else { return }
-            if case .ready = s {
-                let probe = OuterPacket(type: .udpPunchProbe, payload: Data()).encode()
-                for i in 0..<5 {
-                    self.netQueue.asyncAfter(deadline: .now() + .milliseconds(i * 150)) {
-                        conn.send(content: probe, completion: .idempotent)
-                    }
-                }
-                self.receivePunchUDPLoop(conn)
-            }
-        }
-        conn.start(queue: netQueue)
-    }
-
-    // MARK: - E2EE Mutual Authentication Handshake
+    // MARK: - E2EE Handshake & UDP Path Verification
 
     private func beginE2EEHandshake() {
         state = .authenticating
@@ -427,7 +342,7 @@ public final class ClientSession: ObservableObject {
             clientNonce: nonce
         )
         if let json = try? JSONEncoder().encode(hello) {
-            sendRawTCP(OuterPacket(type: .clientHello, payload: json))
+            transport.sendTCP(OuterPacket(type: .clientHello, payload: json))
         }
     }
 
@@ -449,7 +364,6 @@ public final class ClientSession: ObservableObject {
             hostID: serverHello.hostID
         )
 
-        // Verify Host proves knowledge of PIN/Token (blocks fake MITM servers!)
         let expectedServerTag = E2EESession.computeAuthTag(
             sharedSecret: sharedSecret,
             authSecret: activeAuthSecret,
@@ -458,7 +372,6 @@ public final class ClientSession: ObservableObject {
         )
 
         if serverHello.serverAuthTag != expectedServerTag {
-            // If trusted token was revoked on Host, automatically fall back to saved PIN once
             if let host = activeHost,
                let savedPIN = KeychainStore.load(account: KeychainStore.pinKey(for: host.id)),
                savedPIN != activeAuthSecret {
@@ -467,7 +380,7 @@ public final class ClientSession: ObservableObject {
                 beginE2EEHandshake()
                 return
             }
-            state = .failed("호스트 인증 실패: PIN 번호를 확인하거나 맥북에서 신뢰 상태를 확인하세요.")
+            state = .failed("호스트 인증 실패: PIN 번호 또는 신뢰 상태를 확인하세요.")
             disconnect(userInitiated: false)
             return
         }
@@ -480,91 +393,47 @@ public final class ClientSession: ObservableObject {
         )
 
         let session = E2EESession(role: .client, sharedSecret: sharedSecret, transcriptSalt: transcript)
-        stateLock.withLock {
-            self.e2eeSession = session
-        }
+        hot.lock.withLock { hot.e2eeSession = session }
 
         let confirm = AuthConfirmPayload(clientAuthTag: clientTag)
         if let json = try? JSONEncoder().encode(confirm) {
-            sendRawTCP(OuterPacket(type: .authConfirm, payload: json))
+            transport.sendTCP(OuterPacket(type: .authConfirm, payload: json))
         }
     }
 
-    // MARK: - Receive Loops
+    private func startUDPVerificationLoop() {
+        udpVerifyTask?.cancel()
+        let nonce = UInt64.random(in: 1...UInt64.max)
+        hot.lock.withLock {
+            hot.expectedUDPProbeNonce = nonce
+            hot.udpPathVerified = false
+        }
 
-    nonisolated private func receiveTCPLoop(_ conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { [weak self] data, _, isComplete, error in
+        udpVerifyTask = Task { [weak self] in
             guard let self else { return }
-            if let data, !data.isEmpty {
-                let packets = self.stateLock.withLock { self.deframer.append(data) }
-                for pkt in packets {
-                    self.dispatchIncomingTCPPacket(pkt)
-                }
+            let probeInner = UDPProbeCodec.encodeProbe(nonce: nonce)
+            for _ in 0..<12 {
+                if Task.isCancelled { return }
+                if self.hot.lock.withLock({ self.hot.udpPathVerified }) { return }
+                self.sendEncryptedUDP(probeInner)
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
-            if isComplete || error != nil {
-                Task { @MainActor in
-                    self.handleConnectionDropped("호스트와의 연결이 끊어졌습니다.")
-                }
-                return
-            }
-            self.receiveTCPLoop(conn)
-        }
-    }
 
-    nonisolated private func receiveUDPLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, _, _, error in
-            guard let self else { return }
-            if let data, let outer = OuterPacket.decode(data) {
-                if outer.type == .relayForwardUDP {
-                    if let inner = OuterPacket.decode(outer.payload), inner.type == .encryptedMedia {
-                        self.stateLock.withLock { self.receivedAnyUDP = true }
-                        self.handleEncryptedMedia(inner.payload)
-                    }
-                } else if outer.type == .encryptedMedia {
-                    self.stateLock.withLock { self.receivedAnyUDP = true }
-                    self.handleEncryptedMedia(outer.payload)
-                } else if outer.type == .udpPunchAck {
-                    self.stateLock.withLock { self.receivedAnyUDP = true }
-                }
-            }
-            if error == nil {
-                self.receiveUDPLoop(conn)
+            guard !Task.isCancelled else { return }
+            let verified = self.hot.lock.withLock { self.hot.udpPathVerified }
+            if !verified {
+                let addr = self.activeTargetAddress
+                let port = self.activeHost?.port ?? BeamWire.defaultDirectPort
+                self.state = .failed("UDP 경로 확인 실패 (\(addr):\(port) 응답 없음). 영상은 UDP 전용이므로 방화벽·Wi-Fi/Tailscale UDP 도달 여부를 확인하세요.")
+                self.disconnect(userInitiated: false)
             }
         }
     }
 
-    nonisolated private func receivePunchUDPLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, _, _, error in
-            guard let self else { return }
-            if let data, let outer = OuterPacket.decode(data) {
-                if outer.type == .udpPunchProbe || outer.type == .udpPunchAck {
-                    if outer.type == .udpPunchProbe {
-                        conn.send(content: OuterPacket(type: .udpPunchAck, payload: Data()).encode(), completion: .idempotent)
-                    }
-                    self.stateLock.withLock {
-                        self.p2pPunched = true
-                        self.receivedAnyUDP = true
-                    }
-                    Task { @MainActor in
-                        self.telemetry.transportMode = "P2P UDP E2EE (홀펀칭)"
-                    }
-                } else if outer.type == .encryptedMedia {
-                    self.stateLock.withLock { self.receivedAnyUDP = true }
-                    self.handleEncryptedMedia(outer.payload)
-                }
-            }
-            if error == nil {
-                self.receivePunchUDPLoop(conn)
-            }
-        }
-    }
+    // MARK: - Packet Dispatch
 
     nonisolated private func dispatchIncomingTCPPacket(_ pkt: OuterPacket) {
         switch pkt.type {
-        case .relayControl:
-            if let msg = try? JSONDecoder().decode(RelayControlMessage.self, from: pkt.payload) {
-                Task { @MainActor in self.handleRelayControl(msg) }
-            }
         case .serverHello:
             Task { @MainActor in self.handleServerHello(pkt.payload) }
         case .authError:
@@ -575,39 +444,13 @@ public final class ClientSession: ObservableObject {
             }
         case .encryptedControl:
             handleEncryptedControl(pkt.payload)
-        case .encryptedMedia:
-            // Media delivered via TCP fallback (or initial keyframe before UDP ready)
-            handleEncryptedMedia(pkt.payload)
-        default:
-            break
-        }
-    }
-
-    private func handleRelayControl(_ msg: RelayControlMessage) {
-        switch msg {
-        case let .registered(_, peerOnline):
-            if peerOnline {
-                beginE2EEHandshake()
-            } else {
-                state = .connecting("맥북 호스트 온라인 대기 중...")
-            }
-        case let .peerJoined(role, _):
-            if role == .host {
-                beginE2EEHandshake()
-            }
-        case let .peerEndpoint(host, port):
-            attemptUDPHolePunch(host: host, port: port)
-        case .peerDisconnected:
-            handleConnectionDropped("맥북 호스트가 릴레이에서 오프라인이 되었습니다.")
-        case let .error(reason):
-            state = .failed("릴레이 오류: \(reason)")
         default:
             break
         }
     }
 
     nonisolated private func handleEncryptedControl(_ ciphertext: Data) {
-        let session = stateLock.withLock { self.e2eeSession }
+        let session = hot.lock.withLock { hot.e2eeSession }
         guard let session,
               let plaintext = try? session.decryptControl(ciphertext),
               let first = plaintext.first,
@@ -624,33 +467,45 @@ public final class ClientSession: ObservableObject {
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
-        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, _, grantedToken):
+        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, udpPort, pathKind, grantedToken):
             self.hostName = name
             self.displays = displayList
             self.activeConfig = cfg
+            self.activePathKind = pathKind
             self.reconnectAttempt = 0
-            self.state = .connected
-            self.telemetry.codec = cfg.codec
-            self.telemetry.transportMode = usingRelay ? "Relay UDP E2EE" : "Direct UDP E2EE"
 
             if let token = grantedToken, let host = activeHost {
                 KeychainStore.save(token, account: KeychainStore.tokenKey(for: host.id))
                 self.activeAuthSecret = token
             }
 
+            let nativeBounds = UIScreen.main.nativeBounds
+            let pxW = Int(max(nativeBounds.width, nativeBounds.height).rounded())
+            let pxH = Int(min(nativeBounds.width, nativeBounds.height).rounded())
+            sendControlMessage(.clientDisplayMetrics(widthPx: pxW, heightPx: pxH))
+
             if cfg.audioEnabled {
                 audioPlayer.start(sampleRate: Double(audioSR), channels: UInt32(audioCh))
+            } else {
+                audioPlayer.stop()
             }
 
-            startTelemetryTimers()
-            scheduleUDPFallbackWatchdog()
+            self.state = .verifyingUDP("\(pathKind.rawValue) UDP 경로 확인 중...")
+            transport.startUDP(address: activeTargetAddress, port: udpPort)
 
-        case let .pong(clientTs, _):
+        case let .inputCaptureResult(inputID, captured, frameID):
+            metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
+
+        case let .pong(clientTs, serverTs, hostSentFrameID):
             let nowNs = DispatchTime.now().uptimeNanoseconds
             if nowNs >= clientTs {
                 let rtt = Double(nowNs - clientTs) / 1_000_000.0
-                lastRTTMs = (lastRTTMs == 0) ? rtt : (lastRTTMs * 0.7 + rtt * 0.3)
-                telemetry.rttMs = lastRTTMs
+                metrics.updatePingPong(rttMs: rtt, hostTimestampNs: serverTs)
+            }
+            hot.lock.withLock {
+                if hostSentFrameID > hot.latestHostSentFrameID {
+                    hot.latestHostSentFrameID = hostSentFrameID
+                }
             }
 
         case let .clipboardUpdate(text, originID):
@@ -671,29 +526,50 @@ public final class ClientSession: ObservableObject {
     }
 
     nonisolated private func handleEncryptedMedia(_ ciphertext: Data) {
-        let session = stateLock.withLock { self.e2eeSession }
+        let session = hot.lock.withLock { hot.e2eeSession }
         guard let session,
               let plaintext = try? session.decryptMedia(ciphertext),
               let first = plaintext.first,
               let innerType = InnerPayloadType(rawValue: first) else {
             return
         }
-
-        stateLock.withLock { bytesReceivedWindow += ciphertext.count }
+        let now = ProcessInfo.processInfo.systemUptime
+        metrics.recordPacketArrival(at: now)
 
         switch innerType {
+        case .udpPathAck:
+            let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
+            guard let ackNonce = UDPProbeCodec.decodeNonce(from: body) else { return }
+            let matched = hot.lock.withLock { () -> Bool in
+                guard !hot.udpPathVerified, ackNonce == hot.expectedUDPProbeNonce else { return false }
+                hot.udpPathVerified = true
+                return true
+            }
+            if matched {
+                Task { @MainActor in
+                    self.udpVerifyTask?.cancel()
+                    self.udpVerifyTask = nil
+                    self.state = .connected
+                    self.startTelemetryTimers()
+                }
+            }
+
         case .videoShard:
             guard let shard = VideoShardPacket.decodeInner(plaintext) else { return }
-            let result = stateLock.withLock { reassembler.ingest(shard) }
+            let result = hot.lock.withLock { () -> ReassemblyResult in
+                if shard.frameID > hot.latestHostSentFrameID {
+                    hot.latestHostSentFrameID = shard.frameID
+                }
+                return hot.reassembler.ingest(shard, now: now)
+            }
 
             if let completedFrame = result.completedFrame {
-                videoDecoder.decode(completedFrame)
+                videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
             }
             if result.shouldRequestKeyframe {
-                let now = ProcessInfo.processInfo.systemUptime
-                let shouldSend = stateLock.withLock { () -> Bool in
-                    if now - lastKeyframeRequestTime >= 0.30 {
-                        lastKeyframeRequestTime = now
+                let shouldSend = hot.lock.withLock { () -> Bool in
+                    if now - hot.lastKeyframeRequestTime >= 0.30 {
+                        hot.lastKeyframeRequestTime = now
                         return true
                     }
                     return false
@@ -713,21 +589,44 @@ public final class ClientSession: ObservableObject {
         }
     }
 
-    // MARK: - Media Outputs, Timers, Auto-Reconnect & Clipboard
+    // MARK: - Media Outputs, Timers & Clipboard
 
     private func setupMediaOutputs() {
-        videoDecoder.setOutputHandler { [weak self] pixelBuffer, _, decodeMs in
-            guard let self else { return }
-            self.metalRenderer?.render(pixelBuffer: pixelBuffer)
-            self.stateLock.withLock {
-                self.framesRenderedWindow += 1
-                self.decodeMsAvg = self.decodeMsAvg * 0.8 + decodeMs * 0.2
+        let renderer = self.metalRenderer
+        let metricsTracker = self.metrics
+        let hotState = self.hot
+
+        videoDecoder.setOutputHandler { pixelBuffer, meta in
+            renderer?.render(pixelBuffer: pixelBuffer, metadata: meta)
+        }
+
+        renderer?.onFramePresented = { meta, presentedAt in
+            let presentWaitMs = max(0, (presentedAt - meta.decodedAt) * 1_000.0)
+            metricsTracker.onFramePresented(
+                frameID: meta.frameID,
+                ackedInputID: meta.ackedInputID,
+                encodeMs: meta.encodeMs,
+                reassemblyMs: meta.reassemblyMs,
+                decodeMs: meta.decodeMs,
+                presentWaitMs: presentWaitMs,
+                hostTimestampUs: meta.hostTimestampUs,
+                frameCompletedAt: meta.frameCompletedAt,
+                presentedAt: presentedAt
+            )
+            hotState.lock.withLock {
+                hotState.framesPresentedWindow += 1
+                if meta.frameID > hotState.lastPresentedFrameID {
+                    hotState.lastPresentedFrameID = meta.frameID
+                }
+                hotState.latestWidth = meta.width
+                hotState.latestHeight = meta.height
             }
         }
     }
 
     private func startTelemetryTimers() {
         pingTimer?.invalidate()
+        sendControlMessage(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
         pingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.sendControlMessage(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
@@ -741,6 +640,14 @@ public final class ClientSession: ObservableObject {
                 self?.publishTelemetryAndABR()
             }
         }
+
+        hudRefreshTimer?.invalidate()
+        hudRefreshTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.metrics.checkPendingStall()
+                self?.refreshHUDSnapshot()
+            }
+        }
     }
 
     private func publishTelemetryAndABR() {
@@ -748,45 +655,42 @@ public final class ClientSession: ObservableObject {
         let elapsed = max(0.1, now.timeIntervalSince(lastStatsDate))
         lastStatsDate = now
 
-        let (frames, bytes, decMs, lossRate, fecCount) = stateLock.withLock { () -> (Int, Int, Double, Double, Int) in
-            let f = framesRenderedWindow
-            let b = bytesReceivedWindow
-            framesRenderedWindow = 0
-            bytesReceivedWindow = 0
-            return (f, b, decodeMsAvg, reassembler.estimatedLossRate, reassembler.totalFECRecoveries)
+        let (frames, bytes, lossRate, fecCount, presentedID) = hot.lock.withLock { () -> (Int, Int, Double, Int, UInt32) in
+            let f = hot.framesPresentedWindow
+            let b = hot.bytesReceivedWindow
+            hot.framesPresentedWindow = 0
+            hot.bytesReceivedWindow = 0
+            return (f, b, hot.reassembler.estimatedLossRate, hot.reassembler.totalFECRecoveries, hot.lastPresentedFrameID)
         }
 
-        let fps = Double(frames) / elapsed
-        let mbps = (Double(bytes) * 8.0) / (elapsed * 1_000_000.0)
-
-        telemetry.fps = fps
-        telemetry.bitrateMbps = mbps
-        telemetry.decodeMs = decMs
-        telemetry.packetLossPercent = lossRate * 100.0
-        telemetry.fecRecovered = fecCount
+        latestFPS = Double(frames) / elapsed
+        latestBitrateMbps = (Double(bytes) * 8.0) / (elapsed * 1_000_000.0)
+        refreshHUDSnapshot()
 
         sendControlMessage(.abrFeedback(
-            rttMs: lastRTTMs,
+            rttMs: hud.rttMs,
             lossRate: lossRate,
-            receivedFPS: fps,
-            decodeMs: decMs,
-            fecRecovered: fecCount
+            receivedFPS: latestFPS,
+            decodeMs: hud.decodeMs,
+            fecRecovered: fecCount,
+            lastPresentedFrameID: presentedID
         ))
     }
 
-    /// If strict cafe/corporate Wi-Fi blocks UDP for > 2.5s, seamlessly switch media to TCP_NODELAY fallback.
-    private func scheduleUDPFallbackWatchdog() {
-        udpFallbackCheckTask?.cancel()
-        udpFallbackCheckTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, let self else { return }
-            let gotUDP = self.stateLock.withLock { self.receivedAnyUDP }
-            if !gotUDP && self.state == .connected {
-                self.stateLock.withLock { self.usingTCPFallback = true }
-                self.telemetry.transportMode = self.usingRelay ? "Relay TCP Fallback" : "Direct TCP Fallback"
-                self.sendControlMessage(.transportSwitch(useTCPFallback: true))
-            }
+    private func refreshHUDSnapshot() {
+        let (sentID, presentedID, w, h) = hot.lock.withLock {
+            (hot.latestHostSentFrameID, hot.lastPresentedFrameID, hot.latestWidth, hot.latestHeight)
         }
+        let inFlight = max(0, Int(sentID) - Int(presentedID))
+        hud = metrics.snapshot(
+            pathKind: activePathKind,
+            inFlightFrames: inFlight,
+            fps: latestFPS,
+            bitrateMbps: latestBitrateMbps,
+            codec: activeConfig.codec,
+            width: w,
+            height: h
+        )
     }
 
     private func handleConnectionDropped(_ reason: String) {
@@ -817,7 +721,7 @@ public final class ClientSession: ObservableObject {
                 }
             }
         }
-        pathMonitor.start(queue: netQueue)
+        pathMonitor.start(queue: pathQueue)
     }
 
     private func setupClipboardObservers() {
@@ -826,18 +730,14 @@ public final class ClientSession: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.syncClipboardIfChanged()
-            }
+            Task { @MainActor in self?.syncClipboardIfChanged() }
         }
         let o2 = NotificationCenter.default.addObserver(
             forName: UIPasteboard.changedNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.syncClipboardIfChanged()
-            }
+            Task { @MainActor in self?.syncClipboardIfChanged() }
         }
         notificationObservers = [o1, o2]
     }
@@ -859,48 +759,20 @@ public final class ClientSession: ObservableObject {
         }
     }
 
-    // MARK: - Low-Level Send Helpers
-
     private func sendControlMessage(_ msg: ControlMessage) {
         guard let inner = try? msg.encodeInner() else { return }
         sendEncryptedControl(inner)
     }
 
     private func sendEncryptedControl(_ inner: Data) {
-        let session = stateLock.withLock { self.e2eeSession }
+        let session = hot.lock.withLock { hot.e2eeSession }
         guard let session, let encrypted = try? session.encryptControl(inner) else { return }
-        sendRawTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
+        transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
     }
 
-    private func sendEncryptedMediaOrFallback(_ inner: Data) {
-        let (session, useTCP, useRelay, punched, pConn, uConn, room) = stateLock.withLock {
-            (self.e2eeSession, self.usingTCPFallback, self.usingRelay, self.p2pPunched, self.punchUDPConn, self.udpConn, self.activeHost?.roomCode ?? "")
-        }
+    private func sendEncryptedUDP(_ inner: Data) {
+        let session = hot.lock.withLock { hot.e2eeSession }
         guard let session, let encrypted = try? session.encryptMedia(inner) else { return }
-        let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
-
-        if useTCP {
-            sendRawTCP(outer)
-        } else if punched, let pConn {
-            pConn.send(content: outer.encode(), completion: .idempotent)
-        } else if useRelay, let uConn {
-            let innerBytes = outer.encode()
-            let codeBytes = Data(room.utf8)
-            var relayPayload = Data(capacity: 2 + codeBytes.count + innerBytes.count)
-            relayPayload.append(UInt8(min(codeBytes.count, 255)))
-            relayPayload.append(codeBytes.prefix(255))
-            relayPayload.append(0x02) // client
-            relayPayload.append(innerBytes)
-            uConn.send(content: OuterPacket(type: .relayForwardUDP, payload: relayPayload).encode(), completion: .idempotent)
-        } else if let uConn {
-            uConn.send(content: outer.encode(), completion: .idempotent)
-        } else {
-            sendRawTCP(outer)
-        }
-    }
-
-    private func sendRawTCP(_ packet: OuterPacket) {
-        let conn = stateLock.withLock { self.tcpConn }
-        conn?.send(content: packet.encodeTCPFramed(), completion: .idempotent)
+        transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 }

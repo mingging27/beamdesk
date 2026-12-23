@@ -20,12 +20,10 @@
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>CADisableMinimumFrameDurationOnPhone</key>
-	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>맥북 BeamDesk Host 화면의 QR 코드를 스캔하여 원격 접속 정보를 자동 페어링합니다.</string>
+	<string>맥북 BeamDesk Host 화면의 QR 코드를 스캔하여 원격 접속 정보를 페어링합니다.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>같은 Wi-Fi 또는 Tailscale VPN의 맥북과 초저지연 원격 스트리밍 연결을 수립합니다.</string>
+	<string>집 Wi-Fi 또는 Tailscale VPN의 맥북과 저지연 UDP 원격 스트리밍 연결을 수립합니다.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

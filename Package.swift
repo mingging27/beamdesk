@@ -17,8 +17,8 @@ let package = Package(
             targets: ["BeamHost"]
         ),
         .executable(
-            name: "BeamRelay",
-            targets: ["BeamRelay"]
+            name: "BeamInputProbe",
+            targets: ["BeamInputProbe"]
         )
     ],
     targets: [
@@ -33,9 +33,9 @@ let package = Package(
             path: "Sources/BeamHost"
         ),
         .executableTarget(
-            name: "BeamRelay",
-            dependencies: ["BeamCore"],
-            path: "Sources/BeamRelay"
+            name: "BeamInputProbe",
+            dependencies: [],
+            path: "Sources/BeamInputProbe"
         ),
         .executableTarget(
             name: "BeamVerify",

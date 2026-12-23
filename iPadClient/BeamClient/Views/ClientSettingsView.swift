@@ -26,10 +26,10 @@ public struct ClientSettingsView: View {
                     Toggle("터치/우클릭 햅틱 피드백", isOn: $store.hapticsEnabled)
                 }
 
-                Section("디스플레이 & 동기화") {
-                    Toggle("iPad ProMotion 120Hz 저지연 렌더링", isOn: $store.preferProMotion120Hz)
+                Section("측정 HUD & 동기화") {
+                    Toggle("화면 상단 측정 HUD 표시", isOn: $store.showMeasurementHUD)
                     Toggle("양방향 클립보드 자동 동기화", isOn: $store.autoClipboardSync)
-                    Toggle("Wi-Fi ↔ 5G/LTE 전환 시 자동 재연결", isOn: $store.autoReconnect)
+                    Toggle("네트워크 전환 시 자동 재연결", isOn: $store.autoReconnect)
                 }
 
                 Section("보안 정보") {
@@ -41,9 +41,9 @@ public struct ClientSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text("암호화 프로토콜")
+                        Text("암호화 / 전송")
                         Spacer()
-                        Text("X25519 + AES-256-GCM E2EE")
+                        Text("X25519 + AES-256-GCM · UDP 전용")
                             .font(.caption.monospaced())
                             .foregroundStyle(.green)
                     }

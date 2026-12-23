@@ -29,19 +29,23 @@ public struct MenuBarStatusView: View {
                 }
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
+
+                Button("현재 연결 끊기", role: .destructive) {
+                    viewModel.disconnectClient()
+                }
+                .buttonStyle(.bordered)
             }
 
             Divider()
 
-            HStack {
-                Text("PIN: \(viewModel.pairingPIN)")
-                    .font(.caption.monospaced().weight(.bold))
-                Spacer()
-                Button("복사") {
-                    viewModel.copyToClipboard(viewModel.pairingPIN)
-                }
-                .controlSize(.mini)
-            }
+            Toggle(
+                "집 Wi-Fi 접속 허용",
+                isOn: Binding(
+                    get: { viewModel.allowHomeWiFi },
+                    set: { viewModel.setAllowHomeWiFi($0) }
+                )
+            )
+            .font(.caption)
 
             Button {
                 viewModel.toggleServer()

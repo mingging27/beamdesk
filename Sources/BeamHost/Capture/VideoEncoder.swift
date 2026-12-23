@@ -4,7 +4,7 @@ import CoreMedia
 import CoreVideo
 import BeamCore
 
-/// Ultra-low-latency hardware HEVC / H.264 encoder powered by Apple Silicon VideoToolbox.
+/// Ultra-low-latency hardware HEVC / H.264 encoder powered by Apple Silicon VideoToolbox (max 60fps).
 /// Zero B-frames, real-time low-latency rate control, live dynamic bitrate updates, and self-describing keyframes.
 public final class VideoEncoder: @unchecked Sendable {
     public typealias EncodedFrameHandler = @Sendable (EncodedVideoFrame, Double) -> Void
@@ -15,7 +15,7 @@ public final class VideoEncoder: @unchecked Sendable {
     private var width: Int32 = 1920
     private var height: Int32 = 1080
     private var fps: Int = 60
-    private var bitrateKbps: Int = 10_000
+    private var bitrateKbps: Int = 12_000
     private var frameCounter: UInt32 = 0
     private var forceNextKeyframe: Bool = true
     private var onEncodedFrame: EncodedFrameHandler?
@@ -42,7 +42,7 @@ public final class VideoEncoder: @unchecked Sendable {
             invalidateLocked()
             self.width = evenW
             self.height = evenH
-            self.fps = max(15, min(120, fps))
+            self.fps = max(15, min(60, fps))
             self.codec = codec
             self.bitrateKbps = max(800, bitrateKbps)
             self.onEncodedFrame = onEncodedFrame
@@ -56,10 +56,6 @@ public final class VideoEncoder: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
             ]
 
-            // 3-tier hardware encoder fallback:
-            // 1) Apple Silicon Ultra-Low-Latency Rate Control
-            // 2) Standard Hardware Accelerated Encoder
-            // 3) System Default Encoder
             let candidateSpecs: [[CFString: Any]?] = [
                 [
                     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
@@ -102,7 +98,6 @@ public final class VideoEncoder: @unchecked Sendable {
                 )
             }
 
-            // Ultra-low-latency tuning
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
@@ -115,7 +110,6 @@ public final class VideoEncoder: @unchecked Sendable {
                 : kVTProfileLevel_H264_High_AutoLevel
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel, value: profile)
 
-            // Explicit BT.709 color tagging for accurate Metal YCbCr->RGB rendering on iPad
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
@@ -128,7 +122,7 @@ public final class VideoEncoder: @unchecked Sendable {
 
     public func updateBitrate(kbps: Int) {
         lock.withLock {
-            let clamped = max(800, min(60_000, kbps))
+            let clamped = max(800, min(40_000, kbps))
             self.bitrateKbps = clamped
             if let session {
                 applyBitrateLocked(session: session, kbps: clamped)
@@ -142,11 +136,14 @@ public final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    public func encode(pixelBuffer: CVPixelBuffer, presentationTimeStamp: CMTime) {
+    /// Submits a pixelBuffer to VideoToolbox and returns the assigned monotonic `frameID` (`0` if session inactive).
+    @discardableResult
+    public func encode(pixelBuffer: CVPixelBuffer, presentationTimeStamp: CMTime, ackedInputID: UInt32 = 0) -> UInt32 {
         let (activeSession, frameID, shouldForceKey, activeCodec, w, h) = lock.withLock {
             () -> (VTCompressionSession?, UInt32, Bool, VideoCodec, UInt16, UInt16) in
             guard let s = self.session else { return (nil, 0, false, self.codec, 0, 0) }
             self.frameCounter &+= 1
+            if self.frameCounter == 0 { self.frameCounter = 1 }
             let id = self.frameCounter
             let force = self.forceNextKeyframe
             self.forceNextKeyframe = false
@@ -158,19 +155,15 @@ public final class VideoEncoder: @unchecked Sendable {
             return (s, id, force, self.codec, UInt16(self.width), UInt16(self.height))
         }
 
-        guard let activeSession else { return }
+        guard let activeSession else { return 0 }
 
         var frameProps: CFDictionary?
         if shouldForceKey {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         }
 
-        let timestampUs: UInt64
-        if presentationTimeStamp.isValid && presentationTimeStamp.seconds.isFinite && presentationTimeStamp.seconds >= 0 {
-            timestampUs = UInt64(presentationTimeStamp.seconds * 1_000_000.0)
-        } else {
-            timestampUs = DispatchTime.now().uptimeNanoseconds / 1_000
-        }
+        // Use monotonic host uptime in microseconds for NTP clock-offset transport measurement
+        let timestampUs = DispatchTime.now().uptimeNanoseconds / 1_000
 
         VTCompressionSessionEncodeFrame(
             activeSession,
@@ -187,9 +180,11 @@ public final class VideoEncoder: @unchecked Sendable {
                 timestampUs: timestampUs,
                 codec: activeCodec,
                 width: w,
-                height: h
+                height: h,
+                ackedInputID: ackedInputID
             )
         }
+        return frameID
     }
 
     public func invalidate() {
@@ -209,7 +204,6 @@ public final class VideoEncoder: @unchecked Sendable {
     private func applyBitrateLocked(session: VTCompressionSession, kbps: Int) {
         let bitsPerSec = kbps * 1_000
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitsPerSec as CFNumber)
-        // Cap short-window burst to 1.35x average bitrate so LTE/5G buffers never bloat on keyframes
         let maxBytesPerSec = Int(Double(bitsPerSec) / 8.0 * 1.35)
         let limits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1.0)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
@@ -221,7 +215,8 @@ public final class VideoEncoder: @unchecked Sendable {
         timestampUs: UInt64,
         codec: VideoCodec,
         width: UInt16,
-        height: UInt16
+        height: UInt16,
+        ackedInputID: UInt32
     ) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
@@ -232,7 +227,6 @@ public final class VideoEncoder: @unchecked Sendable {
             isKeyframe = !notSync
         }
 
-        // Extract total length and copy AVCC/HVCC length-prefixed sample bytes once
         var totalLength: Int = 0
         var dataPointer: UnsafeMutablePointer<Int8>?
         let blockStatus = CMBlockBufferGetDataPointer(
@@ -249,7 +243,6 @@ public final class VideoEncoder: @unchecked Sendable {
             paramSets = extractParameterSets(from: formatDesc, codec: codec)
         }
 
-        // Payload layout: [paramSetCount: UInt8] ([len: UInt16][paramBytes])* [avccSampleBytes...]
         let paramHeaderBytes = paramSets.reduce(1) { $0 + 2 + $1.count }
         var payload = Data(capacity: paramHeaderBytes + totalLength)
         payload.append(UInt8(min(paramSets.count, 255)))
@@ -259,15 +252,19 @@ public final class VideoEncoder: @unchecked Sendable {
         }
         payload.append(UnsafeBufferPointer(start: UnsafeRawPointer(dataPointer).assumingMemoryBound(to: UInt8.self), count: totalLength))
 
-        let (handler, encodeMs) = lock.withLock { () -> (EncodedFrameHandler?, Double) in
+        let (handler, encodeMs, encodeUs) = lock.withLock { () -> (EncodedFrameHandler?, Double, UInt32) in
             let nowNs = DispatchTime.now().uptimeNanoseconds
+            let us: UInt32
             let ms: Double
             if let startNs = self.submitTimesNs.removeValue(forKey: frameID), nowNs >= startNs {
-                ms = Double(nowNs - startNs) / 1_000_000.0
+                let diffNs = nowNs - startNs
+                us = UInt32(min(UInt64(UInt32.max), diffNs / 1_000))
+                ms = Double(diffNs) / 1_000_000.0
             } else {
+                us = 0
                 ms = 0
             }
-            return (self.onEncodedFrame, ms)
+            return (self.onEncodedFrame, ms, us)
         }
 
         let frame = EncodedVideoFrame(
@@ -277,6 +274,8 @@ public final class VideoEncoder: @unchecked Sendable {
             isKeyframe: isKeyframe,
             width: width,
             height: height,
+            ackedInputID: ackedInputID,
+            encodeTimeUs: encodeUs,
             payload: payload
         )
         handler?(frame, encodeMs)

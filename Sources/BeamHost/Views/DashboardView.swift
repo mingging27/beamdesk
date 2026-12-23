@@ -10,10 +10,24 @@ public struct DashboardView: View {
             VStack(alignment: .leading, spacing: 18) {
                 heroHeader
 
+                if let wifiNotice = viewModel.homeWiFiAutoDisabledNotice {
+                    HStack {
+                        Image(systemName: "wifi.exclamationmark")
+                            .foregroundStyle(.orange)
+                        Text(wifiNotice)
+                            .font(.subheadline)
+                        Spacer()
+                        Button("닫기") { viewModel.homeWiFiAutoDisabledNotice = nil }
+                            .buttonStyle(.borderless)
+                    }
+                    .padding(12)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }
+
                 if let err = viewModel.lastErrorBanner {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.red)
                         Text(err)
                             .font(.subheadline)
                         Spacer()
@@ -21,7 +35,7 @@ public struct DashboardView: View {
                             .buttonStyle(.borderless)
                     }
                     .padding(12)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 }
 
                 if !viewModel.permissions.allGranted {
@@ -45,7 +59,7 @@ public struct DashboardView: View {
                 HStack(spacing: 8) {
                     Text(viewModel.hostName)
                         .font(.title2.weight(.bold))
-                    Label("E2EE AES-256-GCM", systemImage: "lock.fill")
+                    Label("UDP 전용 · E2EE", systemImage: "lock.fill")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -53,8 +67,8 @@ public struct DashboardView: View {
                         .foregroundStyle(.green)
                 }
                 Text(viewModel.isServerRunning
-                     ? "ScreenCaptureKit + VideoToolbox \(viewModel.streamConfig.codec.rawValue) 하드웨어 인코더 대기 중"
-                     : "호스트를 시작하면 iPad에서 초저지연으로 이 Mac에 원격 접속할 수 있습니다.")
+                     ? "ScreenCaptureKit + VideoToolbox \(viewModel.streamConfig.codec.rawValue) (최대 \(viewModel.streamConfig.fps)fps · 코딩 기본)"
+                     : "호스트를 시작하면 집 Wi-Fi 또는 Tailscale로 iPad에서 원격 접속할 수 있습니다.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -108,7 +122,7 @@ public struct DashboardView: View {
             HStack(spacing: 14) {
                 permissionRow(
                     title: "화면 기록 (Screen Recording)",
-                    subtitle: "초저지연 화면 및 시스템 소리 전송에 필수",
+                    subtitle: "화면 캡처에 필수",
                     granted: viewModel.permissions.hasScreenRecording
                 ) {
                     viewModel.permissions.requestScreenRecording()
@@ -116,7 +130,7 @@ public struct DashboardView: View {
 
                 permissionRow(
                     title: "손쉬운 사용 (Accessibility)",
-                    subtitle: "iPad 터치·트랙패드·키보드 원격 제어에 필수",
+                    subtitle: "iPad 터치·트랙패드·키보드 입력 주입에 필수",
                     granted: viewModel.permissions.hasAccessibility
                 ) {
                     viewModel.permissions.requestAccessibility()
@@ -156,7 +170,7 @@ public struct DashboardView: View {
     private var pairingQRCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("iPad 빠른 페어링 (QR / PIN)", systemImage: "qrcode")
+                Label("iPad 페어링 (QR / PIN)", systemImage: "qrcode")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -181,7 +195,7 @@ public struct DashboardView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("페어링 PIN (최초 1회)")
+                        Text("페어링 PIN (최초 1회 · 5단계에서 QR 키로 교체 예정)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
@@ -200,18 +214,17 @@ public struct DashboardView: View {
                     Divider()
 
                     if let tsIP = NetworkDiscovery.tailscaleIP() {
-                        addressLine(label: "Tailscale 직결 (추천)", value: "\(tsIP):\(viewModel.listenPort)", tag: "ts", badgeColor: .green)
+                        addressLine(label: "Tailscale 주소 (외부 핫스팟)", value: "\(tsIP):\(viewModel.listenPort)", tag: "ts", badgeColor: .green)
                     }
-                    addressLine(label: "로컬 LAN 주소", value: "\(NetworkDiscovery.preferredLANIP()):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)
-                    if viewModel.relayEnabled && !viewModel.relayHost.isEmpty {
-                        addressLine(label: "인터넷 릴레이 방 코드", value: viewModel.roomCode, tag: "relay", badgeColor: .purple)
+                    if viewModel.allowHomeWiFi {
+                        addressLine(label: "집 Wi-Fi 직접 주소", value: "\(NetworkDiscovery.preferredLANIP()):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)
+                    } else {
+                        Text("집 Wi-Fi 접속 꺼짐 — Tailscale로만 수신합니다.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
                     }
                 }
             }
-
-            Text("iPad BeamDesk 앱에서 [+] → [QR 스캔]을 누르면 주소와 암호화 페어링 정보가 자동 입력됩니다.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         .padding(18)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -264,7 +277,7 @@ public struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(clientName)
                             .font(.headline)
-                        Text("\(viewModel.connectedTransport) · \(viewModel.telemetry.width)×\(viewModel.telemetry.height) · \(viewModel.telemetry.codec.rawValue)")
+                        Text("\(viewModel.telemetry.pathKind.rawValue) · \(viewModel.telemetry.width)×\(viewModel.telemetry.height) · \(viewModel.telemetry.codec.rawValue)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -276,10 +289,10 @@ public struct DashboardView: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     metricTile(title: "왕복 지연(RTT)", value: String(format: "%.1f ms", viewModel.telemetry.rttMs), color: viewModel.telemetry.rttMs < 40 ? .green : .orange)
                     metricTile(title: "프레임률", value: String(format: "%.0f fps", viewModel.telemetry.fps), color: .blue)
-                    metricTile(title: "전송 비트레이트", value: String(format: "%.1f Mbps", viewModel.telemetry.bitrateMbps), color: .indigo)
+                    metricTile(title: "비트레이트", value: String(format: "%.1f Mbps", viewModel.telemetry.bitrateMbps), color: .indigo)
                     metricTile(title: "인코딩 지연", value: String(format: "%.1f ms", viewModel.telemetry.encodeMs), color: .teal)
+                    metricTile(title: "전송 중 프레임", value: "\(viewModel.telemetry.inFlightFrames)장", color: .purple)
                     metricTile(title: "패킷 손실률", value: String(format: "%.2f%%", viewModel.telemetry.packetLossPercent), color: viewModel.telemetry.packetLossPercent < 1.0 ? .green : .red)
-                    metricTile(title: "FEC 즉시복구", value: "\(viewModel.telemetry.fecRecovered)회", color: .purple)
                 }
 
                 HStack(spacing: 12) {
@@ -295,7 +308,7 @@ public struct DashboardView: View {
                     Text(viewModel.isServerRunning ? "iPad 접속을 기다리는 중..." : "호스트가 중지되어 있습니다")
                         .font(.headline)
                     Text(viewModel.isServerRunning
-                         ? "같은 Wi-Fi, Tailscale VPN, 또는 BeamRelay를 통해 iPad에서 바로 접속할 수 있습니다."
+                         ? "집 Wi-Fi 또는 Tailscale로 iPad에서 접속하면 UDP 경로 확인 후 스트리밍이 시작됩니다."
                          : "오른쪽 상단의 [호스트 시작] 버튼을 눌러 서버를 활성화하세요.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

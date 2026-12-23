@@ -9,11 +9,12 @@
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* BeamClientApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* BeamClientApp.swift */; };
 		AA0000020000000000000001 /* SavedHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* SavedHost.swift */; };
-		AA0000030000000000000001 /* Shaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Shaders.metal */; };
+		AA0000030000000000000001 /* Shaders.metal in Resources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Shaders.metal */; };
 		AA0000040000000000000001 /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* MetalVideoView.swift */; };
 		AA0000050000000000000001 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* VideoDecoder.swift */; };
 		AA0000060000000000000001 /* AudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* AudioDecoder.swift */; };
 		AA0000070000000000000001 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* ClientSession.swift */; };
+		AA0000140000000000000001 /* DirectClientTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000001 /* DirectClientTransport.swift */; };
 		AA0000080000000000000001 /* RemoteInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* RemoteInputView.swift */; };
 		AA0000090000000000000001 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000001 /* HomeView.swift */; };
 		AA0000100000000000000001 /* AddHostSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000001 /* AddHostSheet.swift */; };
@@ -27,7 +28,7 @@
 		BB0000000000000000000001 /* BeamDesk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BeamDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000010000000000000001 /* BeamClientApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeamClientApp.swift; sourceTree = "<group>"; };
 		BB0000020000000000000001 /* SavedHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedHost.swift; sourceTree = "<group>"; };
-		BB0000030000000000000001 /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Shaders.metal; sourceTree = "<group>"; };
+		BB0000030000000000000001 /* Shaders.metal */ = {isa = PBXFileReference; explicitFileType = text; path = Shaders.metal; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
 		BB0000050000000000000001 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* AudioDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDecoder.swift; sourceTree = "<group>"; };
@@ -39,6 +40,7 @@
 		BB0000120000000000000001 /* RemoteSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSessionView.swift; sourceTree = "<group>"; };
 		BB0000130000000000000001 /* ClientSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSettingsView.swift; sourceTree = "<group>"; };
 		BB0000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000150000000000000001 /* DirectClientTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectClientTransport.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -106,6 +108,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000070000000000000001 /* ClientSession.swift */,
+				BB0000150000000000000001 /* DirectClientTransport.swift */,
 			);
 			path = Network;
 			sourceTree = "<group>";
@@ -195,6 +198,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA0000030000000000000001 /* Shaders.metal in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -207,11 +211,11 @@
 			files = (
 				AA0000010000000000000001 /* BeamClientApp.swift in Sources */,
 				AA0000020000000000000001 /* SavedHost.swift in Sources */,
-				AA0000030000000000000001 /* Shaders.metal in Sources */,
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
 				AA0000050000000000000001 /* VideoDecoder.swift in Sources */,
 				AA0000060000000000000001 /* AudioDecoder.swift in Sources */,
 				AA0000070000000000000001 /* ClientSession.swift in Sources */,
+				AA0000140000000000000001 /* DirectClientTransport.swift in Sources */,
 				AA0000080000000000000001 /* RemoteInputView.swift in Sources */,
 				AA0000090000000000000001 /* HomeView.swift in Sources */,
 				AA0000100000000000000001 /* AddHostSheet.swift in Sources */,
@@ -262,6 +266,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = BeamClient/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -285,6 +290,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = BeamClient/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

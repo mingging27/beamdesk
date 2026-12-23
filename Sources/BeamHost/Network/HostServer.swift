@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import CryptoKit
 import BeamCore
 
@@ -30,50 +29,48 @@ public struct PendingPairingRequest: Identifiable, Sendable {
 
 public protocol HostServerDelegate: AnyObject, Sendable {
     func hostServerDidLog(_ message: String, level: String)
-    func hostServerClientConnected(deviceID: String, deviceName: String, transport: String)
+    func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind)
     func hostServerClientDisconnected(reason: String)
     func hostServerTelemetryUpdated(_ telemetry: StreamTelemetry)
     func hostServerDidUpdateConfig(_ config: StreamConfig)
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String)
-    func hostServerRelayStateChanged(_ state: RelayHostBridge.State)
     func hostServerTrustDevice(_ device: TrustedDevice)
     func hostServerRequestManualApproval(deviceID: String, deviceName: String, remoteAddress: String) async -> Bool
 }
 
-/// Commercial-grade Dual-Transport E2EE Host Server:
-/// - Direct TCP (`TCP_NODELAY`) + UDP listener (LAN / Tailscale / Port-Forward)
-/// - Built-in `BeamRelay` bridge + UDP Hole Punching for Internet/CGNAT traversal
-/// - X25519 + AES-256-GCM E2EE + Trusted Device Token + Brute-Force Rate Limiter
-/// - Automatic UDP -> TCP media failover when strict firewalls block UDP
+/// Host session orchestrator cleanly separated from `HostTransportLayer`.
+/// - UDP-only video streaming (starts ONLY after encrypted UDP path probe is verified; never falls back to TCP).
+/// - Tracks Mac-side 1.5s input capture judgment via `InputCaptureTracker`.
 public final class HostServer: @unchecked Sendable {
-    private let netQueue = DispatchQueue(label: "com.beamdesk.host.network", qos: .userInteractive)
     private let mediaSendQueue = DispatchQueue(label: "com.beamdesk.host.media.tx", qos: .userInteractive)
+    private let sweepQueue = DispatchQueue(label: "com.beamdesk.host.capture.sweep", qos: .utility)
 
+    private let transport: HostTransportLayer
+    private let streamGate = HostStreamGate()
     private let captureEngine = ScreenCaptureEngine()
     private let inputInjector = InputInjector()
+    private let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
     private let rateLimiter = AuthRateLimiter(maxFailuresBeforeLock: 5)
-    private let relayBridge = RelayHostBridge()
 
     private let stateLock = NSLock()
-    private var tcpListener: NWListener?
-    private var udpListener: NWListener?
-    private var directClientTCP: NWConnection?
-    private var directClientUDP: NWConnection?
-    private var punchUDPConn: NWConnection?
-    private var useRelayTransport: Bool = false
-    private var useTCPMediaFallback: Bool = false
-    private var isP2PPunched: Bool = false
-
+    private var activeTCPConnID: ObjectIdentifier?
+    private var activeUDPConnID: ObjectIdentifier?
+    private var activePathKind: TransportPathKind = .homeWiFi
     private var e2eeSession: E2EESession?
     private var pendingHandshake: PendingHandshakeState?
-    private let directDeframer = TCPPacketDeframer()
+    private var noChangeSweepTimer: DispatchSourceTimer?
 
     private var hostID: String
     private var hostName: String
     private var pairingPIN: String
-    private var requireManualApproval: Bool = false
+    /// Locked ON until Step 5 security overhaul completes.
+    private var requireManualApproval: Bool = true
     private var trustedDevices: [String: TrustedDevice] = [:]
-    private var streamConfig: StreamConfig = StreamConfig()
+    private var streamConfig: StreamConfig = StreamConfig.codingDefault()
+    private var clientPixelSize: (width: Int, height: Int) = (
+        CodingResolutionCalculator.defaultClientWidthPx,
+        CodingResolutionCalculator.defaultClientHeightPx
+    )
     private var availableDisplays: [DisplayInfo] = []
     private var listenPort: UInt16 = BeamWire.defaultDirectPort
 
@@ -81,6 +78,8 @@ public final class HostServer: @unchecked Sendable {
     private var currentFECGroupSize: Int = 8
     private var currentBitrateBytesAccum: Int = 0
     private var currentFramesSentAccum: Int = 0
+    private var latestSentFrameID: UInt32 = 0
+    private var lastClientPresentedFrameID: UInt32 = 0
     private var lastEncodeMs: Double = 0
     private var lastStatsTick = Date()
     private var telemetry = StreamTelemetry()
@@ -90,51 +89,60 @@ public final class HostServer: @unchecked Sendable {
     public weak var delegate: HostServerDelegate?
 
     private struct PendingHandshakeState {
+        let connID: ObjectIdentifier
+        let pathKind: TransportPathKind
         let clientHello: ClientHelloPayload
         let sharedSecret: SharedSecret
         let transcript: Data
         let expectedClientAuthTag: Data
         let usedTrustedToken: Bool
         let remoteKey: String
-        let viaRelay: Bool
     }
 
-    public init(hostID: String, hostName: String, pairingPIN: String) {
+    public init(
+        hostID: String,
+        hostName: String,
+        pairingPIN: String,
+        transport: HostTransportLayer = DirectHostTransport()
+    ) {
         self.hostID = hostID
         self.hostName = hostName
         self.pairingPIN = pairingPIN
-        self.abrController = AdaptiveBitrateController(initialBitrateKbps: 10_000)
-        setupRelayCallbacks()
+        self.transport = transport
+        self.abrController = AdaptiveBitrateController(initialBitrateKbps: 12_000, maxBitrateKbps: 12_000)
+        setupTransportCallbacks()
     }
 
     public func updateSecuritySettings(
         pairingPIN: String,
-        requireManualApproval: Bool,
         trustedDevices: [TrustedDevice]
     ) {
         stateLock.withLock {
             self.pairingPIN = pairingPIN
-            self.requireManualApproval = requireManualApproval
+            self.requireManualApproval = true // Locked ON until Step 5
             self.trustedDevices = Dictionary(uniqueKeysWithValues: trustedDevices.map { ($0.id, $0) })
         }
     }
 
     public func updateStreamConfig(_ config: StreamConfig) {
+        var sanitized = config
+        sanitized.fps = max(15, min(60, config.fps))
+
         let needsRestart = stateLock.withLock { () -> Bool in
             let prev = self.streamConfig
-            self.streamConfig = config
-            self.abrController.updateBounds(maxBitrateKbps: config.targetBitrateKbps, preferFEC: config.fecEnabled)
+            self.streamConfig = sanitized
+            self.abrController.updateBounds(maxBitrateKbps: sanitized.targetBitrateKbps, preferFEC: sanitized.fecEnabled)
             return self.isStreaming && (
-                prev.displayID != config.displayID ||
-                prev.codec != config.codec ||
-                prev.fps != config.fps ||
-                prev.resolutionPreset != config.resolutionPreset ||
-                prev.audioEnabled != config.audioEnabled ||
-                prev.showCursor != config.showCursor
+                prev.displayID != sanitized.displayID ||
+                prev.codec != sanitized.codec ||
+                prev.fps != sanitized.fps ||
+                prev.resolutionPreset != sanitized.resolutionPreset ||
+                prev.audioEnabled != sanitized.audioEnabled ||
+                prev.showCursor != sanitized.showCursor
             )
         }
 
-        captureEngine.updateBitrate(kbps: config.targetBitrateKbps)
+        captureEngine.updateBitrate(kbps: sanitized.targetBitrateKbps)
 
         if needsRestart {
             Task { [weak self] in
@@ -146,44 +154,34 @@ public final class HostServer: @unchecked Sendable {
     public func start(
         port: UInt16,
         config: StreamConfig,
-        relayEnabled: Bool,
-        relayHost: String,
-        relayPort: UInt16,
-        roomCode: String
+        bindAddresses: [(ip: String, pathKind: TransportPathKind)]
     ) async throws {
         await stop()
 
+        var sanitized = config
+        sanitized.fps = max(15, min(60, config.fps))
         let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? []
+
         stateLock.withLock {
             self.listenPort = port
-            self.streamConfig = config
+            self.streamConfig = sanitized
             self.availableDisplays = displays
             self.abrController = AdaptiveBitrateController(
-                initialBitrateKbps: config.targetBitrateKbps,
-                maxBitrateKbps: config.targetBitrateKbps,
-                fecEnabled: config.fecEnabled
+                initialBitrateKbps: sanitized.targetBitrateKbps,
+                maxBitrateKbps: sanitized.targetBitrateKbps,
+                fecEnabled: sanitized.fecEnabled
             )
         }
 
-        try startDirectListeners(port: port)
-
-        if relayEnabled && !relayHost.trimmingCharacters(in: .whitespaces).isEmpty && !roomCode.isEmpty {
-            relayBridge.connect(relayHost: relayHost, relayPort: relayPort, roomCode: roomCode, hostName: hostName)
-            delegate?.hostServerDidLog("인터넷 릴레이 연결 시도: \(relayHost):\(relayPort) (방: \(roomCode))", level: "INFO")
-        }
-
-        delegate?.hostServerDidLog("BeamDesk 호스트 서버 시작 (TCP/UDP 포트 \(port))", level: "INFO")
+        try transport.start(port: port, bindAddresses: bindAddresses)
+        startNoChangeSweepTimer()
+        delegate?.hostServerDidLog("BeamDesk 호스트 시작 (UDP 전용 영상 · TCP 제어 · 포트 \(port))", level: "INFO")
     }
 
     public func stop() async {
+        stopNoChangeSweepTimer()
         await disconnectClient(reason: "호스트가 서버를 중지했습니다.")
-        relayBridge.disconnect()
-        stateLock.withLock {
-            tcpListener?.cancel()
-            tcpListener = nil
-            udpListener?.cancel()
-            udpListener = nil
-        }
+        transport.stop()
         delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: "INFO")
     }
 
@@ -194,232 +192,49 @@ public final class HostServer: @unchecked Sendable {
     }
 
     public func sendLocalClipboard(_ text: String) {
-        let msg = ControlMessage.clipboardUpdate(text: text, originID: hostID)
-        sendControlMessage(msg)
+        sendControlMessage(.clipboardUpdate(text: text, originID: hostID))
     }
 
-    // MARK: - Direct TCP & UDP Listeners
+    // MARK: - Transport Wiring
 
-    private func startDirectListeners(port: UInt16) throws {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "BeamHost", code: -1, userInfo: [NSLocalizedDescriptionKey: "잘못된 포트 번호: \(port)"])
+    private func setupTransportCallbacks() {
+        transport.onLog = { [weak self] msg, level in
+            self?.delegate?.hostServerDidLog(msg, level: level)
         }
-
-        let tcpOptions = NWProtocolTCP.Options()
-        tcpOptions.noDelay = true
-        tcpOptions.enableKeepalive = true
-        let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
-        tcpParams.allowLocalEndpointReuse = true
-
-        let tListener = try NWListener(using: tcpParams, on: nwPort)
-        tListener.newConnectionHandler = { [weak self] conn in
-            self?.handleIncomingDirectTCP(conn)
+        transport.onControlPacket = { [weak self] packet, pathKind, remoteKey, connID in
+            self?.handleControlPacket(packet, pathKind: pathKind, remoteKey: remoteKey, connID: connID)
         }
-        tListener.stateUpdateHandler = { [weak self] state in
-            if case let .failed(err) = state {
-                self?.delegate?.hostServerDidLog("TCP 리스너 오류: \(err.localizedDescription)", level: "ERROR")
-            }
-        }
-        tListener.start(queue: netQueue)
-
-        let udpParams = NWParameters.udp
-        udpParams.allowLocalEndpointReuse = true
-        let uListener = try NWListener(using: udpParams, on: nwPort)
-        uListener.newConnectionHandler = { [weak self] udpConn in
-            self?.handleIncomingDirectUDP(udpConn)
-        }
-        uListener.start(queue: netQueue)
-
-        stateLock.withLock {
-            self.tcpListener = tListener
-            self.udpListener = uListener
-        }
-    }
-
-    private func handleIncomingDirectTCP(_ conn: NWConnection) {
-        let remoteDesc = "\(conn.endpoint)"
-        delegate?.hostServerDidLog("직접 연결 요청 수신: \(remoteDesc)", level: "INFO")
-
-        stateLock.withLock {
-            directClientTCP?.cancel()
-            directClientTCP = conn
-            directDeframer.reset()
-            useRelayTransport = false
-            useTCPMediaFallback = false
-            isP2PPunched = false
-            e2eeSession = nil
-            pendingHandshake = nil
-        }
-
-        conn.stateUpdateHandler = { [weak self] state in
+        transport.onControlDisconnected = { [weak self] connID, reason in
             guard let self else { return }
-            switch state {
-            case .ready:
-                self.receiveDirectTCPLoop(conn, remoteKey: remoteDesc)
-            case let .failed(err):
-                Task { await self.disconnectClient(reason: "네트워크 오류: \(err.localizedDescription)") }
-            case .cancelled:
-                break
-            default:
-                break
+            let isActive = self.stateLock.withLock { self.activeTCPConnID == connID }
+            if isActive {
+                Task { await self.disconnectClient(reason: reason) }
             }
         }
-        conn.start(queue: netQueue)
-    }
-
-    private func handleIncomingDirectUDP(_ conn: NWConnection) {
-        conn.stateUpdateHandler = { [weak self] state in
-            if case .ready = state {
-                self?.receiveDirectUDPLoop(conn)
-            }
-        }
-        conn.start(queue: netQueue)
-    }
-
-    private func receiveDirectTCPLoop(_ conn: NWConnection, remoteKey: String) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
-            if let data, !data.isEmpty {
-                let packets = self.stateLock.withLock { self.directDeframer.append(data) }
-                for pkt in packets {
-                    self.handleControlPacket(pkt, viaRelay: false, remoteKey: remoteKey)
-                }
-            }
-            if isComplete || error != nil {
-                Task { await self.disconnectClient(reason: "클라이언트 연결이 종료되었습니다.") }
-                return
-            }
-            self.receiveDirectTCPLoop(conn, remoteKey: remoteKey)
-        }
-    }
-
-    private func receiveDirectUDPLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, _, _, error in
-            guard let self else { return }
-            if let data, let pkt = OuterPacket.decode(data) {
-                switch pkt.type {
-                case .udpPunchProbe:
-                    let ack = OuterPacket(type: .udpPunchAck, payload: Data()).encode()
-                    conn.send(content: ack, completion: .idempotent)
-                    self.stateLock.withLock {
-                        self.directClientUDP = conn
-                        self.isP2PPunched = true
-                    }
-                case .encryptedMedia:
-                    self.stateLock.withLock {
-                        if self.directClientUDP == nil {
-                            self.directClientUDP = conn
-                        }
-                    }
-                    self.handleEncryptedMediaDatagram(pkt.payload)
-                default:
-                    break
-                }
-            }
-            if error == nil {
-                self.receiveDirectUDPLoop(conn)
-            }
-        }
-    }
-
-    // MARK: - Relay Callbacks & UDP Hole Punching
-
-    private func setupRelayCallbacks() {
-        relayBridge.onStateChanged = { [weak self] state in
-            self?.delegate?.hostServerRelayStateChanged(state)
-        }
-        relayBridge.onControlPacket = { [weak self] pkt in
-            self?.handleControlPacket(pkt, viaRelay: true, remoteKey: "relay-peer")
-        }
-        relayBridge.onUDPDatagram = { [weak self] pkt in
-            if pkt.type == .encryptedMedia {
-                self?.handleEncryptedMediaDatagram(pkt.payload)
-            }
-        }
-        relayBridge.onPeerUDPEndpoint = { [weak self] host, port in
-            self?.attemptUDPHolePunch(host: host, port: port)
-        }
-        relayBridge.onPeerDisconnected = { [weak self] in
-            Task { await self?.disconnectClient(reason: "릴레이 상대 연결이 끊어졌습니다.") }
-        }
-    }
-
-    private func attemptUDPHolePunch(host: String, port: UInt16) {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        delegate?.hostServerDidLog("P2P UDP 홀펀칭 시도: \(host):\(port)", level: "INFO")
-
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .udp)
-        stateLock.withLock {
-            punchUDPConn?.cancel()
-            punchUDPConn = conn
-        }
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            if case .ready = state {
-                let probe = OuterPacket(type: .udpPunchProbe, payload: Data()).encode()
-                // Burst 5 probes spaced 150ms apart to punch through cone NAT
-                for i in 0..<5 {
-                    self.netQueue.asyncAfter(deadline: .now() + .milliseconds(i * 150)) {
-                        conn.send(content: probe, completion: .idempotent)
-                    }
-                }
-                self.receivePunchUDPLoop(conn)
-            }
-        }
-        conn.start(queue: netQueue)
-    }
-
-    private func receivePunchUDPLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, _, _, error in
-            guard let self else { return }
-            if let data, let pkt = OuterPacket.decode(data) {
-                if pkt.type == .udpPunchProbe || pkt.type == .udpPunchAck {
-                    if pkt.type == .udpPunchProbe {
-                        conn.send(content: OuterPacket(type: .udpPunchAck, payload: Data()).encode(), completion: .idempotent)
-                    }
-                    let promoted = self.stateLock.withLock { () -> Bool in
-                        if !self.isP2PPunched {
-                            self.isP2PPunched = true
-                            self.directClientUDP = conn
-                            self.telemetry.transportMode = "P2P UDP E2EE (홀펀칭)"
-                            return true
-                        }
-                        return false
-                    }
-                    if promoted {
-                        self.delegate?.hostServerDidLog("P2P UDP 홀펀칭 성공! 릴레이 없이 직접 스트리밍으로 전환됨", level: "SUCCESS")
-                    }
-                } else if pkt.type == .encryptedMedia {
-                    self.handleEncryptedMediaDatagram(pkt.payload)
-                }
-            }
-            if error == nil {
-                self.receivePunchUDPLoop(conn)
-            }
+        transport.onUDPDatagram = { [weak self] packet, pathKind, udpID in
+            self?.handleUDPDatagram(packet, pathKind: pathKind, udpID: udpID)
         }
     }
 
     // MARK: - E2EE Handshake & Control Dispatch
 
-    private func handleControlPacket(_ packet: OuterPacket, viaRelay: Bool, remoteKey: String) {
+    private func handleControlPacket(_ packet: OuterPacket, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         switch packet.type {
         case .clientHello:
-            handleClientHello(packet.payload, viaRelay: viaRelay, remoteKey: remoteKey)
+            handleClientHello(packet.payload, pathKind: pathKind, remoteKey: remoteKey, connID: connID)
         case .authConfirm:
-            handleAuthConfirm(packet.payload, viaRelay: viaRelay)
+            handleAuthConfirm(packet.payload, connID: connID)
         case .encryptedControl:
-            handleEncryptedControl(packet.payload)
-        case .encryptedMedia:
-            // Client sent media/input over TCP fallback
-            handleEncryptedMediaDatagram(packet.payload)
+            handleEncryptedControl(packet.payload, connID: connID)
         default:
+            // Video/media over TCP is strictly rejected in UDP-only mode
             break
         }
     }
 
-    private func handleClientHello(_ payload: Data, viaRelay: Bool, remoteKey: String) {
+    private func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         guard let hello = try? JSONDecoder().decode(ClientHelloPayload.self, from: payload) else {
-            sendRawControl(OuterPacket(type: .authError, payload: Data("잘못된 핸드셰이크 요청입니다.".utf8)), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .authError, payload: Data("잘못된 핸드셰이크 요청입니다.".utf8)), to: connID)
             return
         }
 
@@ -427,18 +242,18 @@ public final class HostServer: @unchecked Sendable {
         if let remaining = rateLimiter.lockoutRemainingSeconds(for: rateKey) {
             let secs = Int(ceil(remaining))
             delegate?.hostServerDidLog("차단된 기기 접속 시도 거절 (\(hello.clientDeviceName), \(secs)초 남음)", level: "WARN")
-            sendRawControl(OuterPacket(type: .authError, payload: Data("보안 잠금 중입니다. \(secs)초 후 다시 시도하세요.".utf8)), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .authError, payload: Data("보안 잠금 중입니다. \(secs)초 후 다시 시도하세요.".utf8)), to: connID)
             return
         }
 
         guard let clientPubKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: hello.clientEphemeralPublicKey) else {
-            sendRawControl(OuterPacket(type: .authError, payload: Data("유효하지 않은 암호화 키입니다.".utf8)), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .authError, payload: Data("유효하지 않은 암호화 키입니다.".utf8)), to: connID)
             return
         }
 
         let serverPrivKey = Curve25519.KeyAgreement.PrivateKey()
         guard let sharedSecret = try? serverPrivKey.sharedSecretFromKeyAgreement(with: clientPubKey) else {
-            sendRawControl(OuterPacket(type: .authError, payload: Data("키 합의에 실패했습니다.".utf8)), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .authError, payload: Data("키 합의에 실패했습니다.".utf8)), to: connID)
             return
         }
 
@@ -473,15 +288,20 @@ public final class HostServer: @unchecked Sendable {
         )
 
         stateLock.withLock {
-            self.useRelayTransport = viaRelay
+            self.activeTCPConnID = connID
+            self.activePathKind = pathKind
+            self.e2eeSession = nil
+            self.activeUDPConnID = nil
+            self.streamGate.reset()
             self.pendingHandshake = PendingHandshakeState(
+                connID: connID,
+                pathKind: pathKind,
                 clientHello: hello,
                 sharedSecret: sharedSecret,
                 transcript: transcript,
                 expectedClientAuthTag: expectedClientTag,
                 usedTrustedToken: usedTrustedToken,
-                remoteKey: rateKey,
-                viaRelay: viaRelay
+                remoteKey: rateKey
             )
         }
 
@@ -493,54 +313,48 @@ public final class HostServer: @unchecked Sendable {
             serverAuthTag: serverTag
         )
         if let json = try? JSONEncoder().encode(response) {
-            sendRawControl(OuterPacket(type: .serverHello, payload: json), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .serverHello, payload: json), to: connID)
         }
     }
 
-    private func handleAuthConfirm(_ payload: Data, viaRelay: Bool) {
+    private func handleAuthConfirm(_ payload: Data, connID: ObjectIdentifier) {
         guard let confirm = try? JSONDecoder().decode(AuthConfirmPayload.self, from: payload) else { return }
 
         let (pending, manualApprovalRequired) = stateLock.withLock { () -> (PendingHandshakeState?, Bool) in
-            let p = self.pendingHandshake
+            guard let p = self.pendingHandshake, p.connID == connID else { return (nil, true) }
             self.pendingHandshake = nil
             return (p, self.requireManualApproval)
         }
         guard let pending else { return }
 
-        // Constant-time comparison of HMAC auth tag
         guard constantTimeEqual(confirm.clientAuthTag, pending.expectedClientAuthTag) else {
             let locked = rateLimiter.recordFailure(for: pending.remoteKey)
-            let msg: String
-            if let locked {
-                msg = "인증 실패 누적: \(Int(locked))초간 접속이 차단되었습니다."
-            } else {
-                msg = "PIN 번호 또는 신뢰 토큰이 일치하지 않습니다."
-            }
+            let msg = locked != nil
+                ? "인증 실패 누적: \(Int(locked!))초간 접속이 차단되었습니다."
+                : "PIN 번호 또는 신뢰 토큰이 일치하지 않습니다."
             delegate?.hostServerDidLog("인증 실패 (\(pending.clientHello.clientDeviceName)) - \(msg)", level: "WARN")
-            sendRawControl(OuterPacket(type: .authError, payload: Data(msg.utf8)), viaRelay: viaRelay)
+            transport.sendControl(OuterPacket(type: .authError, payload: Data(msg.utf8)), to: connID)
             return
         }
 
         Task { [weak self] in
             guard let self else { return }
 
-            // If this is a brand-new device and manual approval is enabled, ask the user in Mac GUI
             if !pending.usedTrustedToken && manualApprovalRequired {
                 let approved = await self.delegate?.hostServerRequestManualApproval(
                     deviceID: pending.clientHello.clientDeviceID,
                     deviceName: pending.clientHello.clientDeviceName,
                     remoteAddress: pending.remoteKey
-                ) ?? true
+                ) ?? false
                 if !approved {
                     self.delegate?.hostServerDidLog("사용자가 연결을 거절함: \(pending.clientHello.clientDeviceName)", level: "WARN")
-                    self.sendRawControl(OuterPacket(type: .authError, payload: Data("맥북 호스트에서 연결 요청을 거절했습니다.".utf8)), viaRelay: viaRelay)
+                    self.transport.sendControl(OuterPacket(type: .authError, payload: Data("맥북 호스트에서 연결 요청을 거절했습니다.".utf8)), to: connID)
                     return
                 }
             }
 
             self.rateLimiter.recordSuccess(for: pending.remoteKey)
 
-            // Issue or refresh 256-bit Trusted Device Token for seamless future 1-tap reconnects
             var grantedToken: String?
             if !pending.usedTrustedToken {
                 let newToken = TrustedDevice.generateAuthToken()
@@ -549,9 +363,7 @@ public final class HostServer: @unchecked Sendable {
                     name: pending.clientHello.clientDeviceName,
                     authToken: newToken
                 )
-                self.stateLock.withLock {
-                    self.trustedDevices[newDevice.id] = newDevice
-                }
+                self.stateLock.withLock { self.trustedDevices[newDevice.id] = newDevice }
                 self.delegate?.hostServerTrustDevice(newDevice)
                 grantedToken = newToken
             } else if var existing = self.stateLock.withLock({ self.trustedDevices[pending.clientHello.clientDeviceID] }) {
@@ -564,27 +376,28 @@ public final class HostServer: @unchecked Sendable {
             let session = E2EESession(role: .host, sharedSecret: pending.sharedSecret, transcriptSalt: pending.transcript)
             let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? self.stateLock.withLock { self.availableDisplays }
 
-            let (cfg, port, transportLabel) = self.stateLock.withLock { () -> (StreamConfig, UInt16, String) in
+            let (cfg, port) = self.stateLock.withLock { () -> (StreamConfig, UInt16) in
                 self.e2eeSession = session
                 self.availableDisplays = displays
                 self.activeClientName = pending.clientHello.clientDeviceName
+                self.activePathKind = pending.pathKind
+                self.latestSentFrameID = 0
+                self.lastClientPresentedFrameID = 0
                 self.inputInjector.resetSequence()
-                let mode = pending.viaRelay ? "Relay E2EE" : "Direct UDP E2EE"
-                self.telemetry.transportMode = mode
-                return (self.streamConfig, self.listenPort, mode)
+                self.inputCaptureTracker.reset()
+                self.telemetry = StreamTelemetry()
+                self.telemetry.pathKind = pending.pathKind
+                self.telemetry.transportMode = "\(pending.pathKind.rawValue) · UDP 확인 대기"
+                self.streamGate.markAuthenticatedAwaitingUDP()
+                return (self.streamConfig, self.listenPort)
             }
 
             self.delegate?.hostServerDidLog(
-                "E2EE 인증 완료: \(pending.clientHello.clientDeviceName) (\(pending.usedTrustedToken ? "신뢰된 기기" : "신규 PIN 페어링"))",
-                level: "SUCCESS"
-            )
-            self.delegate?.hostServerClientConnected(
-                deviceID: pending.clientHello.clientDeviceID,
-                deviceName: pending.clientHello.clientDeviceName,
-                transport: transportLabel
+                "E2EE 인증 완료 (\(pending.pathKind.rawValue)): \(pending.clientHello.clientDeviceName) — UDP 경로 확인 대기 중",
+                level: "INFO"
             )
 
-            // Send encrypted HostInfo including grantedDeviceToken
+            // Send HostInfo; capture/streaming starts ONLY after encrypted UDP path probe succeeds!
             let infoMsg = ControlMessage.hostInfo(
                 hostName: self.hostName,
                 displays: displays,
@@ -592,26 +405,30 @@ public final class HostServer: @unchecked Sendable {
                 audioSampleRate: 48_000,
                 audioChannels: 2,
                 directUDPPort: port,
+                pathKind: pending.pathKind,
                 grantedDeviceToken: grantedToken
             )
             self.sendControlMessage(infoMsg)
-
-            await self.startCapturePipeline()
         }
     }
 
-    private func handleEncryptedControl(_ ciphertext: Data) {
-        let session = stateLock.withLock { self.e2eeSession }
-        guard let session, let plaintext = try? session.decryptControl(ciphertext), let typeByte = plaintext.first else {
+    private func handleEncryptedControl(_ ciphertext: Data, connID: ObjectIdentifier) {
+        let session = stateLock.withLock { () -> E2EESession? in
+            guard self.activeTCPConnID == connID else { return nil }
+            return self.e2eeSession
+        }
+        guard let session,
+              let plaintext = try? session.decryptControl(ciphertext),
+              let typeByte = plaintext.first,
+              let innerType = InnerPayloadType(rawValue: typeByte) else {
             return
         }
-        guard let innerType = InnerPayloadType(rawValue: typeByte) else { return }
         let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
 
         switch innerType {
         case .inputBinary:
-            if let ev = InputEvent.decode(body) {
-                inputInjector.handle(ev)
+            if let tracked = TrackedInputPacket.decodeBody(body) {
+                injectAndTrack(tracked)
             }
         case .controlJSON:
             if let msg = try? ControlMessage.decodeJSON(body) {
@@ -622,24 +439,77 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func handleEncryptedMediaDatagram(_ ciphertext: Data) {
+    private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, udpID: ObjectIdentifier) {
+        guard packet.type == .encryptedMedia else { return }
         let session = stateLock.withLock { self.e2eeSession }
-        guard let session, let plaintext = try? session.decryptMedia(ciphertext), let typeByte = plaintext.first else {
+        guard let session,
+              let plaintext = try? session.decryptMedia(packet.payload),
+              let typeByte = plaintext.first,
+              let innerType = InnerPayloadType(rawValue: typeByte) else {
             return
         }
-        guard let innerType = InnerPayloadType(rawValue: typeByte) else { return }
         let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
 
-        if innerType == .inputBinary, let ev = InputEvent.decode(body) {
-            inputInjector.handle(ev)
+        switch innerType {
+        case .udpPathProbe:
+            guard let nonce = UDPProbeCodec.decodeNonce(from: body) else { return }
+            let ackPlain = UDPProbeCodec.encodeAck(nonce: nonce)
+            if let ackEnc = try? session.encryptMedia(ackPlain) {
+                transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: ackEnc), to: udpID)
+            }
+
+            let becameVerified = streamGate.markUDPVerified(path: pathKind, connectionID: udpID)
+            let (clientName, devID) = stateLock.withLock { () -> (String, String) in
+                self.activeUDPConnID = udpID
+                self.activePathKind = pathKind
+                self.telemetry.pathKind = pathKind
+                self.telemetry.transportMode = "\(pathKind.rawValue) · UDP E2EE"
+                return (self.activeClientName ?? "iPad", "")
+            }
+
+            if becameVerified {
+                delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: "SUCCESS")
+                delegate?.hostServerClientConnected(deviceID: devID, deviceName: clientName, pathKind: pathKind)
+                Task { [weak self] in
+                    await self?.startCapturePipeline()
+                }
+            }
+
+        case .inputBinary:
+            guard streamGate.canSendVideoOverUDP else { return }
+            if let tracked = TrackedInputPacket.decodeBody(body) {
+                injectAndTrack(tracked)
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func injectAndTrack(_ tracked: TrackedInputPacket) {
+        inputInjector.handle(tracked.event)
+        if tracked.inputID != 0 && tracked.event.isMeasurableClickOrKey {
+            inputCaptureTracker.recordInjectedInput(inputID: tracked.inputID)
         }
     }
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
+        case let .clientDisplayMetrics(widthPx, heightPx):
+            guard widthPx >= 320, heightPx >= 320 else { return }
+            let shouldRestart = stateLock.withLock { () -> Bool in
+                let changed = (clientPixelSize.width != widthPx || clientPixelSize.height != heightPx)
+                clientPixelSize = (widthPx, heightPx)
+                return changed && isStreaming && streamConfig.resolutionPreset == .codingFit
+            }
+            if shouldRestart {
+                Task { [weak self] in await self?.startCapturePipeline() }
+            }
+
         case let .ping(clientTs):
             let nowNs = DispatchTime.now().uptimeNanoseconds
-            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs))
+            let sentID = stateLock.withLock { self.latestSentFrameID }
+            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, latestSentFrameID: sentID))
 
         case .requestKeyframe:
             captureEngine.requestKeyframe()
@@ -648,12 +518,16 @@ public final class HostServer: @unchecked Sendable {
             delegate?.hostServerDidUpdateConfig(newConfig)
             updateStreamConfig(newConfig)
 
-        case let .abrFeedback(rttMs, lossRate, receivedFPS, decodeMs, fecRecovered):
+        case let .abrFeedback(rttMs, lossRate, receivedFPS, decodeMs, fecRecovered, lastPresentedFrameID):
             let decision = stateLock.withLock { () -> AdaptiveBitrateDecision? in
                 self.telemetry.rttMs = rttMs
                 self.telemetry.packetLossPercent = lossRate * 100.0
                 self.telemetry.decodeMs = decodeMs
                 self.telemetry.fecRecovered = fecRecovered
+                if lastPresentedFrameID > self.lastClientPresentedFrameID {
+                    self.lastClientPresentedFrameID = lastPresentedFrameID
+                }
+                self.telemetry.inFlightFrames = max(0, Int(self.latestSentFrameID) - Int(self.lastClientPresentedFrameID))
                 if receivedFPS > 0 { self.telemetry.fps = receivedFPS }
                 guard self.streamConfig.adaptiveBitrate else { return nil }
                 let dec = self.abrController.evaluate(rttMs: rttMs, lossRate: lossRate)
@@ -670,20 +544,6 @@ public final class HostServer: @unchecked Sendable {
                 delegate?.hostServerDidReceiveRemoteClipboard(text, originID: originID)
             }
 
-        case let .transportSwitch(useFallback):
-            stateLock.withLock {
-                self.useTCPMediaFallback = useFallback
-                if useFallback {
-                    self.telemetry.transportMode = self.useRelayTransport ? "Relay TCP Fallback" : "Direct TCP Fallback"
-                } else if self.isP2PPunched {
-                    self.telemetry.transportMode = "P2P UDP E2EE (홀펀칭)"
-                } else {
-                    self.telemetry.transportMode = self.useRelayTransport ? "Relay UDP E2EE" : "Direct UDP E2EE"
-                }
-            }
-            delegate?.hostServerDidLog(useFallback ? "UDP 차단 감지 → 암호화 TCP 폴백 모드로 전환" : "저지연 UDP 스트리밍 모드 복귀", level: "INFO")
-            captureEngine.requestKeyframe()
-
         case let .disconnect(reason):
             Task { [weak self] in
                 await self?.disconnectClient(reason: reason)
@@ -694,18 +554,30 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - Capture & Media Transmission
+    // MARK: - Capture & UDP-Only Media Transmission
 
     private func startCapturePipeline() async {
-        let cfg = stateLock.withLock { self.streamConfig }
+        guard streamGate.canSendVideoOverUDP else { return }
+        let (cfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
         do {
             let started = try await captureEngine.start(
                 config: cfg,
+                clientPixelSize: clientPx,
+                inputCaptureTracker: inputCaptureTracker,
                 onVideoFrame: { [weak self] frame, encodeMs in
-                    self?.transmitVideoFrame(frame, encodeMs: encodeMs)
+                    self?.transmitVideoFrameOverUDP(frame, encodeMs: encodeMs)
                 },
                 onAudioPacket: { [weak self] audioPkt in
-                    self?.transmitAudioPacket(audioPkt)
+                    self?.transmitAudioPacketOverUDP(audioPkt)
+                },
+                onFrameCaptured: { [weak self] frameID, _, capturedIDs, expiredIDs in
+                    guard let self else { return }
+                    for id in capturedIDs {
+                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
+                    }
+                    for id in expiredIDs {
+                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
+                    }
                 },
                 onError: { [weak self] err in
                     self?.delegate?.hostServerDidLog("화면 캡처 오류: \(err.localizedDescription)", level: "ERROR")
@@ -718,21 +590,21 @@ public final class HostServer: @unchecked Sendable {
                 self.telemetry.width = started.width
                 self.telemetry.height = started.height
             }
-            delegate?.hostServerDidLog("스트리밍 시작: \(started.width)×\(started.height) @ \(cfg.fps)fps (\(cfg.codec.rawValue))", level: "SUCCESS")
+            delegate?.hostServerDidLog("UDP 스트리밍 시작: \(started.width)×\(started.height) @ \(cfg.fps)fps (\(cfg.codec.rawValue))", level: "SUCCESS")
         } catch {
             delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: "ERROR")
         }
     }
 
-    private func transmitVideoFrame(_ frame: EncodedVideoFrame, encodeMs: Double) {
+    private func transmitVideoFrameOverUDP(_ frame: EncodedVideoFrame, encodeMs: Double) {
         mediaSendQueue.async { [weak self] in
-            guard let self else { return }
-            let (session, fecEnabled, fecGroup, useTCP, useRelay, udpConn) = self.stateLock.withLock {
-                (self.e2eeSession, self.streamConfig.fecEnabled, self.currentFECGroupSize, self.useTCPMediaFallback, self.useRelayTransport, self.directClientUDP)
+            guard let self, self.streamGate.canSendVideoOverUDP else { return }
+            let (session, fecEnabled, fecGroup, udpID) = self.stateLock.withLock {
+                (self.e2eeSession, self.streamConfig.fecEnabled, self.currentFECGroupSize, self.activeUDPConnID)
             }
-            guard let session else { return }
+            guard let session, let udpID else { return }
 
-            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled && !useTCP, fecGroupSize: fecGroup)
+            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled, fecGroupSize: fecGroup)
             var bytesSent = 0
 
             for shard in shards {
@@ -740,16 +612,13 @@ public final class HostServer: @unchecked Sendable {
                 guard let encrypted = try? session.encryptMedia(inner) else { continue }
                 let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
                 bytesSent += encrypted.count
+                // Video is strictly UDP-only!
+                self.transport.sendUDP(outer, to: udpID)
+            }
 
-                if useTCP {
-                    self.sendRawControl(outer, viaRelay: useRelay)
-                } else if let udpConn {
-                    udpConn.send(content: outer.encode(), completion: .idempotent)
-                } else if useRelay {
-                    self.relayBridge.sendUDPForward(outer)
-                } else {
-                    // Before direct UDP endpoint registers, fall back to TCP temporarily so first keyframe renders immediately!
-                    self.sendRawControl(outer, viaRelay: false)
+            self.stateLock.withLock {
+                if frame.frameID > self.latestSentFrameID {
+                    self.latestSentFrameID = frame.frameID
                 }
             }
 
@@ -757,25 +626,39 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func transmitAudioPacket(_ packet: AudioFramePacket) {
+    private func transmitAudioPacketOverUDP(_ packet: AudioFramePacket) {
         mediaSendQueue.async { [weak self] in
-            guard let self else { return }
-            let (session, useTCP, useRelay, udpConn) = self.stateLock.withLock {
-                (self.e2eeSession, self.useTCPMediaFallback, self.useRelayTransport, self.directClientUDP)
-            }
-            guard let session else { return }
+            guard let self, self.streamGate.canSendVideoOverUDP else { return }
+            let (session, udpID) = self.stateLock.withLock { (self.e2eeSession, self.activeUDPConnID) }
+            guard let session, let udpID else { return }
             let inner = packet.encodeInner()
             guard let encrypted = try? session.encryptMedia(inner) else { return }
-            let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
+            self.transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted), to: udpID)
+        }
+    }
 
-            if useTCP {
-                self.sendRawControl(outer, viaRelay: useRelay)
-            } else if let udpConn {
-                udpConn.send(content: outer.encode(), completion: .idempotent)
-            } else if useRelay {
-                self.relayBridge.sendUDPForward(outer)
+    private func startNoChangeSweepTimer() {
+        stopNoChangeSweepTimer()
+        let timer = DispatchSource.makeTimerSource(queue: sweepQueue)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let expired = self.inputCaptureTracker.collectExpiredNoChange()
+            for id in expired {
+                self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
             }
         }
+        timer.resume()
+        stateLock.withLock { noChangeSweepTimer = timer }
+    }
+
+    private func stopNoChangeSweepTimer() {
+        let t = stateLock.withLock { () -> DispatchSourceTimer? in
+            let prev = noChangeSweepTimer
+            noChangeSweepTimer = nil
+            return prev
+        }
+        t?.cancel()
     }
 
     private func recordTelemetry(bytesSent: Int, encodeMs: Double, width: Int, height: Int) {
@@ -794,10 +677,11 @@ public final class HostServer: @unchecked Sendable {
             lastStatsTick = now
 
             telemetry.bitrateMbps = mbps
-            if telemetry.fps == 0 { telemetry.fps = fps } else { telemetry.fps = fps }
+            telemetry.fps = fps
             telemetry.encodeMs = lastEncodeMs
             telemetry.width = width
             telemetry.height = height
+            telemetry.inFlightFrames = max(0, Int(latestSentFrameID) - Int(lastClientPresentedFrameID))
             return telemetry
         }
 
@@ -807,40 +691,34 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func sendControlMessage(_ msg: ControlMessage) {
-        let (session, viaRelay) = stateLock.withLock { (self.e2eeSession, self.useRelayTransport) }
+        let (session, connID) = stateLock.withLock { (self.e2eeSession, self.activeTCPConnID) }
         guard let session,
+              let connID,
               let inner = try? msg.encodeInner(),
               let encrypted = try? session.encryptControl(inner) else {
             return
         }
-        sendRawControl(OuterPacket(type: .encryptedControl, payload: encrypted), viaRelay: viaRelay)
-    }
-
-    private func sendRawControl(_ packet: OuterPacket, viaRelay: Bool) {
-        if viaRelay {
-            relayBridge.sendTCPPacket(packet)
-        } else {
-            let conn = stateLock.withLock { self.directClientTCP }
-            conn?.send(content: packet.encodeTCPFramed(), completion: .idempotent)
-        }
+        transport.sendControl(OuterPacket(type: .encryptedControl, payload: encrypted), to: connID)
     }
 
     private func disconnectClient(reason: String) async {
-        let hadClient = stateLock.withLock { () -> Bool in
-            let wasConnected = (e2eeSession != nil || directClientTCP != nil)
+        let (hadClient, tcpID) = stateLock.withLock { () -> (Bool, ObjectIdentifier?) in
+            let wasConnected = (e2eeSession != nil || activeTCPConnID != nil)
+            let prevTCP = activeTCPConnID
             e2eeSession = nil
             pendingHandshake = nil
             isStreaming = false
-            isP2PPunched = false
             activeClientName = nil
-            directClientTCP?.cancel()
-            directClientTCP = nil
-            directClientUDP?.cancel()
-            directClientUDP = nil
-            punchUDPConn?.cancel()
-            punchUDPConn = nil
-            directDeframer.reset()
-            return wasConnected
+            activeTCPConnID = nil
+            activeUDPConnID = nil
+            latestSentFrameID = 0
+            lastClientPresentedFrameID = 0
+            streamGate.reset()
+            inputCaptureTracker.reset()
+            return (wasConnected, prevTCP)
+        }
+        if let tcpID {
+            transport.disconnectControl(connectionID: tcpID)
         }
         await captureEngine.stop()
         if hadClient {

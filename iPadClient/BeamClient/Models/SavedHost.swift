@@ -4,16 +4,16 @@ import BeamCore
 
 public enum ConnectionMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case auto = "auto"
-    case direct = "direct"
-    case relay = "relay"
+    case homeWiFi = "homeWiFi"
+    case tailscale = "tailscale"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .auto: return "자동 (Tailscale/직결 → 릴레이)"
-        case .direct: return "직접 연결 (Tailscale / Wi-Fi / 포트포워딩)"
-        case .relay: return "BeamRelay 인터넷 중계"
+        case .auto: return "자동 (집 Wi-Fi / Tailscale)"
+        case .homeWiFi: return "집 Wi-Fi 직접 연결"
+        case .tailscale: return "Tailscale (외부 핫스팟)"
         }
     }
 }
@@ -46,9 +46,6 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var directHost: String
     public var tailscaleHost: String
     public var port: UInt16
-    public var relayHost: String
-    public var relayPort: UInt16
-    public var roomCode: String
     public var connectionMode: ConnectionMode
     public var lastConnectedAt: Date?
 
@@ -59,9 +56,6 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
         directHost: String,
         tailscaleHost: String = "",
         port: UInt16 = BeamWire.defaultDirectPort,
-        relayHost: String = "",
-        relayPort: UInt16 = BeamWire.defaultRelayPort,
-        roomCode: String = "",
         connectionMode: ConnectionMode = .auto,
         lastConnectedAt: Date? = nil
     ) {
@@ -71,18 +65,20 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.directHost = directHost
         self.tailscaleHost = tailscaleHost
         self.port = port
-        self.relayHost = relayHost
-        self.relayPort = relayPort
-        self.roomCode = roomCode
         self.connectionMode = connectionMode
         self.lastConnectedAt = lastConnectedAt
     }
 
     public var summaryAddress: String {
+        if connectionMode == .tailscale && !tailscaleHost.isEmpty {
+            return "Tailscale · \(tailscaleHost):\(port)"
+        }
+        if !directHost.isEmpty && !tailscaleHost.isEmpty {
+            return "Wi-Fi \(directHost) / TS \(tailscaleHost)"
+        }
         if !tailscaleHost.isEmpty { return "Tailscale · \(tailscaleHost)" }
-        if connectionMode == .relay && !relayHost.isEmpty { return "Relay · \(roomCode)" }
-        if !directHost.isEmpty { return "\(directHost):\(port)" }
-        return relayHost.isEmpty ? "주소 미설정" : "Relay · \(relayHost)"
+        if !directHost.isEmpty { return "Wi-Fi · \(directHost):\(port)" }
+        return "주소 미설정"
     }
 }
 
@@ -142,12 +138,12 @@ public final class ClientSettingsStore: ObservableObject {
     @Published public var hapticsEnabled: Bool { didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) } }
     @Published public var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
     @Published public var autoReconnect: Bool { didSet { UserDefaults.standard.set(autoReconnect, forKey: Keys.autoReconnect) } }
-    @Published public var preferProMotion120Hz: Bool { didSet { UserDefaults.standard.set(preferProMotion120Hz, forKey: Keys.proMotion) } }
+    @Published public var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
 
     public let clientDeviceID: String
 
     private enum Keys {
-        static let hosts = "beamdesk.ipad.hosts"
+        static let hosts = "beamdesk.ipad.hosts.v2"
         static let deviceID = "beamdesk.ipad.deviceID"
         static let inputMode = "beamdesk.ipad.inputMode"
         static let naturalScroll = "beamdesk.ipad.naturalScroll"
@@ -155,7 +151,7 @@ public final class ClientSettingsStore: ObservableObject {
         static let haptics = "beamdesk.ipad.haptics"
         static let autoClipboard = "beamdesk.ipad.autoClipboard"
         static let autoReconnect = "beamdesk.ipad.autoReconnect"
-        static let proMotion = "beamdesk.ipad.proMotion"
+        static let showHUD = "beamdesk.ipad.showMeasurementHUD"
     }
 
     public init() {
@@ -179,7 +175,7 @@ public final class ClientSettingsStore: ObservableObject {
         self.hapticsEnabled = ud.object(forKey: Keys.haptics) as? Bool ?? true
         self.autoClipboardSync = ud.object(forKey: Keys.autoClipboard) as? Bool ?? true
         self.autoReconnect = ud.object(forKey: Keys.autoReconnect) as? Bool ?? true
-        self.preferProMotion120Hz = ud.object(forKey: Keys.proMotion) as? Bool ?? true
+        self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
     }
 
     public func upsertHost(_ host: SavedHost, pin: String?) {
@@ -202,9 +198,6 @@ public final class ClientSettingsStore: ObservableObject {
             directHost: payload.directHost,
             tailscaleHost: payload.tailscaleHost ?? "",
             port: payload.port,
-            relayHost: payload.relayHost ?? "",
-            relayPort: payload.relayPort ?? BeamWire.defaultRelayPort,
-            roomCode: payload.roomCode ?? "",
             connectionMode: .auto,
             lastConnectedAt: existing?.lastConnectedAt
         )

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Encoded video frame ready to be chunked into MTU-safe shards with optional 0ms XOR-FEC.
+/// Encoded video frame ready to be chunked into MTU-safe UDP shards with optional 0ms XOR-FEC.
 public struct EncodedVideoFrame: Sendable, Equatable {
     public let frameID: UInt32
     public let timestampUs: UInt64
@@ -8,6 +8,10 @@ public struct EncodedVideoFrame: Sendable, Equatable {
     public let isKeyframe: Bool
     public let width: UInt16
     public let height: UInt16
+    /// Input ID processed on Mac immediately before this frame was captured (`0` if none).
+    public let ackedInputID: UInt32
+    /// Mac VideoToolbox encode duration in microseconds.
+    public let encodeTimeUs: UInt32
     /// Parameter-set-prefixed AVCC/HVCC bitstream ready for VideoToolbox decoding.
     public let payload: Data
 
@@ -18,6 +22,8 @@ public struct EncodedVideoFrame: Sendable, Equatable {
         isKeyframe: Bool,
         width: UInt16,
         height: UInt16,
+        ackedInputID: UInt32 = 0,
+        encodeTimeUs: UInt32 = 0,
         payload: Data
     ) {
         self.frameID = frameID
@@ -26,6 +32,8 @@ public struct EncodedVideoFrame: Sendable, Equatable {
         self.isKeyframe = isKeyframe
         self.width = width
         self.height = height
+        self.ackedInputID = ackedInputID
+        self.encodeTimeUs = encodeTimeUs
         self.payload = payload
     }
 }
@@ -42,9 +50,11 @@ public struct VideoShardPacket: Sendable, Equatable {
     public let totalDataShards: UInt16
     public let width: UInt16
     public let height: UInt16
+    public let ackedInputID: UInt32
+    public let encodeTimeUs: UInt32
     public let payload: Data
 
-    public static let headerSize = 23
+    public static let headerSize = 31
 
     public func encodeInner() -> Data {
         var out = Data(capacity: Self.headerSize + payload.count)
@@ -62,6 +72,8 @@ public struct VideoShardPacket: Sendable, Equatable {
         out.appendBigEndian(totalDataShards)
         out.appendBigEndian(width)
         out.appendBigEndian(height)
+        out.appendBigEndian(ackedInputID)
+        out.appendBigEndian(encodeTimeUs)
         out.append(payload)
         return out
     }
@@ -74,7 +86,9 @@ public struct VideoShardPacket: Sendable, Equatable {
               let timestampUs = data.readBigEndianUInt64(at: 5),
               let totalDataShards = data.readBigEndianUInt16(at: 17),
               let width = data.readBigEndianUInt16(at: 19),
-              let height = data.readBigEndianUInt16(at: 21) else {
+              let height = data.readBigEndianUInt16(at: 21),
+              let ackedInputID = data.readBigEndianUInt32(at: 23),
+              let encodeTimeUs = data.readBigEndianUInt32(at: 27) else {
             return nil
         }
         let flags = data[s + 13]
@@ -97,6 +111,8 @@ public struct VideoShardPacket: Sendable, Equatable {
             totalDataShards: totalDataShards,
             width: width,
             height: height,
+            ackedInputID: ackedInputID,
+            encodeTimeUs: encodeTimeUs,
             payload: payload
         )
     }
@@ -104,7 +120,7 @@ public struct VideoShardPacket: Sendable, Equatable {
 
 /// Splits an encoded video frame into MTU-safe UDP shards and optionally generates 0ms XOR-FEC parity shards.
 public enum FrameChunker {
-    public static let maxShardPayloadBytes = 1080
+    public static let maxShardPayloadBytes = 1072
 
     public static func chunk(
         frame: EncodedVideoFrame,
@@ -150,6 +166,8 @@ public enum FrameChunker {
                         totalDataShards: totalDataShards,
                         width: frame.width,
                         height: frame.height,
+                        ackedInputID: frame.ackedInputID,
+                        encodeTimeUs: frame.encodeTimeUs,
                         payload: shardData
                     )
                 )
@@ -170,6 +188,8 @@ public enum FrameChunker {
                         totalDataShards: totalDataShards,
                         width: frame.width,
                         height: frame.height,
+                        ackedInputID: frame.ackedInputID,
+                        encodeTimeUs: frame.encodeTimeUs,
                         payload: parityPayload
                     )
                 )
@@ -181,7 +201,6 @@ public enum FrameChunker {
         return packets
     }
 
-    /// Computes `[xorLength: UInt16][xorBytes...]` so variable-length final shards recover identically.
     private static func computeXORParity(for shards: [Data]) -> Data {
         let maxLen = shards.map(\.count).max() ?? 0
         var xorLength: UInt16 = 0
@@ -208,15 +227,22 @@ public struct ReassemblyResult: Sendable {
     public let completedFrame: EncodedVideoFrame?
     public let shouldRequestKeyframe: Bool
     public let recoveredViaFEC: Bool
+    public let reassemblyMs: Double
 
-    public init(completedFrame: EncodedVideoFrame?, shouldRequestKeyframe: Bool, recoveredViaFEC: Bool = false) {
+    public init(
+        completedFrame: EncodedVideoFrame?,
+        shouldRequestKeyframe: Bool,
+        recoveredViaFEC: Bool = false,
+        reassemblyMs: Double = 0
+    ) {
         self.completedFrame = completedFrame
         self.shouldRequestKeyframe = shouldRequestKeyframe
         self.recoveredViaFEC = recoveredViaFEC
+        self.reassemblyMs = reassemblyMs
     }
 }
 
-/// Low-latency jitter-free frame reassembler with 0ms XOR-FEC single-loss recovery.
+/// Low-latency frame reassembler with 0ms XOR-FEC single-loss recovery.
 public final class FrameReassembler {
     private struct GroupBuffer {
         let expectedDataCount: Int
@@ -282,6 +308,8 @@ public final class FrameReassembler {
         let totalDataShards: Int
         let width: UInt16
         let height: UInt16
+        let ackedInputID: UInt32
+        let encodeTimeUs: UInt32
         let createdAt: TimeInterval
         var groups: [UInt8: GroupBuffer] = [:]
         var usedFEC = false
@@ -308,6 +336,8 @@ public final class FrameReassembler {
                 isKeyframe: isKeyframe,
                 width: width,
                 height: height,
+                ackedInputID: ackedInputID,
+                encodeTimeUs: encodeTimeUs,
                 payload: assembled
             )
         }
@@ -349,6 +379,8 @@ public final class FrameReassembler {
             totalDataShards: Int(shard.totalDataShards),
             width: shard.width,
             height: shard.height,
+            ackedInputID: shard.ackedInputID,
+            encodeTimeUs: shard.encodeTimeUs,
             createdAt: now
         )
 
@@ -367,7 +399,7 @@ public final class FrameReassembler {
 
         if let completed = frame.assembleIfComplete() {
             let usedFEC = frame.usedFEC
-            // Drop any older incomplete frames so latency never piles up
+            let reassemblyMs = max(0, (now - frame.createdAt) * 1_000.0)
             let olderIDs = activeFrames.keys.filter { $0 < shard.frameID }
             if !olderIDs.isEmpty {
                 totalFramesDropped += olderIDs.count
@@ -381,7 +413,8 @@ public final class FrameReassembler {
             return ReassemblyResult(
                 completedFrame: completed,
                 shouldRequestKeyframe: droppedAny && !completed.isKeyframe,
-                recoveredViaFEC: usedFEC
+                recoveredViaFEC: usedFEC,
+                reassemblyMs: reassemblyMs
             )
         }
 

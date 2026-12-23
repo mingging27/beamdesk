@@ -1,8 +1,8 @@
 import SwiftUI
 import BeamCore
 
-/// Edge-to-edge native 120Hz Metal remote desktop viewport with collapsible floating HUD,
-/// virtual modifier/function key bar, live telemetry & quality presets, and display switcher.
+/// Edge-to-edge native 60Hz Metal remote desktop viewport with Step 1 Measurement HUD,
+/// collapsible floating toolbar, virtual modifier/function key bar, and display switcher.
 public struct RemoteSessionView: View {
     let host: SavedHost
     @ObservedObject var store: ClientSettingsStore
@@ -21,12 +21,9 @@ public struct RemoteSessionView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // 1. Hardware-decoded Zero-Copy Metal Video Surface (120Hz ProMotion)
-            MetalVideoRepresentable(
-                renderer: session.metalRenderer,
-                prefer120Hz: store.preferProMotion120Hz
-            )
-            .ignoresSafeArea()
+            // 1. Hardware-decoded Zero-Copy Metal Video Surface (60Hz)
+            MetalVideoRepresentable(renderer: session.metalRenderer)
+                .ignoresSafeArea()
 
             // 2. Multi-modal Touch / Trackpad / Magic Keyboard / IME Input Overlay
             RemoteInputView(
@@ -41,11 +38,20 @@ public struct RemoteSessionView: View {
             )
             .ignoresSafeArea()
 
-            // 3. Floating Collapsible HUD + Clipboard Toast + Virtual Key Bar
-            VStack {
-                topFloatingHUD
+            // 3. Top Toolbar + Step 1 Measurement HUD + Virtual Modifier Bar
+            VStack(spacing: 8) {
+                topFloatingToolbar
                     .padding(.top, 10)
                     .padding(.horizontal, 16)
+
+                if store.showMeasurementHUD && session.state == .connected {
+                    HStack {
+                        measurementHUDOverlay
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .allowsHitTesting(false)
+                }
 
                 if let notice = session.clipboardNotice {
                     Label(notice, systemImage: "doc.on.clipboard.fill")
@@ -68,7 +74,7 @@ public struct RemoteSessionView: View {
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isHUDExpanded)
             .animation(.spring(response: 0.25, dampingFraction: 0.85), value: showModifierBar)
 
-            // 4. Connection / Reconnection / Error State Overlay
+            // 4. Connection / UDP Verification / Error Overlay
             if session.state != .connected {
                 connectionOverlay
             }
@@ -84,17 +90,79 @@ public struct RemoteSessionView: View {
             session.disconnect(userInitiated: true)
         }
         .sheet(isPresented: $showStatsSheet) {
-            SessionTelemetrySheet(session: session)
+            SessionTelemetrySheet(session: session, store: store)
                 .presentationDetents([.medium, .large])
         }
     }
 
-    // MARK: - Top Collapsible Dynamic HUD
+    // MARK: - Step 1 Measurement HUD Overlay (Non-blocking for 240fps slow-mo baseline checks)
 
-    private var topFloatingHUD: some View {
+    private var measurementHUDOverlay: some View {
+        let m = session.hud
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text(m.pathKind.rawValue)
+                    .fontWeight(.bold)
+                    .foregroundStyle(m.pathKind == .tailscale ? .mint : .cyan)
+                Text(String(format: "RTT %.0fms", m.rttMs))
+                Text(String(format: "%.0ffps · %.1fMbps", m.fps, m.bitrateMbps))
+                if m.width > 0 {
+                    Text("\(m.width)×\(m.height) \(m.codec.rawValue)")
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+
+            HStack(spacing: 10) {
+                let p50Text = m.clickToDisplayP50Ms.map { String(format: "%.0fms", $0) } ?? "-"
+                let p95Text = m.clickToDisplayP95Ms.map { String(format: "%.0fms", $0) } ?? "-"
+                Text("클릭→표시 p50 \(p50Text) / p95 \(p95Text) (\(m.clickSampleCount))")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.yellow)
+                Text("무변화제외 \(m.noChangeExcludedCount)회")
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            if m.pendingCapturedClickCount > 0 {
+                Text(String(format: "미표시 클릭 대기: %.0fms (%d건)", m.pendingCapturedClickWaitMs, m.pendingCapturedClickCount))
+                    .fontWeight(.bold)
+                    .foregroundStyle(m.pendingCapturedClickWaitMs >= 300 ? .red : .orange)
+            } else {
+                Text("미표시 클릭 대기: 0ms")
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+
+            HStack(spacing: 8) {
+                Text(String(format: "인코드 %.1f", m.encodeMs))
+                Text(String(format: "전송 %.1f(조립 %.1f)", m.estimatedTransportMs, m.reassemblyMs))
+                Text(String(format: "디코드 %.1f", m.decodeMs))
+                Text(String(format: "표시대기 %.1fms", m.presentWaitMs))
+            }
+            .foregroundStyle(.white.opacity(0.88))
+
+            HStack(spacing: 10) {
+                Text("전송중 \(m.inFlightFrames)장")
+                Text("멈춤(≥0.3s) \(m.stallCount)회")
+                    .foregroundStyle(m.stallCount > 0 ? .orange : .white.opacity(0.85))
+                Text(String(format: "데이터 %.2f MB", m.sessionDataMB))
+            }
+            .foregroundStyle(.white.opacity(0.85))
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.white.opacity(0.15), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Top Collapsible Toolbar
+
+    private var topFloatingToolbar: some View {
         HStack(spacing: 8) {
             if isHUDExpanded {
-                // Exit session
                 hudButton(icon: "xmark.circle.fill", tint: .red) {
                     session.disconnect(userInitiated: true)
                     onExit()
@@ -102,7 +170,6 @@ public struct RemoteSessionView: View {
 
                 Divider().frame(height: 18)
 
-                // Touch vs Trackpad toggle
                 hudPillButton(
                     icon: inputMode.iconName,
                     label: inputMode.displayName,
@@ -111,27 +178,26 @@ public struct RemoteSessionView: View {
                     inputMode = (inputMode == .directTouch) ? .trackpad : .directTouch
                 }
 
-                // Soft Keyboard (Korean/English IME)
                 hudButton(icon: "keyboard", tint: showSoftKeyboard ? .blue : .primary) {
                     showSoftKeyboard.toggle()
                 }
 
-                // Virtual Modifier & Function Bar
                 hudButton(icon: "command", tint: showModifierBar ? .blue : .primary) {
                     showModifierBar.toggle()
                 }
 
-                // Audio Mute/Unmute
+                hudButton(icon: "chart.bar.xaxis", tint: store.showMeasurementHUD ? .green : .primary) {
+                    store.showMeasurementHUD.toggle()
+                }
+
                 hudButton(icon: session.isAudioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", tint: session.isAudioMuted ? .orange : .primary) {
                     session.isAudioMuted.toggle()
                 }
 
-                // Instant Clipboard Push
                 hudButton(icon: "doc.on.clipboard") {
                     session.pushLocalClipboardNow()
                 }
 
-                // Display Switcher (when Mac has > 1 display)
                 if session.displays.count > 1 {
                     Menu {
                         ForEach(session.displays) { d in
@@ -151,7 +217,6 @@ public struct RemoteSessionView: View {
                     }
                 }
 
-                // Zoom Reset (shown automatically when pinched > 1.05x)
                 if zoomLevel > 1.05 {
                     hudPillButton(icon: "arrow.down.right.and.arrow.up.left", label: String(format: "%.1fx", zoomLevel), isActive: true) {
                         session.transformState.resetZoom()
@@ -163,7 +228,6 @@ public struct RemoteSessionView: View {
                 Divider().frame(height: 18)
             }
 
-            // Live Latency / FPS / E2EE Pill (taps open Quality & Telemetry Drawer)
             Button {
                 showStatsSheet = true
             } label: {
@@ -171,7 +235,7 @@ public struct RemoteSessionView: View {
                     Circle()
                         .fill(latencyColor)
                         .frame(width: 7, height: 7)
-                    Text(String(format: "%.0fms · %.0ffps", session.telemetry.rttMs, session.telemetry.fps))
+                    Text(String(format: "%.0fms · %.0ffps", session.hud.rttMs, session.hud.fps))
                         .font(.caption.monospaced().weight(.semibold))
                     Image(systemName: "lock.fill")
                         .font(.caption2)
@@ -182,7 +246,6 @@ public struct RemoteSessionView: View {
             }
             .buttonStyle(.plain)
 
-            // Collapse / Expand Chevron
             hudButton(icon: isHUDExpanded ? "chevron.up" : "chevron.down") {
                 isHUDExpanded.toggle()
             }
@@ -259,11 +322,7 @@ public struct RemoteSessionView: View {
     private func modifierToggle(_ title: String, flag: BeamModifiers) -> some View {
         let isOn = activeModifiers.contains(flag)
         return Button {
-            if isOn {
-                activeModifiers.remove(flag)
-            } else {
-                activeModifiers.insert(flag)
-            }
+            if isOn { activeModifiers.remove(flag) } else { activeModifiers.insert(flag) }
         } label: {
             Text(title)
                 .font(.caption.weight(.bold))
@@ -307,7 +366,7 @@ public struct RemoteSessionView: View {
         session.sendInput(.keyUp(macKeyCode: code, modifiers: mods.rawValue))
     }
 
-    // MARK: - Connection Overlay
+    // MARK: - Connection & UDP Verification Overlay
 
     private var connectionOverlay: some View {
         ZStack {
@@ -319,11 +378,15 @@ public struct RemoteSessionView: View {
                     Text(msg).font(.headline).foregroundStyle(.white)
                 case .authenticating:
                     ProgressView().scaleEffect(1.4).tint(.green)
-                    Text("X25519 + AES-256-GCM 종단간 암호화 인증 중...").font(.headline).foregroundStyle(.white)
+                    Text("X25519 + AES-256-GCM 암호화 인증 중...").font(.headline).foregroundStyle(.white)
                     Text("신규 기기인 경우 맥북 화면에서 승인을 눌러주세요").font(.caption).foregroundStyle(.white.opacity(0.75))
+                case let .verifyingUDP(msg):
+                    ProgressView().scaleEffect(1.4).tint(.cyan)
+                    Text(msg).font(.headline).foregroundStyle(.white)
+                    Text("영상은 UDP 전용으로 전송됩니다. UDP 도달 확인 후 화면이 표시됩니다.").font(.caption).foregroundStyle(.white.opacity(0.75))
                 case let .reconnecting(attempt):
                     ProgressView().scaleEffect(1.4).tint(.orange)
-                    Text("네트워크 전환 감지 · 자동 재연결 중 (\(attempt)/5)").font(.headline).foregroundStyle(.white)
+                    Text("자동 재연결 중 (\(attempt)/5)").font(.headline).foregroundStyle(.white)
                 case let .failed(reason):
                     Image(systemName: "wifi.exclamationmark")
                         .font(.system(size: 44))
@@ -331,9 +394,9 @@ public struct RemoteSessionView: View {
                     Text("연결할 수 없습니다").font(.title3.weight(.bold)).foregroundStyle(.white)
                     Text(reason)
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 360)
+                        .frame(maxWidth: 400)
                     HStack(spacing: 14) {
                         Button("홈으로") { onExit() }
                             .buttonStyle(.bordered)
@@ -353,51 +416,56 @@ public struct RemoteSessionView: View {
     }
 
     private var latencyColor: Color {
-        if session.telemetry.rttMs <= 30 { return .green }
-        if session.telemetry.rttMs <= 70 { return .yellow }
+        if session.hud.rttMs <= 30 { return .green }
+        if session.hud.rttMs <= 70 { return .yellow }
         return .orange
     }
 }
 
 private struct SessionTelemetrySheet: View {
     @ObservedObject var session: ClientSession
+    @ObservedObject var store: ClientSettingsStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let m = session.hud
         NavigationStack {
             List {
-                Section("실시간 성능 텔레메트리") {
-                    row("전송 경로", session.telemetry.transportMode)
-                    row("비디오 코덱", session.telemetry.codec.rawValue)
-                    row("왕복 지연시간 (RTT)", String(format: "%.1f ms", session.telemetry.rttMs))
-                    row("실제 수신 프레임률", String(format: "%.1f fps", session.telemetry.fps))
-                    row("iPad 하드웨어 디코드", String(format: "%.2f ms", session.telemetry.decodeMs))
-                    row("실시간 비트레이트", String(format: "%.2f Mbps", session.telemetry.bitrateMbps))
-                    row("패킷 손실률 / FEC 복구", String(format: "%.2f%% · %d회 복구", session.telemetry.packetLossPercent, session.telemetry.fecRecovered))
+                Section("클릭 → 화면 표시 지연 (측정 HUD)") {
+                    row("중앙값 (p50)", m.clickToDisplayP50Ms.map { String(format: "%.1f ms", $0) } ?? "샘플 없음")
+                    row("95퍼센타일 (p95)", m.clickToDisplayP95Ms.map { String(format: "%.1f ms", $0) } ?? "샘플 없음")
+                    row("측정된 클릭 수 / 무변화 제외", "\(m.clickSampleCount)회 / \(m.noChangeExcludedCount)회")
+                    row("캡처됨 · 미표시 클릭 대기", String(format: "%.0f ms (%d건)", m.pendingCapturedClickWaitMs, m.pendingCapturedClickCount))
                 }
 
-                Section("화질 · 지연 프리셋 즉시 전환") {
-                    ForEach(QualityPreset.allCases) { preset in
-                        Button {
-                            session.applyQualityPreset(preset)
-                        } label: {
-                            HStack {
-                                Text(preset.displayName)
-                                Spacer()
-                                Image(systemName: "bolt.fill").foregroundStyle(.blue)
-                            }
-                        }
+                Section("구간별 지연 & 전송 상태") {
+                    row("현재 경로", m.pathKind.rawValue)
+                    row("RTT", String(format: "%.1f ms", m.rttMs))
+                    row("인코딩", String(format: "%.2f ms", m.encodeMs))
+                    row("전송(추정) / 조립", String(format: "%.1f ms / %.1f ms", m.estimatedTransportMs, m.reassemblyMs))
+                    row("디코딩", String(format: "%.2f ms", m.decodeMs))
+                    row("표시 대기", String(format: "%.2f ms", m.presentWaitMs))
+                    row("전송 중인 프레임 수", "\(m.inFlightFrames)장")
+                    row("0.3초 이상 멈춤 횟수", "\(m.stallCount)회")
+                    row("이번 접속 데이터 사용량", String(format: "%.2f MB", m.sessionDataMB))
+                    row("해상도 / 코덱 / FPS", "\(m.width)×\(m.height) · \(m.codec.rawValue) · \(String(format: "%.1f", m.fps)) fps")
+                }
+
+                Section("화질 · 제어") {
+                    Toggle("화면 상단 측정 HUD 표시", isOn: $store.showMeasurementHUD)
+                    Button("코딩 기본 프로필 적용 (맞춤 · 60fps · 12Mbps · 무음)") {
+                        session.applyQualityPreset(.coding)
                     }
-                }
-
-                Section("복구 도구") {
-                    Button("화면 즉시 새로고침 (IDR 키프레임 요청)") {
+                    Button("측정 통계 초기화") {
+                        session.resetMeasurements()
+                    }
+                    Button("화면 새로고침 (키프레임 요청)") {
                         session.requestKeyframeNow()
                         dismiss()
                     }
                 }
             }
-            .navigationTitle("연결 상태 · 화질 제어")
+            .navigationTitle("측정 HUD · 화질 제어")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

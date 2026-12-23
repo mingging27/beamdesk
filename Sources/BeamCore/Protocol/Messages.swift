@@ -8,13 +8,14 @@ public enum VideoCodec: String, Codable, CaseIterable, Sendable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .hevc: return "HEVC (H.265 · LTE/5G 추천)"
+        case .hevc: return "HEVC (H.265 · 추천)"
         case .h264: return "H.264 (호환성 우선)"
         }
     }
 }
 
 public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifiable {
+    case codingFit = "codingFit"
     case native = "native"
     case p1440 = "1440p"
     case p1080 = "1080p"
@@ -24,16 +25,18 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifia
 
     public var displayName: String {
         switch self {
+        case .codingFit: return "코딩 맞춤 (iPad 화면 비율 · 기본)"
         case .native: return "원본 해상도"
         case .p1440: return "QHD (2560×1440)"
         case .p1080: return "FHD (1920×1080)"
-        case .p720: return "HD (1280×720 · LTE 절약)"
+        case .p720: return "HD (1280×720)"
         }
     }
 
-    /// Maximum long-edge dimension in pixels; nil preserves source resolution (capped at 3840).
+    /// Maximum long-edge dimension in pixels for fixed presets; nil preserves source resolution (capped at 3840).
     public var maxLongEdge: Int? {
         switch self {
+        case .codingFit: return 2360
         case .native: return nil
         case .p1440: return 2560
         case .p1080: return 1920
@@ -42,57 +45,74 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifia
     }
 }
 
+/// Computes exact output dimensions for the default "코딩" profile:
+/// fits Mac's aspect ratio into iPad's actually displayed pixels (capped at maxLongEdge, e.g. 2360 for iPad Air 4)
+/// without ever upscaling beyond Mac's native pixels.
+public enum CodingResolutionCalculator {
+    public static let iPadAir4MaxLongEdge = 2360
+    public static let defaultClientWidthPx = 2360
+    public static let defaultClientHeightPx = 1640
+
+    public static func compute(
+        macPixelWidth: Int,
+        macPixelHeight: Int,
+        clientPixelWidth: Int = defaultClientWidthPx,
+        clientPixelHeight: Int = defaultClientHeightPx,
+        maxLongEdge: Int = iPadAir4MaxLongEdge
+    ) -> (width: Int, height: Int) {
+        let srcW = Double(max(2, macPixelWidth))
+        let srcH = Double(max(2, macPixelHeight))
+
+        // Orient iPad viewport bounds to match landscape/portrait of its long/short edges vs Mac
+        let rawClientW = Double(max(2, clientPixelWidth))
+        let rawClientH = Double(max(2, clientPixelHeight))
+        let clientLong = min(Double(maxLongEdge), max(rawClientW, rawClientH))
+        let clientShort = min(Double(maxLongEdge), min(rawClientW, rawClientH))
+        let (targetBoxW, targetBoxH): (Double, Double) = (srcW >= srcH)
+            ? (clientLong, clientShort)
+            : (clientShort, clientLong)
+
+        // Aspect-fit into displayed iPad pixels, cap long edge at maxLongEdge, and never upscale (> 1.0)
+        let fitScale = min(targetBoxW / srcW, targetBoxH / srcH)
+        let longEdgeScale = Double(maxLongEdge) / max(srcW, srcH)
+        let scale = min(1.0, min(fitScale, longEdgeScale))
+
+        let outW = max(2, (Int((srcW * scale).rounded()) / 2) * 2)
+        let outH = max(2, (Int((srcH * scale).rounded()) / 2) * 2)
+        return (outW, outH)
+    }
+}
+
 public enum QualityPreset: String, Codable, CaseIterable, Sendable, Identifiable {
-    case ultraLowLatency = "ultraLowLatency"
-    case balanced = "balanced"
-    case highQuality = "highQuality"
-    case cellularSaver = "cellularSaver"
+    case coding = "coding"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .ultraLowLatency: return "초저지연"
-        case .balanced: return "균형 (추천)"
-        case .highQuality: return "고화질"
-        case .cellularSaver: return "LTE/5G 절약"
+        case .coding: return "코딩 (기본)"
         }
     }
 
     public func apply(to base: StreamConfig) -> StreamConfig {
         var cfg = base
         switch self {
-        case .ultraLowLatency:
+        case .coding:
             cfg.codec = .hevc
             cfg.fps = 60
-            cfg.resolutionPreset = .p1080
-            cfg.targetBitrateKbps = 8_000
-            cfg.adaptiveBitrate = true
-            cfg.fecEnabled = true
-        case .balanced:
-            cfg.codec = .hevc
-            cfg.fps = 60
-            cfg.resolutionPreset = .p1440
+            cfg.resolutionPreset = .codingFit
             cfg.targetBitrateKbps = 12_000
             cfg.adaptiveBitrate = true
             cfg.fecEnabled = true
-        case .highQuality:
-            cfg.codec = .hevc
-            cfg.fps = 60
-            cfg.resolutionPreset = .native
-            cfg.targetBitrateKbps = 25_000
-            cfg.adaptiveBitrate = true
-            cfg.fecEnabled = false
-        case .cellularSaver:
-            cfg.codec = .hevc
-            cfg.fps = 60
-            cfg.resolutionPreset = .p720
-            cfg.targetBitrateKbps = 4_000
-            cfg.adaptiveBitrate = true
-            cfg.fecEnabled = true
+            cfg.audioEnabled = false
         }
         return cfg
     }
+}
+
+public enum TransportPathKind: String, Codable, Equatable, Sendable {
+    case homeWiFi = "Wi-Fi 직접"
+    case tailscale = "Tailscale"
 }
 
 public struct DisplayInfo: Codable, Identifiable, Equatable, Hashable, Sendable {
@@ -129,17 +149,17 @@ public struct StreamConfig: Codable, Equatable, Sendable {
         displayID: UInt32 = 0,
         codec: VideoCodec = .hevc,
         fps: Int = 60,
-        resolutionPreset: ResolutionPreset = .p1080,
-        targetBitrateKbps: Int = 10_000,
+        resolutionPreset: ResolutionPreset = .codingFit,
+        targetBitrateKbps: Int = 12_000,
         adaptiveBitrate: Bool = true,
         fecEnabled: Bool = true,
-        audioEnabled: Bool = true,
+        audioEnabled: Bool = false,
         clipboardSyncEnabled: Bool = true,
         showCursor: Bool = true
     ) {
         self.displayID = displayID
         self.codec = codec
-        self.fps = fps
+        self.fps = min(60, max(15, fps))
         self.resolutionPreset = resolutionPreset
         self.targetBitrateKbps = targetBitrateKbps
         self.adaptiveBitrate = adaptiveBitrate
@@ -148,6 +168,10 @@ public struct StreamConfig: Codable, Equatable, Sendable {
         self.clipboardSyncEnabled = clipboardSyncEnabled
         self.showCursor = showCursor
     }
+
+    public static func codingDefault() -> StreamConfig {
+        StreamConfig()
+    }
 }
 
 public enum SystemShortcutAction: UInt8, Codable, Sendable {
@@ -155,7 +179,7 @@ public enum SystemShortcutAction: UInt8, Codable, Sendable {
     case spaceLeft = 2
     case spaceRight = 3
     case spotlight = 4
-    case switchInputSource = 5 // 한/영 전환 (Ctrl+Space or CapsLock)
+    case switchInputSource = 5
     case showDesktop = 6
     case lockScreen = 7
 }
@@ -184,6 +208,15 @@ public enum InputEvent: Equatable, Sendable {
         case unicodeText = 8
         case magnify = 9
         case systemShortcut = 10
+    }
+
+    public var isMeasurableClickOrKey: Bool {
+        switch self {
+        case .mouseDown, .keyDown, .unicodeText:
+            return true
+        default:
+            return false
+        }
     }
 
     public func encode() -> Data {
@@ -301,6 +334,34 @@ public enum InputEvent: Equatable, Sendable {
     }
 }
 
+/// Binary wrapper attaching a monotonic `inputID` (`0` = untracked) for click-to-display latency measurement.
+public struct TrackedInputPacket: Equatable, Sendable {
+    public let inputID: UInt32
+    public let event: InputEvent
+
+    public init(inputID: UInt32 = 0, event: InputEvent) {
+        self.inputID = inputID
+        self.event = event
+    }
+
+    public func encodeInner() -> Data {
+        let evBytes = event.encode()
+        var out = Data(capacity: 5 + evBytes.count)
+        out.append(InnerPayloadType.inputBinary.rawValue)
+        out.appendBigEndian(inputID)
+        out.append(evBytes)
+        return out
+    }
+
+    public static func decodeBody(_ body: Data) -> TrackedInputPacket? {
+        guard body.count >= 5, let inputID = body.readBigEndianUInt32(at: 0) else { return nil }
+        let s = body.startIndex
+        let evData = body.subdata(in: (s + 4)..<body.endIndex)
+        guard let ev = InputEvent.decode(evData) else { return nil }
+        return TrackedInputPacket(inputID: inputID, event: ev)
+    }
+}
+
 public enum ControlMessage: Codable, Sendable, Equatable {
     case hostInfo(
         hostName: String,
@@ -309,22 +370,24 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         audioSampleRate: Int,
         audioChannels: Int,
         directUDPPort: UInt16,
+        pathKind: TransportPathKind,
         grantedDeviceToken: String?
     )
+    case clientDisplayMetrics(widthPx: Int, heightPx: Int)
+    case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32)
     case updateConfig(StreamConfig)
     case requestKeyframe
     case ping(clientTimestampNs: UInt64)
-    case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64)
+    case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64, latestSentFrameID: UInt32)
     case abrFeedback(
         rttMs: Double,
         lossRate: Double,
         receivedFPS: Double,
         decodeMs: Double,
-        fecRecovered: Int
+        fecRecovered: Int,
+        lastPresentedFrameID: UInt32
     )
     case clipboardUpdate(text: String, originID: String)
-    case transportSwitch(useTCPFallback: Bool)
-    case clientUDPReady(port: UInt16)
     case disconnect(reason: String)
 
     public func encodeInner() throws -> Data {
@@ -340,21 +403,6 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     }
 }
 
-public enum RelayRole: String, Codable, Sendable {
-    case host
-    case client
-}
-
-public enum RelayControlMessage: Codable, Sendable, Equatable {
-    case register(role: RelayRole, roomCode: String, deviceName: String)
-    case registered(roomCode: String, peerOnline: Bool)
-    case peerJoined(role: RelayRole, deviceName: String)
-    case peerEndpoint(host: String, udpPort: UInt16)
-    case peerDisconnected
-    case keepalive
-    case error(String)
-}
-
 public struct StreamTelemetry: Equatable, Sendable {
     public var rttMs: Double = 0
     public var fps: Double = 0
@@ -363,7 +411,9 @@ public struct StreamTelemetry: Equatable, Sendable {
     public var decodeMs: Double = 0
     public var encodeMs: Double = 0
     public var fecRecovered: Int = 0
-    public var transportMode: String = "UDP E2EE"
+    public var transportMode: String = "UDP 전용 E2EE"
+    public var pathKind: TransportPathKind = .homeWiFi
+    public var inFlightFrames: Int = 0
     public var codec: VideoCodec = .hevc
     public var width: Int = 0
     public var height: Int = 0

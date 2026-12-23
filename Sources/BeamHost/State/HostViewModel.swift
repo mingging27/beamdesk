@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import Network
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import BeamCore
@@ -18,11 +19,10 @@ public final class HostViewModel: ObservableObject {
     @Published public var isServerRunning: Bool = false
     @Published public var connectedClientName: String? = nil
     @Published public var connectedClientID: String? = nil
-    @Published public var connectedTransport: String = ""
-    @Published public var relayState: RelayHostBridge.State = .disconnected
+    @Published public var connectedPathKind: TransportPathKind? = nil
     @Published public var telemetry: StreamTelemetry = StreamTelemetry()
 
-    // Rolling Telemetry History for Sparkline Charts
+    // Rolling Telemetry History
     @Published public var rttHistory: [Double] = []
     @Published public var fpsHistory: [Double] = []
     @Published public var bitrateHistory: [Double] = []
@@ -31,6 +31,8 @@ public final class HostViewModel: ObservableObject {
     @Published public var permissions = PermissionManager()
     @Published public var displays: [DisplayInfo] = []
     @Published public var networkAddresses: [NetworkAddressInfo] = []
+    @Published public var currentWiFiSignature: WiFiNetworkSignature? = nil
+    @Published public var homeWiFiAutoDisabledNotice: String? = nil
 
     // Persisted Configuration
     @Published public var hostName: String
@@ -46,14 +48,17 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
-    // Relay / Internet Access
-    @Published public var relayEnabled: Bool { didSet { UserDefaults.standard.set(relayEnabled, forKey: Keys.relayEnabled) } }
-    @Published public var relayHost: String { didSet { UserDefaults.standard.set(relayHost, forKey: Keys.relayHost) } }
-    @Published public var relayPort: UInt16 { didSet { UserDefaults.standard.set(Int(relayPort), forKey: Keys.relayPort) } }
-    @Published public var roomCode: String { didSet { UserDefaults.standard.set(roomCode, forKey: Keys.roomCode) } }
+    // Home Wi-Fi Access Policy (auto-turns OFF when Mac moves to a different Wi-Fi!)
+    @Published public private(set) var homeWiFiGuard: HomeWiFiGuard
 
-    // Security & Power
-    @Published public var requireManualApproval: Bool { didSet { persistAndSyncSecurity() } }
+    public var allowHomeWiFi: Bool {
+        get { homeWiFiGuard.allowHomeWiFi }
+        set { setAllowHomeWiFi(newValue) }
+    }
+
+    /// Locked ON until Step 5 security overhaul completes.
+    public let requireManualApproval: Bool = true
+
     @Published public var preventSleepWhileRunning: Bool {
         didSet {
             UserDefaults.standard.set(preventSleepWhileRunning, forKey: Keys.preventSleep)
@@ -71,18 +76,17 @@ public final class HostViewModel: ObservableObject {
     private let clipboardMonitor: ClipboardMonitor
     private let powerAssertion = PowerAssertionManager()
     private let ciContext = CIContext()
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "com.beamdesk.host.pathmonitor", qos: .utility)
     private var bridgeDelegate: HostDelegateBridge?
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
         static let pin = "beamdesk.host.pin"
         static let listenPort = "beamdesk.host.port"
-        static let streamConfig = "beamdesk.host.streamConfig"
-        static let relayEnabled = "beamdesk.host.relayEnabled"
-        static let relayHost = "beamdesk.host.relayHost"
-        static let relayPort = "beamdesk.host.relayPort"
-        static let roomCode = "beamdesk.host.roomCode"
-        static let requireManualApproval = "beamdesk.host.manualApproval"
+        static let streamConfig = "beamdesk.host.streamConfig.v2"
+        static let allowHomeWiFi = "beamdesk.host.allowHomeWiFi"
+        static let homeWiFiSignature = "beamdesk.host.homeWiFiSignature"
         static let preventSleep = "beamdesk.host.preventSleep"
         static let trustedDevices = "beamdesk.host.trustedDevices"
     }
@@ -103,20 +107,19 @@ public final class HostViewModel: ObservableObject {
         let resolvedPort = UInt16(ud.object(forKey: Keys.listenPort) as? Int ?? Int(BeamWire.defaultDirectPort))
         let resolvedConfig: StreamConfig = {
             if let data = ud.data(forKey: Keys.streamConfig),
-               let cfg = try? JSONDecoder().decode(StreamConfig.self, from: data) {
+               var cfg = try? JSONDecoder().decode(StreamConfig.self, from: data) {
+                cfg.fps = max(15, min(60, cfg.fps))
                 return cfg
             }
-            return StreamConfig()
+            return StreamConfig.codingDefault()
         }()
-        let resolvedRelayEnabled = ud.bool(forKey: Keys.relayEnabled)
-        let resolvedRelayHost = ud.string(forKey: Keys.relayHost) ?? ""
-        let resolvedRelayPort = UInt16(ud.object(forKey: Keys.relayPort) as? Int ?? Int(BeamWire.defaultRelayPort))
-        let resolvedRoomCode = ud.string(forKey: Keys.roomCode) ?? {
-            let code = PairingPayload.generateRoomCode()
-            ud.set(code, forKey: Keys.roomCode)
-            return code
+        let resolvedAllowHomeWiFi = ud.object(forKey: Keys.allowHomeWiFi) as? Bool ?? true
+        let resolvedHomeSig: WiFiNetworkSignature? = {
+            if let data = ud.data(forKey: Keys.homeWiFiSignature) {
+                return try? JSONDecoder().decode(WiFiNetworkSignature.self, from: data)
+            }
+            return nil
         }()
-        let resolvedManualApproval = ud.object(forKey: Keys.requireManualApproval) as? Bool ?? true
         let resolvedPreventSleep = ud.object(forKey: Keys.preventSleep) as? Bool ?? true
         let resolvedTrusted: [TrustedDevice] = {
             if let data = ud.data(forKey: Keys.trustedDevices),
@@ -131,11 +134,7 @@ public final class HostViewModel: ObservableObject {
         self.pairingPIN = resolvedPIN
         self.listenPort = resolvedPort
         self.streamConfig = resolvedConfig
-        self.relayEnabled = resolvedRelayEnabled
-        self.relayHost = resolvedRelayHost
-        self.relayPort = resolvedRelayPort
-        self.roomCode = resolvedRoomCode
-        self.requireManualApproval = resolvedManualApproval
+        self.homeWiFiGuard = HomeWiFiGuard(allowHomeWiFi: resolvedAllowHomeWiFi, homeSignature: resolvedHomeSig)
         self.preventSleepWhileRunning = resolvedPreventSleep
         self.trustedDevices = resolvedTrusted
         self.clipboardMonitor = ClipboardMonitor(localOriginID: resolvedHostID)
@@ -143,23 +142,40 @@ public final class HostViewModel: ObservableObject {
         let srv = HostServer(hostID: resolvedHostID, hostName: resolvedHostName, pairingPIN: resolvedPIN)
         let bridge = HostDelegateBridge(viewModel: self)
         srv.delegate = bridge
-        srv.updateSecuritySettings(
-            pairingPIN: resolvedPIN,
-            requireManualApproval: resolvedManualApproval,
-            trustedDevices: resolvedTrusted
-        )
+        srv.updateSecuritySettings(pairingPIN: resolvedPIN, trustedDevices: resolvedTrusted)
         self.server = srv
         self.bridgeDelegate = bridge
 
         permissions.startMonitoring()
         refreshSystemInfo()
-        appendLog("BeamDesk Host 준비 완료 (Apple Silicon VideoToolbox 하드웨어 가속)", level: "INFO")
+        startNetworkMonitor()
+        appendLog("BeamDesk Host 준비 완료 (코딩 기본 · UDP 전용 영상 · 최대 60fps)", level: "INFO")
+    }
+
+    deinit {
+        pathMonitor.cancel()
     }
 
     public func refreshSystemInfo() {
-        networkAddresses = NetworkDiscovery.localAddresses()
+        let addresses = NetworkDiscovery.localAddresses()
+        networkAddresses = addresses
+        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: addresses)
+        currentWiFiSignature = detectedWiFi
+
+        let wasAutoDisabled = homeWiFiGuard.evaluateNetworkChange(currentWiFi: detectedWiFi)
+        persistHomeWiFiState()
+        if wasAutoDisabled {
+            let notice = "다른 Wi-Fi로 이동이 감지되어 '집 Wi-Fi 접속'을 자동으로 껐습니다. (Tailscale 접속만 허용)"
+            homeWiFiAutoDisabledNotice = notice
+            appendLog(notice, level: "WARN")
+            if isServerRunning {
+                restartServerWithCurrentPolicy()
+            }
+        }
+
         permissions.refresh()
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             if let list = try? await ScreenCaptureEngine.availableDisplays() {
                 self.displays = list
                 if self.streamConfig.displayID == 0, let main = list.first(where: \.isMain) ?? list.first {
@@ -167,6 +183,34 @@ public final class HostViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    public func setAllowHomeWiFi(_ enabled: Bool) {
+        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: networkAddresses)
+        currentWiFiSignature = detectedWiFi
+        homeWiFiGuard.setAllowHomeWiFi(enabled, currentWiFi: detectedWiFi)
+        if enabled {
+            homeWiFiAutoDisabledNotice = nil
+        }
+        persistHomeWiFiState()
+        appendLog(enabled ? "집 Wi-Fi 접속 허용됨" : "집 Wi-Fi 접속 꺼짐 (Tailscale만 허용)", level: "INFO")
+        if isServerRunning {
+            restartServerWithCurrentPolicy()
+        }
+    }
+
+    public func registerCurrentWiFiAsHome() {
+        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: networkAddresses)
+        currentWiFiSignature = detectedWiFi
+        homeWiFiGuard.registerCurrentAsHome(detectedWiFi)
+        persistHomeWiFiState()
+        if let sig = detectedWiFi {
+            appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: "INFO")
+        }
+    }
+
+    public var allowedBindAddresses: [(ip: String, pathKind: TransportPathKind)] {
+        HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: homeWiFiGuard.allowHomeWiFi)
     }
 
     public func toggleServer() {
@@ -181,22 +225,22 @@ public final class HostViewModel: ObservableObject {
         lastErrorBanner = nil
         refreshSystemInfo()
         guard let server else { return }
+        let binds = allowedBindAddresses
 
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 try await server.start(
-                    port: listenPort,
-                    config: streamConfig,
-                    relayEnabled: relayEnabled,
-                    relayHost: relayHost,
-                    relayPort: relayPort,
-                    roomCode: roomCode
+                    port: self.listenPort,
+                    config: self.streamConfig,
+                    bindAddresses: binds
                 )
                 self.isServerRunning = true
                 self.updatePowerAssertion()
-                self.clipboardMonitor.start { [weak self] text in
-                    guard let self, self.streamConfig.clipboardSyncEnabled else { return }
-                    self.server?.sendLocalClipboard(text)
+                let weakSelf = self
+                self.clipboardMonitor.start { [weak weakSelf] text in
+                    guard let s = weakSelf, s.streamConfig.clipboardSyncEnabled else { return }
+                    s.server?.sendLocalClipboard(text)
                 }
             } catch {
                 self.lastErrorBanner = error.localizedDescription
@@ -209,14 +253,19 @@ public final class HostViewModel: ObservableObject {
         guard let server else { return }
         clipboardMonitor.stop()
         powerAssertion.disable()
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             await server.stop()
             self.isServerRunning = false
             self.connectedClientName = nil
             self.connectedClientID = nil
-            self.connectedTransport = ""
-            self.relayState = .disconnected
+            self.connectedPathKind = nil
         }
+    }
+
+    private func restartServerWithCurrentPolicy() {
+        guard isServerRunning else { return }
+        startServer()
     }
 
     public func disconnectClient() {
@@ -228,17 +277,9 @@ public final class HostViewModel: ObservableObject {
         appendLog("새 6자리 페어링 PIN 발급됨", level: "INFO")
     }
 
-    public func regenerateRoomCode() {
-        roomCode = PairingPayload.generateRoomCode()
-        appendLog("새 인터넷 릴레이 방 코드 발급됨: \(roomCode)", level: "INFO")
-        if isServerRunning && relayEnabled {
-            startServer()
-        }
-    }
-
     public func applyQualityPreset(_ preset: QualityPreset) {
         streamConfig = preset.apply(to: streamConfig)
-        appendLog("화질 프리셋 적용: \(preset.displayName)", level: "INFO")
+        appendLog("화질 프로필 적용: \(preset.displayName)", level: "INFO")
     }
 
     public func revokeTrustedDevice(_ device: TrustedDevice) {
@@ -259,12 +300,9 @@ public final class HostViewModel: ObservableObject {
         PairingPayload(
             hostName: hostName,
             hostID: hostID,
-            directHost: NetworkDiscovery.preferredLANIP(),
+            directHost: homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
             tailscaleHost: NetworkDiscovery.tailscaleIP(),
             port: listenPort,
-            relayHost: relayEnabled && !relayHost.isEmpty ? relayHost : nil,
-            relayPort: relayEnabled && !relayHost.isEmpty ? relayPort : nil,
-            roomCode: relayEnabled && !roomCode.isEmpty ? roomCode : nil,
             pin: pairingPIN
         )
     }
@@ -291,6 +329,17 @@ public final class HostViewModel: ObservableObject {
         logs.removeAll()
     }
 
+    // MARK: - Network Monitor
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshSystemInfo()
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
+    }
+
     // MARK: - Internal Delegate Handlers
 
     fileprivate func appendLog(_ message: String, level: String) {
@@ -300,10 +349,10 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
-    fileprivate func handleClientConnected(deviceID: String, deviceName: String, transport: String) {
+    fileprivate func handleClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind) {
         connectedClientID = deviceID
         connectedClientName = deviceName
-        connectedTransport = transport
+        connectedPathKind = pathKind
         rttHistory.removeAll()
         fpsHistory.removeAll()
         bitrateHistory.removeAll()
@@ -312,14 +361,14 @@ public final class HostViewModel: ObservableObject {
     fileprivate func handleClientDisconnected(reason: String) {
         connectedClientID = nil
         connectedClientName = nil
-        connectedTransport = ""
+        connectedPathKind = nil
         telemetry = StreamTelemetry()
         appendLog("클라이언트 연결 종료: \(reason)", level: "INFO")
     }
 
     fileprivate func handleTelemetry(_ t: StreamTelemetry) {
         telemetry = t
-        connectedTransport = t.transportMode
+        connectedPathKind = t.pathKind
         appendMetric(&rttHistory, value: t.rttMs)
         appendMetric(&fpsHistory, value: t.fps)
         appendMetric(&bitrateHistory, value: t.bitrateMbps)
@@ -355,18 +404,21 @@ public final class HostViewModel: ObservableObject {
         if arr.count > 40 { arr.removeFirst(arr.count - 40) }
     }
 
+    private func persistHomeWiFiState() {
+        let ud = UserDefaults.standard
+        ud.set(homeWiFiGuard.allowHomeWiFi, forKey: Keys.allowHomeWiFi)
+        if let sig = homeWiFiGuard.homeSignature, let data = try? JSONEncoder().encode(sig) {
+            ud.set(data, forKey: Keys.homeWiFiSignature)
+        }
+    }
+
     private func persistAndSyncSecurity() {
         let ud = UserDefaults.standard
         ud.set(pairingPIN, forKey: Keys.pin)
-        ud.set(requireManualApproval, forKey: Keys.requireManualApproval)
         if let data = try? JSONEncoder().encode(trustedDevices) {
             ud.set(data, forKey: Keys.trustedDevices)
         }
-        server?.updateSecuritySettings(
-            pairingPIN: pairingPIN,
-            requireManualApproval: requireManualApproval,
-            trustedDevices: trustedDevices
-        )
+        server?.updateSecuritySettings(pairingPIN: pairingPIN, trustedDevices: trustedDevices)
     }
 
     private func updatePowerAssertion() {
@@ -378,7 +430,6 @@ public final class HostViewModel: ObservableObject {
     }
 }
 
-/// Bridges background `HostServerDelegate` callbacks cleanly to `@MainActor` `HostViewModel`.
 private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable {
     private weak var viewModel: HostViewModel?
 
@@ -392,9 +443,9 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerClientConnected(deviceID: String, deviceName: String, transport: String) {
+    func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind) {
         Task { @MainActor [weak self] in
-            self?.viewModel?.handleClientConnected(deviceID: deviceID, deviceName: deviceName, transport: transport)
+            self?.viewModel?.handleClientConnected(deviceID: deviceID, deviceName: deviceName, pathKind: pathKind)
         }
     }
 
@@ -422,12 +473,6 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String) {
         Task { @MainActor [weak self] in
             self?.viewModel?.handleRemoteClipboard(text, originID: originID)
-        }
-    }
-
-    func hostServerRelayStateChanged(_ state: RelayHostBridge.State) {
-        Task { @MainActor [weak self] in
-            self?.viewModel?.relayState = state
         }
     }
 

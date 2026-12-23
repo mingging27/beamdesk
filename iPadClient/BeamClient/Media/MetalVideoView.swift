@@ -7,9 +7,9 @@ import CoreVideo
 /// Shared viewport transform state so touch/pointer input maps accurately onto zoomed/panned Metal video.
 public final class ViewportTransformState: @unchecked Sendable {
     private let lock = NSLock()
-    private var videoSize: CGSize = CGSize(width: 1920, height: 1080)
+    private var videoSize: CGSize = CGSize(width: 2360, height: 1534)
     private var zoomScale: CGFloat = 1.0
-    private var panOffsetNDC: CGPoint = .zero // Normalized device coordinates [-2, 2]
+    private var panOffsetNDC: CGPoint = .zero
 
     public init() {}
 
@@ -42,7 +42,6 @@ public final class ViewportTransformState: @unchecked Sendable {
         lock.withLock { (zoomScale, panOffsetNDC) }
     }
 
-    /// Computes Metal vertex scale & offset for aspect-fit + zoom + pan.
     public func metalUniforms(drawableSize: CGSize) -> (scale: SIMD2<Float>, offset: SIMD2<Float>) {
         let (vSize, zoom, pan) = lock.withLock { (videoSize, zoomScale, panOffsetNDC) }
         guard drawableSize.width > 0, drawableSize.height > 0, vSize.width > 0, vSize.height > 0 else {
@@ -60,20 +59,17 @@ public final class ViewportTransformState: @unchecked Sendable {
             fitX = videoAspect / viewAspect
         }
 
-        let sx = Float(fitX * zoom)
-        let sy = Float(fitY * zoom)
-        let ox = Float(pan.x)
-        let oy = Float(pan.y)
-        return (SIMD2<Float>(sx, sy), SIMD2<Float>(ox, oy))
+        return (
+            SIMD2<Float>(Float(fitX * zoom), Float(fitY * zoom)),
+            SIMD2<Float>(Float(pan.x), Float(pan.y))
+        )
     }
 
-    /// Converts a UIKit point inside `viewBounds` into normalized Mac display coordinates `[0...1, 0...1]`.
     public func normalizedMacPoint(from viewPoint: CGPoint, in viewBounds: CGRect) -> CGPoint? {
         guard viewBounds.width > 0, viewBounds.height > 0 else { return nil }
         let (scale, offset) = metalUniforms(drawableSize: viewBounds.size)
         guard scale.x > 0, scale.y > 0 else { return nil }
 
-        // View point -> Metal NDC (-1..1, +Y up)
         let ndcX = Float((viewPoint.x / viewBounds.width) * 2.0 - 1.0)
         let ndcY = Float(1.0 - (viewPoint.y / viewBounds.height) * 2.0)
 
@@ -89,7 +85,7 @@ public final class ViewportTransformState: @unchecked Sendable {
     }
 }
 
-/// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer with event-driven immediate draw.
+/// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer (60Hz iPad Air 4) with presentation callback for HUD timing.
 public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
     private struct ViewportUniforms {
         var scale: SIMD2<Float>
@@ -103,13 +99,33 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
 
     private let frameLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
+    private var latestMeta: DecodedFrameMetadata?
+    private var lastReportedFrameID: UInt32 = 0
     private weak var mtkView: MTKView?
+
     public let transformState: ViewportTransformState
+    public var onFramePresented: (@Sendable (DecodedFrameMetadata, TimeInterval) -> Void)?
 
     public init?(transformState: ViewportTransformState) {
         guard let dev = MTLCreateSystemDefaultDevice(),
-              let queue = dev.makeCommandQueue(),
-              let library = dev.makeDefaultLibrary(),
+              let queue = dev.makeCommandQueue() else {
+            return nil
+        }
+
+        let library: MTLLibrary? = {
+            if let def = dev.makeDefaultLibrary(),
+               def.makeFunction(name: "beamVideoVertex") != nil {
+                return def
+            }
+            if let url = Bundle.main.url(forResource: "Shaders", withExtension: "metal"),
+               let source = try? String(contentsOf: url, encoding: .utf8),
+               let compiled = try? dev.makeLibrary(source: source, options: nil) {
+                return compiled
+            }
+            return nil
+        }()
+
+        guard let library,
               let vert = library.makeFunction(name: "beamVideoVertex"),
               let frag = library.makeFunction(name: "beamVideoFragment") else {
             return nil
@@ -135,26 +151,26 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         self.textureCache = cache
     }
 
-    public func attach(to view: MTKView, prefer120Hz: Bool) {
+    public func attach(to view: MTKView) {
         view.device = device
         view.delegate = self
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = true
         view.clearColor = MTLClearColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0)
-        // Event-driven rendering: draw the instant a new decoded frame arrives (zero VSync queue lag!)
         view.isPaused = true
         view.enableSetNeedsDisplay = false
-        view.preferredFramesPerSecond = prefer120Hz ? 120 : 60
+        view.preferredFramesPerSecond = 60
         self.mtkView = view
     }
 
-    public func render(pixelBuffer: CVPixelBuffer) {
+    public func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         transformState.setVideoSize(width: w, height: h)
 
         frameLock.withLock {
             latestPixelBuffer = pixelBuffer
+            latestMeta = metadata
         }
 
         DispatchQueue.main.async { [weak self] in
@@ -180,7 +196,16 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
             return
         }
 
-        let pixelBuffer = frameLock.withLock { latestPixelBuffer }
+        let (pixelBuffer, metaToReport): (CVPixelBuffer?, DecodedFrameMetadata?) = frameLock.withLock {
+            let pb = latestPixelBuffer
+            var meta: DecodedFrameMetadata? = nil
+            if let m = latestMeta, m.frameID != lastReportedFrameID {
+                lastReportedFrameID = m.frameID
+                meta = m
+            }
+            return (pb, meta)
+        }
+
         if let pixelBuffer, let cache = textureCache {
             let yWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
             let yHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
@@ -215,6 +240,13 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         }
 
         encoder.endEncoding()
+        if let metaToReport {
+            let callback = self.onFramePresented
+            drawable.addPresentedHandler { _ in
+                let presentedAt = ProcessInfo.processInfo.systemUptime
+                callback?(metaToReport, presentedAt)
+            }
+        }
         cmdBuf.present(drawable)
         cmdBuf.commit()
     }
@@ -222,16 +254,15 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
 
 public struct MetalVideoRepresentable: UIViewRepresentable {
     public let renderer: MetalVideoRenderer?
-    public let prefer120Hz: Bool
 
     public func makeUIView(context: Context) -> MTKView {
         let view = MTKView()
         view.backgroundColor = .black
-        renderer?.attach(to: view, prefer120Hz: prefer120Hz)
+        renderer?.attach(to: view)
         return view
     }
 
     public func updateUIView(_ uiView: MTKView, context: Context) {
-        uiView.preferredFramesPerSecond = prefer120Hz ? 120 : 60
+        uiView.preferredFramesPerSecond = 60
     }
 }

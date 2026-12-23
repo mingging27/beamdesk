@@ -1,12 +1,11 @@
 import Foundation
 
-/// Compact binary wire framing shared across BeamHost, BeamRelay, and BeamClient.
+/// Compact binary wire framing shared across BeamHost and BeamClient (UDP video + TCP control only).
 public enum BeamWire {
     public static let magic0: UInt8 = 0x42 // 'B'
     public static let magic1: UInt8 = 0x4D // 'M'
-    public static let protocolVersion: UInt8 = 1
+    public static let protocolVersion: UInt8 = 2
     public static let defaultDirectPort: UInt16 = 47920
-    public static let defaultRelayPort: UInt16 = 47921
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
     public static let maxUDPPayloadSize: Int = 1140 // Safe below LTE/5G/Tailscale 1280 MTU
 }
@@ -21,13 +20,6 @@ public enum OuterPacketType: UInt8, Sendable {
     // End-to-end AES-256-GCM encrypted envelopes
     case encryptedControl = 0x10
     case encryptedMedia = 0x11
-
-    // Relay & UDP hole-punch control frames (outer routing only; application payload remains E2EE)
-    case relayControl = 0x20
-    case relayUDPBind = 0x21
-    case relayForwardUDP = 0x22
-    case udpPunchProbe = 0x23
-    case udpPunchAck = 0x24
 }
 
 public enum InnerPayloadType: UInt8, Sendable {
@@ -35,6 +27,8 @@ public enum InnerPayloadType: UInt8, Sendable {
     case audioFrame = 0x31
     case inputBinary = 0x32
     case controlJSON = 0x33
+    case udpPathProbe = 0x34
+    case udpPathAck = 0x35
 }
 
 public struct OuterPacket: Sendable, Equatable {
@@ -94,7 +88,6 @@ public final class TCPPacketDeframer {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }
             let length = Int(lengthValue)
             if length <= 0 || length > BeamWire.maxTCPFrameSize {
-                // Corrupt stream framing; reset buffer to avoid lockup
                 buffer.removeAll(keepingCapacity: false)
                 break
             }

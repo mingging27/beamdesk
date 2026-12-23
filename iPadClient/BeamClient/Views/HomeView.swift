@@ -95,9 +95,9 @@ public struct HomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("초저지연 Apple Silicon 원격 데스크톱")
+                Text("개인용 저지연 원격 데스크톱")
                     .font(.title3.weight(.bold))
-                Text("VideoToolbox HEVC + 120Hz Metal GPU + 0ms XOR-FEC + X25519 AES-256-GCM E2EE")
+                Text("VideoToolbox HEVC · 60Hz Metal GPU · UDP 전용 영상 · 집 Wi-Fi / Tailscale")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -124,7 +124,7 @@ public struct HomeView: View {
                 .foregroundStyle(.blue)
             Text("연결할 MacBook을 추가해 주세요")
                 .font(.title3.weight(.bold))
-            Text("맥북에서 BeamDesk Host 앱을 실행한 뒤, 화면의 QR 코드를 스캔하면 Tailscale·로컬 IP·릴레이·암호화 PIN이 한 번에 등록됩니다.")
+            Text("맥북에서 BeamDesk Host 앱을 실행한 뒤, 화면의 QR 코드를 스캔하면 집 Wi-Fi 및 Tailscale 주소가 등록됩니다.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -177,8 +177,7 @@ public struct HomeView: View {
             }
 
             HStack {
-                Label(host.connectionMode == .relay ? "BeamRelay" : (host.tailscaleHost.isEmpty ? "Direct E2EE" : "Tailscale P2P"),
-                      systemImage: "lock.shield.fill")
+                Label(host.connectionMode.displayName, systemImage: "lock.shield.fill")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -192,7 +191,7 @@ public struct HomeView: View {
             Button {
                 activeHost = host
             } label: {
-                Label("초저지연 원격 접속", systemImage: "play.fill")
+                Label("원격 접속", systemImage: "play.fill")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }

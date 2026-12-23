@@ -198,7 +198,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
         let indirectDrag = UIPanGestureRecognizer(target: self, action: #selector(handleIndirectDrag(_:)))
         indirectDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-        indirectDrag.buttonMaskRequired = .primary
 
         let hardwareScroll = UIPanGestureRecognizer(target: self, action: #selector(handleHardwareScroll(_:)))
         hardwareScroll.allowedScrollTypesMask = [.continuous, .discrete]

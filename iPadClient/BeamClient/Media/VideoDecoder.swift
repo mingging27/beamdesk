@@ -4,10 +4,23 @@ import CoreMedia
 import CoreVideo
 import BeamCore
 
+public struct DecodedFrameMetadata: Sendable {
+    public let frameID: UInt32
+    public let ackedInputID: UInt32
+    public let encodeMs: Double
+    public let reassemblyMs: Double
+    public let decodeMs: Double
+    public let hostTimestampUs: UInt64
+    public let frameCompletedAt: TimeInterval
+    public let decodedAt: TimeInterval
+    public let width: Int
+    public let height: Int
+}
+
 /// Ultra-low-latency hardware HEVC / H.264 decoder using iPad VideoToolbox Media Engine.
 /// Decodes directly into zero-copy `IOSurface`-backed NV12 `CVPixelBuffer`s for Metal rendering.
 public final class VideoDecoder: @unchecked Sendable {
-    public typealias DecodedFrameHandler = @Sendable (CVPixelBuffer, UInt64, Double) -> Void
+    public typealias DecodedFrameHandler = @Sendable (CVPixelBuffer, DecodedFrameMetadata) -> Void
 
     private let decodeQueue = DispatchQueue(label: "com.beamdesk.ipad.videodecode", qos: .userInteractive)
     private var session: VTDecompressionSession?
@@ -34,14 +47,13 @@ public final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    /// Decodes a reassembled `EncodedVideoFrame` asynchronously on the high-priority decode queue.
-    public func decode(_ frame: EncodedVideoFrame) {
+    public func decode(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
         decodeQueue.async { [weak self] in
-            self?.decodeLocked(frame)
+            self?.decodeLocked(frame, reassemblyMs: reassemblyMs, completedAt: completedAt)
         }
     }
 
-    private func decodeLocked(_ frame: EncodedVideoFrame) {
+    private func decodeLocked(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
         let payload = frame.payload
         guard !payload.isEmpty else { return }
 
@@ -120,8 +132,13 @@ public final class VideoDecoder: @unchecked Sendable {
         guard sampleStatus == noErr, let sampleBuffer else { return }
 
         let decodeStartNs = DispatchTime.now().uptimeNanoseconds
-        let tsUs = frame.timestampUs
         let handler = self.onDecodedFrame
+        let encodeMs = Double(frame.encodeTimeUs) / 1_000.0
+        let frameID = frame.frameID
+        let ackedInputID = frame.ackedInputID
+        let hostTsUs = frame.timestampUs
+        let w = Int(frame.width)
+        let h = Int(frame.height)
 
         var infoFlags = VTDecodeInfoFlags()
         let decodeStatus = VTDecompressionSessionDecodeFrame(
@@ -132,7 +149,20 @@ public final class VideoDecoder: @unchecked Sendable {
         ) { status, _, imageBuffer, _, _ in
             guard status == noErr, let pixelBuffer = imageBuffer else { return }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000.0
-            handler?(pixelBuffer, tsUs, elapsedMs)
+            let decodedAt = ProcessInfo.processInfo.systemUptime
+            let meta = DecodedFrameMetadata(
+                frameID: frameID,
+                ackedInputID: ackedInputID,
+                encodeMs: encodeMs,
+                reassemblyMs: reassemblyMs,
+                decodeMs: elapsedMs,
+                hostTimestampUs: hostTsUs,
+                frameCompletedAt: completedAt,
+                decodedAt: decodedAt,
+                width: w,
+                height: h
+            )
+            handler?(pixelBuffer, meta)
         }
 
         if decodeStatus == kVTInvalidSessionErr {
@@ -145,10 +175,8 @@ public final class VideoDecoder: @unchecked Sendable {
         guard !paramSets.isEmpty else { return false }
 
         var newDesc: CMVideoFormatDescription?
-        let status: OSStatus
-
         let sizes = paramSets.map(\.count)
-        status = withUnsafePointers(to: paramSets) { pointers in
+        let status: OSStatus = withUnsafePointers(to: paramSets) { pointers in
             if codec == .hevc {
                 return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                     allocator: kCFAllocatorDefault,

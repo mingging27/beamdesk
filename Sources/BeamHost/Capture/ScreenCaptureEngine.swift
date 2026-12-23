@@ -5,8 +5,10 @@ import CoreVideo
 import AppKit
 import BeamCore
 
-/// Zero-copy GPU screen & system audio capture engine powered by ScreenCaptureKit.
+/// Zero-copy GPU screen & optional system audio capture engine powered by ScreenCaptureKit (max 60fps).
 public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    public typealias FrameCapturedHook = @Sendable (_ frameID: UInt32, _ ackedInputID: UInt32, _ capturedIDs: [UInt32], _ expiredNoChangeIDs: [UInt32]) -> Void
+
     private let videoQueue = DispatchQueue(label: "com.beamdesk.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "com.beamdesk.capture.audio", qos: .userInteractive)
 
@@ -15,15 +17,16 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
     private var stream: SCStream?
     private var activeConfig: StreamConfig = StreamConfig()
+    private var inputCaptureTracker: InputCaptureTracker?
     private var onVideoFrame: VideoEncoder.EncodedFrameHandler?
     private var onAudioPacket: AudioEncoder.EncodedAudioHandler?
+    private var onFrameCaptured: FrameCapturedHook?
     private var onStreamError: (@Sendable (Error) -> Void)?
 
     public override init() {
         super.init()
     }
 
-    /// Enumerates all active macOS displays using ScreenCaptureKit + NSScreen metadata.
     public static func availableDisplays() async throws -> [DisplayInfo] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let mainID = CGMainDisplayID()
@@ -56,15 +59,23 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
     public func start(
         config: StreamConfig,
+        clientPixelSize: (width: Int, height: Int),
+        inputCaptureTracker: InputCaptureTracker,
         onVideoFrame: @escaping VideoEncoder.EncodedFrameHandler,
         onAudioPacket: @escaping AudioEncoder.EncodedAudioHandler,
+        onFrameCaptured: @escaping FrameCapturedHook,
         onError: @escaping @Sendable (Error) -> Void
     ) async throws -> (displayID: UInt32, width: Int, height: Int) {
         await stop()
 
-        self.activeConfig = config
+        var clampedConfig = config
+        clampedConfig.fps = max(15, min(60, config.fps))
+
+        self.activeConfig = clampedConfig
+        self.inputCaptureTracker = inputCaptureTracker
         self.onVideoFrame = onVideoFrame
         self.onAudioPacket = onAudioPacket
+        self.onFrameCaptured = onFrameCaptured
         self.onStreamError = onError
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -72,31 +83,35 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             throw NSError(domain: "BeamHost.Capture", code: -1, userInfo: [NSLocalizedDescriptionKey: "캡처할 수 있는 디스플레이가 없습니다."])
         }
 
-        let targetDisplay = content.displays.first(where: { $0.displayID == config.displayID })
+        let targetDisplay = content.displays.first(where: { $0.displayID == clampedConfig.displayID })
             ?? content.displays.first(where: { $0.displayID == CGMainDisplayID() })
             ?? content.displays[0]
 
-        let (outW, outH) = computeOutputDimensions(for: targetDisplay, preset: config.resolutionPreset)
+        let (outW, outH) = computeOutputDimensions(
+            for: targetDisplay,
+            preset: clampedConfig.resolutionPreset,
+            clientPixelSize: clientPixelSize
+        )
 
         try videoEncoder.configure(
             width: outW,
             height: outH,
-            fps: config.fps,
-            codec: config.codec,
-            bitrateKbps: config.targetBitrateKbps,
+            fps: clampedConfig.fps,
+            codec: clampedConfig.codec,
+            bitrateKbps: clampedConfig.targetBitrateKbps,
             onEncodedFrame: onVideoFrame
         )
 
-        if config.audioEnabled {
+        if clampedConfig.audioEnabled {
             try audioEncoder.start(bitrateBps: 128_000, onEncodedAudio: onAudioPacket)
         }
 
         let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
-        let scConfig = makeSCConfiguration(width: outW, height: outH, config: config)
+        let scConfig = makeSCConfiguration(width: outW, height: outH, config: clampedConfig)
 
         let scStream = SCStream(filter: filter, configuration: scConfig, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        if config.audioEnabled {
+        if clampedConfig.audioEnabled {
             try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
 
@@ -122,8 +137,11 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         videoEncoder.requestKeyframe()
     }
 
-    private func computeOutputDimensions(for display: SCDisplay, preset: ResolutionPreset) -> (Int, Int) {
-        // SCDisplay width/height are in points; multiply by scale factor (up to 2x) for sharp Retina text
+    private func computeOutputDimensions(
+        for display: SCDisplay,
+        preset: ResolutionPreset,
+        clientPixelSize: (width: Int, height: Int)
+    ) -> (Int, Int) {
         let scale: Double = {
             if let mode = CGDisplayCopyDisplayMode(display.displayID) {
                 let pixelW = Double(mode.pixelWidth)
@@ -133,14 +151,24 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             return 2.0
         }()
 
-        let nativeW = Double(display.width) * scale
-        let nativeH = Double(display.height) * scale
-        let maxEdge = Double(preset.maxLongEdge ?? 3840)
+        let nativeW = Int((Double(display.width) * scale).rounded())
+        let nativeH = Int((Double(display.height) * scale).rounded())
 
-        let longest = max(nativeW, nativeH)
+        if preset == .codingFit {
+            return CodingResolutionCalculator.compute(
+                macPixelWidth: nativeW,
+                macPixelHeight: nativeH,
+                clientPixelWidth: clientPixelSize.width,
+                clientPixelHeight: clientPixelSize.height,
+                maxLongEdge: CodingResolutionCalculator.iPadAir4MaxLongEdge
+            )
+        }
+
+        let maxEdge = Double(preset.maxLongEdge ?? 3840)
+        let longest = Double(max(nativeW, nativeH))
         let ratio = longest > maxEdge ? (maxEdge / longest) : 1.0
-        let finalW = max(640, (Int((nativeW * ratio).rounded()) / 2) * 2)
-        let finalH = max(360, (Int((nativeH * ratio).rounded()) / 2) * 2)
+        let finalW = max(640, (Int((Double(nativeW) * ratio).rounded()) / 2) * 2)
+        let finalH = max(360, (Int((Double(nativeH) * ratio).rounded()) / 2) * 2)
         return (finalW, finalH)
     }
 
@@ -150,7 +178,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         sc.height = height
         sc.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         sc.colorSpaceName = CGColorSpace.itur_709
-        sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(15, min(120, config.fps))))
+        sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(15, min(60, config.fps))))
         sc.queueDepth = 3
         sc.showsCursor = config.showCursor
         sc.capturesAudio = config.audioEnabled
@@ -166,7 +194,6 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         guard CMSampleBufferIsValid(sampleBuffer) else { return }
         switch type {
         case .screen:
-            // Skip idle/blank status frames so we don't waste bandwidth when screen is static
             if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                let statusRaw = attachments.first?[.status] as? Int,
                let frameStatus = SCFrameStatus(rawValue: statusRaw),
@@ -175,7 +202,14 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             }
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            videoEncoder.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts)
+
+            let captured = inputCaptureTracker?.onFrameCaptured()
+            let ackedID = captured?.resolution.ackedInputID ?? 0
+            let frameID = videoEncoder.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts, ackedInputID: ackedID)
+
+            if let captured, (!captured.resolution.capturedInputIDs.isEmpty || !captured.expiredNoChangeIDs.isEmpty) {
+                onFrameCaptured?(frameID, ackedID, captured.resolution.capturedInputIDs, captured.expiredNoChangeIDs)
+            }
 
         case .audio:
             audioEncoder.encode(sampleBuffer: sampleBuffer)
