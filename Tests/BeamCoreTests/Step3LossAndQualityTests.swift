@@ -586,6 +586,7 @@ final class Step3LossAndQualityTests: XCTestCase {
             let (hostE2EE, clientE2EE) = try makeE2EEPair()
             let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40)
             let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
+            let sendQueue = OrderedVideoSendQueue()
             let reassembler = FrameReassembler(maxBufferedFrames: 24)
             let clientAck = ClientAckAccumulator()
             let seq = MonotonicFrameSequence()
@@ -610,7 +611,7 @@ final class Step3LossAndQualityTests: XCTestCase {
                     payload: Data(repeating: 0x33, count: bytes)
                 )
                 let shards = FrameChunker.chunk(frame: frame, fecEnabled: false)
-                var prepared: [(OuterPacket, Int)] = []
+                var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
                 var wireTotal = 0
                 for s in shards {
                     let enc = try hostE2EE.encryptMedia(s.encodeInner())
@@ -621,10 +622,15 @@ final class Step3LossAndQualityTests: XCTestCase {
                 }
                 flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, now: t)
                 capTimes[fid] = capturedAt
-                let bps = flow.measuredThroughputBytesPerSec ?? (Double(qc.currentBitrateKbps) * 125.0)
-                let offsets = PacketPacer.planSendOffsets(shardSizes: prepared.map(\.1), isKeyframe: isKey, bandwidthBytesPerSec: bps)
-                for (i, p) in prepared.enumerated() {
-                    link.hostToClientUDP.enqueue(p.0, sizeBytes: p.1, at: t + offsets[i])
+                let bps = flow.pacingBandwidthBytesPerSec(
+                    isCongested: qc.isCurrentlyCongested,
+                    fallbackKbps: qc.currentBitrateKbps,
+                    now: t
+                )
+                _ = sendQueue.enqueueFrame(frameID: fid, isKeyframe: isKey, packets: prepared, bandwidthBytesPerSec: bps, now: t)
+                let pop = sendQueue.popDueShards(upTo: t)
+                for item in pop.shards {
+                    link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)
                 }
             }
 
@@ -642,13 +648,25 @@ final class Step3LossAndQualityTests: XCTestCase {
                 while nextCap <= now {
                     let c = nextCap
                     nextCap += interval
-                    switch flow.onCaptureArrival(now: c) {
+                    switch flow.onCaptureArrival(now: c, isSendingKeyframe: sendQueue.isSendingKeyframe(at: c)) {
                     case .encodeImmediately:
                         pendingCap = nil
                         try sendOne(capturedAt: c, fromPending: false, isKey: seq.current == 0, at: now)
                     case .deferToWaitingSlot:
                         pendingCap = c
                     }
+                }
+
+                // Pump HostServer's shared OrderedVideoSendQueue
+                let pop = sendQueue.popDueShards(upTo: now)
+                for item in pop.shards {
+                    link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)
+                }
+                if !pop.completedKeyframeFrameIDs.isEmpty,
+                   let c = pendingCap,
+                   flow.canEncodeNow(now: now, isSendingKeyframe: sendQueue.isSendingKeyframe(at: now)) {
+                    pendingCap = nil
+                    try sendOne(capturedAt: c, fromPending: true, isKey: false, at: now)
                 }
 
                 for arrived in link.hostToClientUDP.drainArrivals(upTo: now) {
@@ -681,14 +699,19 @@ final class Step3LossAndQualityTests: XCTestCase {
                                 now: arrived.deliverAt
                             )
                         }
+                        let lossStats = reassembler.recentLossStats(now: arrived.deliverAt)
                         let dec = qc.evaluate(
                             now: arrived.deliverAt,
-                            lossRate1s: reassembler.recentLossRate(now: arrived.deliverAt),
+                            lossRate1s: lossStats.lossRate,
+                            lossSampleCount1s: lossStats.sampleCount,
+                            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: arrived.deliverAt),
                             throughputBytesPerSec: res.measuredThroughputBytesPerSec,
                             isAckStalled: false
                         )
                         if dec.fpsChanged { flow.updateTargetFPS(dec.targetFPS) }
-                        if res.shouldDrainPendingSlot, let c = pendingCap {
+                        if res.shouldDrainPendingSlot,
+                           let c = pendingCap,
+                           flow.canEncodeNow(now: arrived.deliverAt, isSendingKeyframe: sendQueue.isSendingKeyframe(at: arrived.deliverAt)) {
                             pendingCap = nil
                             try sendOne(capturedAt: c, fromPending: true, isKey: false, at: arrived.deliverAt)
                         }

@@ -228,8 +228,12 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Explicit map of unacknowledged `frameID -> UnackedFrame` (never computed by subtracting frame IDs).
     private var unackedFrames: [UInt32: UnackedFrame] = [:]
+    /// Frames currently submitted to VideoToolbox whose encoded output has not yet been emitted.
+    private var pendingEncodeCount: Int = 0
     private var highestAckedFrameID: UInt32 = 0
     private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
+    private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
+    private var captureDecisions1s: [(time: TimeInterval, deferred: Bool)] = []
     private var deliveredBytesTotal: UInt64 = 0
     private var measuredThroughputBps: Double? = nil
     private var lastKnownFrameBytes: Int = 0
@@ -269,8 +273,11 @@ public final class InFlightFrameController: @unchecked Sendable {
     public func reset() {
         lock.withLock {
             unackedFrames.removeAll()
+            pendingEncodeCount = 0
             highestAckedFrameID = 0
             rttSamples.removeAll()
+            throughputWindow10s.removeAll()
+            captureDecisions1s.removeAll()
             deliveredBytesTotal = 0
             measuredThroughputBps = nil
             lastKnownFrameBytes = 0
@@ -286,6 +293,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     public func onPipelineReconfigured(targetFPS: Int) {
         lock.withLock {
             self.targetFPS = max(1, min(60, targetFPS))
+            self.pendingEncodeCount = 0
             self.hasPendingFrame = false
             self.isInAckStallRecovery = false
             self.lastRecoveryKeyframeAt = nil
@@ -299,7 +307,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     public var inFlightCount: Int {
-        lock.withLock { unackedFrames.count }
+        lock.withLock { unackedFrames.count + pendingEncodeCount }
     }
 
     public var inFlightBytes: Int {
@@ -316,6 +324,71 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     public var measuredThroughputBytesPerSec: Double? {
         lock.withLock { measuredThroughputBps }
+    }
+
+    /// Peak measured throughput over the last 10 seconds (used for keyframe pacing when uncongested so quiet intervals don't slow pacing).
+    public func peakThroughputBytesPerSec10s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
+        lock.withLock {
+            pruneThroughputWindowLocked(now: now)
+            return throughputWindow10s.map(\.bytesPerSec).max() ?? measuredThroughputBps
+        }
+    }
+
+    /// Bandwidth to use for keyframe pacing: 10s peak when NOT congested, recent measured rate ONLY when congested.
+    public func pacingBandwidthBytesPerSec(
+        isCongested: Bool,
+        fallbackKbps: Int,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Double {
+        let fallbackBps = max(125_000.0, Double(fallbackKbps) * 125.0)
+        return lock.withLock {
+            pruneThroughputWindowLocked(now: now)
+            if isCongested {
+                return measuredThroughputBps ?? fallbackBps
+            }
+            let peak10s = throughputWindow10s.map(\.bytesPerSec).max()
+            if let peak = peak10s {
+                return max(peak, measuredThroughputBps ?? 0)
+            }
+            return measuredThroughputBps ?? fallbackBps
+        }
+    }
+
+    /// Target maximum keyframe size (`<= 0.5s` of current bandwidth); remaining sharpness is filled in by progressive sharpening.
+    public func keyframeBudgetBytes(
+        isCongested: Bool,
+        fallbackKbps: Int,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Int {
+        let bw = pacingBandwidthBytesPerSec(isCongested: isCongested, fallbackKbps: fallbackKbps, now: now)
+        return max(16_000, Int((bw * 0.50).rounded()))
+    }
+
+    /// Fraction of captures in the last 1 second that were deferred to the waiting slot due to transmit gating (`[0.0, 1.0]`).
+    public func deferredCaptureRatio1s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        lock.withLock {
+            pruneCaptureDecisionsLocked(now: now)
+            guard !captureDecisions1s.isEmpty else { return 0 }
+            let deferred = captureDecisions1s.reduce(0) { $0 + ($1.deferred ? 1 : 0) }
+            return Double(deferred) / Double(captureDecisions1s.count)
+        }
+    }
+
+    /// Records a frame entering the asynchronous encoder before a wire `frameID` is assigned in output order.
+    public func didBeginEncoding(fromPendingSlot: Bool = false) {
+        lock.withLock {
+            pendingEncodeCount += 1
+            if fromPendingSlot {
+                hasPendingFrame = false
+            }
+        }
+    }
+
+    /// Releases a pending-encode slot when the encoder drops/fails a frame without producing output (zero `frameID` gap).
+    public func didDropBeforeOutput() {
+        lock.withLock {
+            pendingEncodeCount = max(0, pendingEncodeCount - 1)
+        }
     }
 
     /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT.
@@ -350,30 +423,58 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    /// Called BEFORE encoding each captured screen frame.
-    /// Always permits up to 2 frames; above 2 frames enforces both frame-count limit and byte-in-flight budget.
-    public func onCaptureArrival(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> CaptureDecision {
-        lock.withLock {
+    /// Pure read check used when draining the waiting slot (does not append a duplicate sample to `captureDecisions1s`).
+    public func canEncodeNow(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        isSendingKeyframe: Bool = false
+    ) -> Bool {
+        guard !isSendingKeyframe else { return false }
+        return lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            if canSendMoreLocked() {
-                return .encodeImmediately
-            }
-            hasPendingFrame = true
-            return .deferToWaitingSlot
+            return canSendMoreLocked()
         }
     }
 
-    /// Records that a frame was submitted to VideoToolbox and will be transmitted over UDP.
-    /// Pass `wireBytes` when known (or update immediately upon UDP transmit via `updateFrameWireBytes`).
+    /// Called BEFORE encoding each captured screen frame.
+    /// Defers to the waiting slot while a keyframe is being paced out (`isSendingKeyframe == true`),
+    /// otherwise permits up to 2 frames and enforces both frame-count and byte-in-flight limits.
+    public func onCaptureArrival(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        isSendingKeyframe: Bool = false
+    ) -> CaptureDecision {
+        lock.withLock {
+            pruneOldRTTSamplesLocked(now: now)
+            pruneCaptureDecisionsLocked(now: now)
+            let decision: CaptureDecision
+            if isSendingKeyframe {
+                hasPendingFrame = true
+                decision = .deferToWaitingSlot
+            } else if canSendMoreLocked() {
+                decision = .encodeImmediately
+            } else {
+                hasPendingFrame = true
+                decision = .deferToWaitingSlot
+            }
+            captureDecisions1s.append((time: now, deferred: decision == .deferToWaitingSlot))
+            return decision
+        }
+    }
+
+    /// Records that a frame was produced/submitted and will be transmitted over UDP.
+    /// Pass `fromPendingEncode: true` when transitioning a frame that was counted via `didBeginEncoding()`.
     public func didSubmitFrame(
         frameID: UInt32,
         wireBytes: Int = 0,
         fromPendingSlot: Bool = false,
+        fromPendingEncode: Bool = false,
         isRecoveryKeyframe: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         guard frameID != 0 else { return }
         lock.withLock {
+            if fromPendingEncode {
+                pendingEncodeCount = max(0, pendingEncodeCount - 1)
+            }
             let effectiveBytes = wireBytes > 0 ? wireBytes : lastKnownFrameBytes
             if wireBytes > 0 {
                 lastKnownFrameBytes = wireBytes
@@ -445,8 +546,13 @@ public final class InFlightFrameController: @unchecked Sendable {
             let ackedEntries = unackedFrames.filter { $0.key <= ack.latestProcessedFrameID }
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
 
-            // Detect radio/network stall release (>= 250ms silent gap while frames were in flight)
-            if let prevAck = lastAckReceivedAt, (now - prevAck) >= 0.25, !ackedEntries.isEmpty {
+            // Detect radio/network stall release: >= 250ms silent ACK gap AND the oldest ACKed frame was actually
+            // in flight across that >= 250ms stall (distinguishes real radio pauses from quiet typing gaps).
+            let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
+            if let prevAck = lastAckReceivedAt,
+               (now - prevAck) >= 0.25,
+               let oldestSent = oldestAckedSentAt,
+               (now - oldestSent) >= 0.25 {
                 stallEndedAt = now
             }
 
@@ -488,6 +594,10 @@ public final class InFlightFrameController: @unchecked Sendable {
                                 } else {
                                     measuredThroughputBps = sampleBps
                                 }
+                                if let latestBps = measuredThroughputBps {
+                                    throughputWindow10s.append((time: now, bytesPerSec: latestBps))
+                                    pruneThroughputWindowLocked(now: now)
+                                }
                             }
                         }
                     }
@@ -522,10 +632,15 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Periodic tick: when ACKs have stopped and sending is blocked, permits a low-frequency recovery keyframe.
+    /// Never triggers while a keyframe is already being transmitted (`isSendingKeyframe == true`).
     /// Uses `max(lastAckReceivedAt, oldestUnackedSentAt)` as reference time so a long static screen followed by
     /// new motion is never falsely treated as an ACK stall before `ackStallTimeoutSeconds` have elapsed on the new burst.
-    public func shouldSendRecoveryKeyframe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        lock.withLock {
+    public func shouldSendRecoveryKeyframe(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        isSendingKeyframe: Bool = false
+    ) -> Bool {
+        guard !isSendingKeyframe else { return false }
+        return lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
             let isBlocked = !unackedFrames.isEmpty && (!canSendMoreLocked() || isInAckStallRecovery)
             guard isBlocked else { return false }
@@ -571,10 +686,11 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     private func canSendMoreLocked() -> Bool {
         if isInAckStallRecovery { return false }
-        if unackedFrames.count < Self.alwaysAllowedMinFrames {
+        let totalInFlight = unackedFrames.count + pendingEncodeCount
+        if totalInFlight < Self.alwaysAllowedMinFrames {
             return true
         }
-        guard unackedFrames.count < currentLimitLocked() else {
+        guard totalInFlight < currentLimitLocked() else {
             return false
         }
         if let byteLimit = currentByteLimitLocked() {
@@ -582,6 +698,24 @@ public final class InFlightFrameController: @unchecked Sendable {
             return (currentInFlightBytesLocked() + nextBytes) <= byteLimit
         }
         return true
+    }
+
+    private func pruneThroughputWindowLocked(now: TimeInterval) {
+        let cutoff = now - Self.rttWindowSeconds
+        if let firstValid = throughputWindow10s.firstIndex(where: { $0.time >= cutoff }) {
+            if firstValid > 0 { throughputWindow10s.removeFirst(firstValid) }
+        } else if !throughputWindow10s.isEmpty {
+            throughputWindow10s.removeAll(keepingCapacity: true)
+        }
+    }
+
+    private func pruneCaptureDecisionsLocked(now: TimeInterval) {
+        let cutoff = now - 1.0
+        if let firstValid = captureDecisions1s.firstIndex(where: { $0.time >= cutoff }) {
+            if firstValid > 0 { captureDecisions1s.removeFirst(firstValid) }
+        } else if !captureDecisions1s.isEmpty {
+            captureDecisions1s.removeAll(keepingCapacity: true)
+        }
     }
 
     private func currentInFlightBytesLocked() -> Int {
@@ -1112,5 +1246,152 @@ public enum PacketPacer {
             }
         }
         return offsets
+    }
+}
+
+/// Output-ordered wire frame sequencer for `VideoEncoder`:
+/// - Assigns wire `frameID`s strictly in encoded output order (NEVER before encoding), so encoder-dropped frames never create false loss holes on iPad.
+/// - Re-arms `forceNextKeyframe` automatically if a forced-keyframe encode drops or fails.
+public final class EncoderOutputSequencer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let sequence = MonotonicFrameSequence()
+    private var nextToken: UInt64 = 0
+    private var forceNextKeyframe: Bool = true
+
+    public init() {}
+
+    public var currentFrameID: UInt32 { sequence.current }
+
+    public var isKeyframeForcedNext: Bool {
+        lock.withLock { forceNextKeyframe }
+    }
+
+    public func requestKeyframe() {
+        lock.withLock {
+            forceNextKeyframe = true
+        }
+    }
+
+    /// Called before submitting a frame to the encoder. Consumes `forceNextKeyframe` but does NOT allocate a wire `frameID`.
+    public func beginSubmit(forceKeyframe: Bool = false) -> (token: UInt64, shouldForceKeyframe: Bool) {
+        lock.withLock {
+            nextToken &+= 1
+            let shouldForce = forceNextKeyframe || forceKeyframe
+            forceNextKeyframe = false
+            return (nextToken, shouldForce)
+        }
+    }
+
+    /// Called ONLY when the encoder emits a valid compressed frame; allocates the next strictly sequential wire `frameID`.
+    public func allocateOutputFrameID() -> UInt32 {
+        sequence.next()
+    }
+
+    /// Called when the encoder drops or fails a frame; allocates NO `frameID` and re-arms keyframe if the dropped frame was a forced keyframe.
+    public func markDroppedOrFailed(wasForcedKeyframe: Bool) {
+        if wasForcedKeyframe {
+            lock.withLock {
+                forceNextKeyframe = true
+            }
+        }
+    }
+}
+
+/// Client-side 0.25s keyframe request scheduler that never silently drops throttled requests
+/// and retries every 0.25s while awaiting a keyframe (unless a keyframe is already being received).
+public final class KeyframeRequestScheduler: @unchecked Sendable {
+    private let lock = NSLock()
+    public let minIntervalSeconds: TimeInterval
+    private var lastRequestSentAt: TimeInterval = -.infinity
+    private var pendingRetry: Bool = false
+
+    public init(minIntervalSeconds: TimeInterval = 0.25) {
+        self.minIntervalSeconds = max(0.05, minIntervalSeconds)
+    }
+
+    public func reset() {
+        lock.withLock {
+            lastRequestSentAt = -.infinity
+            pendingRetry = false
+        }
+    }
+
+    /// Attempts an immediate keyframe request; if throttled, arms `pendingRetry` instead of dropping it.
+    public func requestNow(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.withLock {
+            if (now - lastRequestSentAt) >= minIntervalSeconds {
+                lastRequestSentAt = now
+                pendingRetry = false
+                return true
+            }
+            pendingRetry = true
+            return false
+        }
+    }
+
+    /// Periodic poll (e.g. every 0.1s): sends a retry request every 0.25s while awaiting a keyframe and not currently receiving one.
+    public func pollRetry(
+        isAwaitingKeyframe: Bool,
+        isReceivingKeyframe: Bool,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        lock.withLock {
+            if isReceivingKeyframe {
+                pendingRetry = false
+                return false
+            }
+            guard isAwaitingKeyframe || pendingRetry else {
+                return false
+            }
+            if (now - lastRequestSentAt) >= minIntervalSeconds {
+                lastRequestSentAt = now
+                pendingRetry = false
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Single-flight pipeline restart coalescer: ensures only one capture restart executes at a time,
+/// coalescing overlapping restart requests so only the most recent configuration runs next.
+public final class PipelineRestartCoalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isRunning: Bool = false
+    private var hasPending: Bool = false
+
+    public init() {}
+
+    /// Returns `true` if caller should enter the restart loop; returns `false` if a restart is already running (coalesced).
+    public func requestRestart() -> Bool {
+        lock.withLock {
+            if isRunning {
+                hasPending = true
+                return false
+            }
+            isRunning = true
+            hasPending = false
+            return true
+        }
+    }
+
+    /// Called at the end of one restart pass. Returns `true` if another coalesced restart was requested during the pass;
+    /// otherwise marks idle and returns `false`.
+    public func finishPassAndShouldRepeat() -> Bool {
+        lock.withLock {
+            if hasPending {
+                hasPending = false
+                return true
+            }
+            isRunning = false
+            return false
+        }
+    }
+
+    public func reset() {
+        lock.withLock {
+            isRunning = false
+            hasPending = false
+        }
     }
 }

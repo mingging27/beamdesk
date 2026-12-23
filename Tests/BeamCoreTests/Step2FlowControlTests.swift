@@ -325,6 +325,13 @@ final class Step2FlowControlTests: XCTestCase {
         )
 
         sim.run(duration: 3.0)
+        let baselineMax = sim.recentMaxDisplayLatencySeconds(since: 0.5)
+        XCTAssertLessThan(
+            baselineMax,
+            0.15,
+            "[12Mbps 시작] 10Mbps 정상 구간 지연이 낮아야 합니다 (실측: \(String(format: "%.3f", baselineMax))s)."
+        )
+
         let dropTime = sim.now
         sim.link.setDownlinkBandwidthMbps(2.0)
         sim.run(duration: 4.0)
@@ -342,7 +349,7 @@ final class Step2FlowControlTests: XCTestCase {
             0.30,
             "[12Mbps 시작] 급감 3초 안에 화면 지연이 0.3초 이하로 회복되어야 합니다 (실측: \(String(format: "%.3f", recoveredMax))s)."
         )
-        XCTAssertGreaterThan(sim.presentedFrameCount(from: dropTime + 3.0, to: dropTime + 4.0), 10)
+        XCTAssertGreaterThan(sim.presentedFrameCount(from: dropTime + 3.0, to: dropTime + 4.0), 15)
     }
 
     func testFakeLinkBandwidthDrop10MbpsTo2MbpsStaysBoundedAndRecovers() throws {
@@ -355,6 +362,13 @@ final class Step2FlowControlTests: XCTestCase {
         )
 
         sim.run(duration: 3.0)
+        let baselineMax = sim.recentMaxDisplayLatencySeconds(since: 0.5)
+        XCTAssertLessThan(
+            baselineMax,
+            0.15,
+            "[10Mbps 시작] 10Mbps 정상 구간 지연이 낮아야 합니다 (실측: \(String(format: "%.3f", baselineMax))s)."
+        )
+
         let dropTime = sim.now
         sim.link.setDownlinkBandwidthMbps(2.0)
         sim.run(duration: 4.0)
@@ -372,7 +386,7 @@ final class Step2FlowControlTests: XCTestCase {
             0.30,
             "[10Mbps 시작] 급감 3초 안에 화면 지연이 0.3초 이하로 회복되어야 합니다 (실측: \(String(format: "%.3f", recoveredMax))s)."
         )
-        XCTAssertGreaterThan(sim.presentedFrameCount(from: dropTime + 3.0, to: dropTime + 4.0), 10)
+        XCTAssertGreaterThan(sim.presentedFrameCount(from: dropTime + 3.0, to: dropTime + 4.0), 15)
     }
 
     // MARK: - 11. Fake Link: RTT 300ms <-> 130ms Oscillation (Spec Section 12 Required Test #6)
@@ -476,22 +490,21 @@ private final class SimulatedStreamingScenario {
     let hostSession: E2EESession
     let clientSession: E2EESession
     let flowController: InFlightFrameController
-    let abrController: AdaptiveBitrateController
+    let qualityController: CodingQualityController
+    let orderedSendQueue: OrderedVideoSendQueue
     let reassembler: FrameReassembler
     let clientAck: ClientAckAccumulator
     let decodeGate: DecodeQueueGate<EncodedVideoFrame>
     let drawGate: CoalescingDrawGate<EncodedVideoFrame>
 
-    let fps: Int
+    let initialFPS: Int
     var now: TimeInterval = 0
     private var nextFrameID: UInt32 = 0
     private var nextCaptureAt: TimeInterval = 0
-    private var nextABRTickAt: TimeInterval = 0.5
     private var nextAckRetransmitAt: TimeInterval = 0.1
     private var pendingCapturedAt: TimeInterval? = nil
     private var captureTimesByFrameID: [UInt32: TimeInterval] = [:]
     private var forceNextKeyframe: Bool = true
-    private var latestClientRTTMs: Double = 0
     private var samples: [PresentedSample] = []
 
     init(
@@ -514,39 +527,54 @@ private final class SimulatedStreamingScenario {
         self.hostSession = E2EESession(role: .host, sharedSecret: hostSecret, transcriptSalt: salt)
         self.clientSession = E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt)
 
-        self.fps = fps
+        self.initialFPS = fps
         self.flowController = InFlightFrameController(targetFPS: fps, defaultInitialRTTMs: initialRTTSeconds * 1_000.0)
-        self.abrController = AdaptiveBitrateController(
+        self.qualityController = CodingQualityController(
+            initialFPS: fps,
             initialBitrateKbps: initialBitrateKbps,
             minBitrateKbps: 1_200,
             maxBitrateKbps: initialBitrateKbps,
+            nativeLongEdge: 2360,
             fecEnabled: false
         )
+        self.orderedSendQueue = OrderedVideoSendQueue()
         self.reassembler = FrameReassembler(maxBufferedFrames: 24)
         self.clientAck = ClientAckAccumulator()
         self.decodeGate = DecodeQueueGate<EncodedVideoFrame>(maxPendingFrames: 3)
         self.drawGate = CoalescingDrawGate<EncodedVideoFrame>()
-        self.latestClientRTTMs = initialRTTSeconds * 1_000.0
     }
 
     func run(duration: TimeInterval, step: TimeInterval = 0.002) {
         let end = now + duration
-        let frameInterval = 1.0 / Double(fps)
 
         while now < end {
             now += step
+            let frameInterval = 1.0 / Double(max(15, qualityController.currentFPS))
 
-            // 1. Capture tick at 60fps
+            // 1. Capture tick at current Coding FPS
             while nextCaptureAt <= now {
                 let capTime = nextCaptureAt
                 nextCaptureAt += frameInterval
-                switch flowController.onCaptureArrival(now: capTime) {
+                let sendingKey = orderedSendQueue.isSendingKeyframe(at: capTime)
+                switch flowController.onCaptureArrival(now: capTime, isSendingKeyframe: sendingKey) {
                 case .encodeImmediately:
                     pendingCapturedAt = nil
                     encodeAndSend(capturedAt: capTime, fromPending: false, at: now)
                 case .deferToWaitingSlot:
                     pendingCapturedAt = capTime
                 }
+            }
+
+            // 1b. Pump HostServer's shared OrderedVideoSendQueue
+            let pop = orderedSendQueue.popDueShards(upTo: now)
+            for item in pop.shards {
+                link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)
+            }
+            if !pop.completedKeyframeFrameIDs.isEmpty,
+               let pendingCap = pendingCapturedAt,
+               flowController.canEncodeNow(now: now, isSendingKeyframe: orderedSendQueue.isSendingKeyframe(at: now)) {
+                pendingCapturedAt = nil
+                encodeAndSend(capturedAt: pendingCap, fromPending: true, at: now)
             }
 
             // 2. Host -> Client UDP delivery
@@ -588,16 +616,6 @@ private final class SimulatedStreamingScenario {
             for arrived in link.clientToHostUDP.drainArrivals(upTo: now) {
                 handleHostUDP(arrived.packet, at: arrived.deliverAt)
             }
-
-            // 5. Periodic 0.5s ABR tick (same interval as HostServer/ClientSession)
-            if now >= nextABRTickAt {
-                nextABRTickAt += 0.5
-                let rtt = flowController.medianRTTMs(now: now)
-                let observedRTT = max(rtt, latestClientRTTMs)
-                _ = abrController.evaluate(rttMs: observedRTT, lossRate: reassembler.estimatedLossRate)
-                let lim = flowController.currentLimit(now: now)
-                reassembler.updateMaxBufferedFrames(forInFlightLimit: lim)
-            }
         }
     }
 
@@ -607,8 +625,9 @@ private final class SimulatedStreamingScenario {
         let isKey = forceNextKeyframe
         forceNextKeyframe = false
 
-        // Frame payload matches current target bitrate at nominal FPS (keyframe 2x P-frame)
-        let pBytes = max(1_200, (abrController.currentBitrateKbps * 1_000 / 8) / fps)
+        // Frame payload matches current Coding quality bitrate at current FPS
+        let curFPS = max(15, qualityController.currentFPS)
+        let pBytes = max(1_200, (qualityController.currentBitrateKbps * 1_000 / 8) / curFPS)
         let bytes = isKey ? min(40_000, pBytes * 2) : pBytes
         let frame = EncodedVideoFrame(
             frameID: fid,
@@ -621,7 +640,7 @@ private final class SimulatedStreamingScenario {
         )
         let shards = FrameChunker.chunk(frame: frame, fecEnabled: false)
         var wireTotal = 0
-        var packets: [(OuterPacket, Int)] = []
+        var packets: [(packet: OuterPacket, sizeBytes: Int)] = []
         packets.reserveCapacity(shards.count)
         for shard in shards {
             if let enc = try? hostSession.encryptMedia(shard.encodeInner()) {
@@ -633,8 +652,21 @@ private final class SimulatedStreamingScenario {
         }
         flowController.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, isRecoveryKeyframe: false, now: sendTime)
         captureTimesByFrameID[fid] = capturedAt
-        for (outer, size) in packets {
-            link.hostToClientUDP.enqueue(outer, sizeBytes: size, at: sendTime)
+        let pacingBps = flowController.pacingBandwidthBytesPerSec(
+            isCongested: qualityController.isCurrentlyCongested,
+            fallbackKbps: qualityController.currentBitrateKbps,
+            now: sendTime
+        )
+        _ = orderedSendQueue.enqueueFrame(
+            frameID: fid,
+            isKeyframe: isKey,
+            packets: packets,
+            bandwidthBytesPerSec: pacingBps,
+            now: sendTime
+        )
+        let pop = orderedSendQueue.popDueShards(upTo: sendTime)
+        for item in pop.shards {
+            link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)
         }
     }
 
@@ -648,7 +680,7 @@ private final class SimulatedStreamingScenario {
         }
         clientAck.noteFrameObserved(shard.frameID)
         let res = reassembler.ingest(shard, now: arrivalTime)
-        if let maxDropped = res.droppedFrameIDs.max() {
+        if let maxDropped = res.allAbandonedFrameIDs.max() {
             sendClientAck(frameID: maxDropped, hostTimestampUs: 0, flags: [.abandoned], at: arrivalTime)
         }
         if let frame = res.completedFrame {
@@ -684,12 +716,36 @@ private final class SimulatedStreamingScenario {
             return
         }
         let res = flowController.onFrameAck(ack, now: arrivalTime)
-        if let rtt = res.measuredRTTMs {
-            latestClientRTTMs = rtt
-        }
-        if res.shouldDrainPendingSlot, let pendingCap = pendingCapturedAt {
-            pendingCapturedAt = nil
-            encodeAndSend(capturedAt: pendingCap, fromPending: true, at: arrivalTime)
+        if res.accepted {
+            if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
+                qualityController.recordUDPAck(
+                    rttMs: rtt,
+                    frameSentAt: sentAt,
+                    throughputBytesPerSec: res.measuredThroughputBytesPerSec,
+                    now: arrivalTime
+                )
+            }
+            let lossStats = reassembler.recentLossStats(now: arrivalTime)
+            let dec = qualityController.evaluate(
+                now: arrivalTime,
+                lossRate1s: lossStats.lossRate,
+                lossSampleCount1s: lossStats.sampleCount,
+                deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: arrivalTime),
+                throughputBytesPerSec: res.measuredThroughputBytesPerSec,
+                isAckStalled: false
+            )
+            if dec.fpsChanged {
+                flowController.updateTargetFPS(dec.targetFPS)
+            }
+            let lim = flowController.currentLimit(now: arrivalTime)
+            reassembler.updateMaxBufferedFrames(forInFlightLimit: lim)
+
+            if res.shouldDrainPendingSlot,
+               let pendingCap = pendingCapturedAt,
+               flowController.canEncodeNow(now: arrivalTime, isSendingKeyframe: orderedSendQueue.isSendingKeyframe(at: arrivalTime)) {
+                pendingCapturedAt = nil
+                encodeAndSend(capturedAt: pendingCap, fromPending: true, at: arrivalTime)
+            }
         }
     }
 

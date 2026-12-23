@@ -243,6 +243,44 @@ public final class CodingQualityController: @unchecked Sendable {
         }
     }
 
+    /// Synchronizes both bounds and current active targets to an explicit user settings change so encoder and controller stay identical.
+    public func syncFromUserConfig(_ config: StreamConfig) {
+        let edge = config.resolutionPreset.maxLongEdge ?? CodingResolutionCalculator.iPadAir4MaxLongEdge
+        lock.withLock {
+            self.maxFPS = max(20, min(60, config.fps))
+            self.maxBitrateKbps = max(minBitrateKbps, config.targetBitrateKbps)
+            self.maxLongEdge = max(minLongEdge, edge)
+            self.currentFPS = self.maxFPS
+            self.currentBitrateKbps = max(minBitrateKbps, min(config.targetBitrateKbps, self.maxBitrateKbps))
+            self.perFrameQualityKbps = self.currentBitrateKbps
+            self.currentLongEdge = self.maxLongEdge
+            self.fecEnabled = config.fecEnabled
+            self.sustainedDeficitStartAt = nil
+        }
+    }
+
+    /// Returns a `StreamConfig` reflecting the quality controller's current FPS, bitrate, FEC, and resolution floor
+    /// (used whenever `startCapturePipeline()` restarts so quality drops are preserved instead of resetting to original defaults).
+    public func effectiveConfig(from base: StreamConfig) -> (config: StreamConfig, longEdgeOverride: Int?) {
+        lock.withLock {
+            guard base.adaptiveBitrate else {
+                return (base, nil)
+            }
+            var merged = base
+            merged.fps = currentFPS
+            merged.targetBitrateKbps = currentBitrateKbps
+            merged.fecEnabled = fecEnabled
+            let overrideEdge = (currentLongEdge < maxLongEdge) ? currentLongEdge : nil
+            return (merged, overrideEdge)
+        }
+    }
+
+    public var isCurrentlyCongested: Bool {
+        lock.withLock { lastCongestionState }
+    }
+
+    private var lastCongestionState: Bool = false
+
     /// Records a clean UDP `FrameAckPacket` delivery.
     /// Automatically detects radio/network stalls (`gap >= 0.25s`) and excludes stall-caught burst packets (`frameSentAt <= stallEndedAt`).
     public func recordUDPAck(
@@ -253,7 +291,9 @@ public final class CodingQualityController: @unchecked Sendable {
     ) {
         guard rttMs >= 0 else { return }
         lock.withLock {
-            if let prev = lastAckAt, (now - prev) >= Self.stallGapThresholdSeconds {
+            if let prev = lastAckAt,
+               (now - prev) >= Self.stallGapThresholdSeconds,
+               (now - frameSentAt) >= Self.stallGapThresholdSeconds {
                 stallEndedAt = now
             }
             lastAckAt = now
@@ -274,9 +314,14 @@ public final class CodingQualityController: @unchecked Sendable {
     }
 
     /// Evaluates congestion and slow recovery using UDP-ACK metrics and 1-second sliding loss rate.
+    /// - `deferredCaptureRatio1s`: fraction of captures deferred by transmit gating in the last 1s;
+    ///   throughput-based congestion ONLY activates when `deferredCaptureRatio1s >= 0.30` (never during sparse typing).
+    /// - `lossSampleCount1s`: number of frames in the last 1s window; loss rate is ignored for quality reduction when `< 20`.
     public func evaluate(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         lossRate1s: Double = 0,
+        lossSampleCount1s: Int = 20,
+        deferredCaptureRatio1s: Double = 0,
         throughputBytesPerSec: Double? = nil,
         isAckStalled: Bool = false
     ) -> CodingQualityDecision {
@@ -317,10 +362,11 @@ public final class CodingQualityController: @unchecked Sendable {
                 return min1s > (base + margin)
             }()
 
-            // Sustained wire-throughput saturation with standing delay (e.g. 12 Mbps target starting on a 10 Mbps link
-            // where standing queue from t=0 inflates baseRTT itself; requires minRTT1s > 75ms so jitter on an uncongested link never triggers)
+            // Sustained transmit-limit backpressure (ONLY when >= 30% of captures in the last 1s were actually deferred
+            // to the waiting slot by our in-flight limiter — never triggers during quiet/sparse typing!)
             let throughputCongested: Bool = {
                 guard !inPostStallGrace,
+                      deferredCaptureRatio1s >= 0.30,
                       let measuredKbps = lastMeasuredThroughputKbps,
                       let min1s = minRTT1s,
                       min1s > 75.0,
@@ -341,15 +387,18 @@ public final class CodingQualityController: @unchecked Sendable {
                 }
             }()
 
-            let lossCongested = (lossRate1s >= 0.05) || isAckStalled
+            // Ignore loss rate for quality decisions when fewer than 20 frames occurred in the last 1 second
+            let effectiveLoss1s = (lossSampleCount1s >= 20) ? lossRate1s : 0.0
+            let lossCongested = (effectiveLoss1s >= 0.05) || isAckStalled
             let isCongested = delayCongested || throughputCongested || lossCongested
+            lastCongestionState = isCongested
 
             if isCongested {
                 lastCongestionAt = now
                 // Fast reaction: act immediately on first congestion, then every 0.35s while still congested
                 if (now - lastBackoffAt) >= 0.35 {
                     lastBackoffAt = now
-                    applyCodingBackoffLocked(lossRate1s: lossRate1s)
+                    applyCodingBackoffLocked(lossRate1s: effectiveLoss1s)
                 }
             } else {
                 // Slow recovery: require >= 2.0s since last congestion, clean 1s loss (< 1%), and at most 1 step per 1.0s
@@ -358,7 +407,7 @@ public final class CodingQualityController: @unchecked Sendable {
                     return min1s <= (base + max(25.0, base * 0.30))
                 }()
 
-                if lossRate1s < 0.01 && isCleanDelay && (now - lastCongestionAt) >= 2.0 && (now - lastRecoveryStepAt) >= 1.0 {
+                if effectiveLoss1s < 0.01 && isCleanDelay && (now - lastCongestionAt) >= 2.0 && (now - lastRecoveryStepAt) >= 1.0 {
                     lastRecoveryStepAt = now
                     applyCodingRecoveryLocked()
                 }

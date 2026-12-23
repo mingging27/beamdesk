@@ -372,16 +372,19 @@ public final class FrameReassembler {
 
     /// Scales with the sender's in-flight frame limit (up to 14 frames at 200ms/60fps + jitter margin).
     public var maxBufferedFrames: Int = 20
-    /// Inactivity timeout measured from the MOST RECENT shard received for a frame (not from first shard).
+    /// Inactivity timeout measured ONLY when OTHER packets are still arriving while this frame has no progress
+    /// (prevents discarding in-progress partial frames during whole-link cellular hotspot stalls).
     public var maxShardInactivitySeconds: TimeInterval = 0.16
-    /// Safety ceiling for an incomplete frame regardless of shard trickle.
-    public var maxAbsoluteFrameAgeSeconds: TimeInterval = 2.0
+    /// Absolute age safety ceiling (above maximum 1.4s hotspot stall).
+    public var maxAbsoluteFrameAgeSeconds: TimeInterval = 2.5
     /// Grace delay before declaring a missing host-announced latest frame lost.
     public var missingFrameGraceSeconds: TimeInterval = 0.16
 
     // Recent 1-second sliding window of frame delivery outcomes
     private var recentOutcomes: [(time: TimeInterval, dropped: Bool)] = []
     private var lastClockTime: TimeInterval = 0
+    /// Most recent time ANY packet (video shard or LatestFrameNotice) arrived over UDP.
+    private var lastAnyPacketReceivedAt: TimeInterval = 0
 
     // Tracks host's announced latest frame when we haven't completed it yet
     private var pendingGapTargetFrameID: UInt32 = 0
@@ -408,8 +411,22 @@ public final class FrameReassembler {
         hasCompletedAnyFrame = false
         awaitingKeyframe = false
         recentOutcomes.removeAll()
+        lastAnyPacketReceivedAt = 0
         pendingGapTargetFrameID = 0
         pendingGapFirstSeenAt = nil
+    }
+
+    /// True if a keyframe is currently being assembled and has received a shard recently.
+    public func isReceivingKeyframe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        let activityRef = max(lastAnyPacketReceivedAt, now)
+        for buf in activeFrames.values where buf.isKeyframe {
+            // Either shards are actively arriving, or the whole link is paused (< maxAbsoluteFrameAgeSeconds)
+            let progressGap = max(0, lastAnyPacketReceivedAt - buf.lastShardReceivedAt)
+            if progressGap <= maxShardInactivitySeconds && (activityRef - buf.createdAt) <= maxAbsoluteFrameAgeSeconds {
+                return true
+            }
+        }
+        return false
     }
 
     /// Forces reference-loss gating (e.g. after client decode error) so subsequent P-frames wait for a keyframe.
@@ -420,6 +437,7 @@ public final class FrameReassembler {
     public func ingest(_ shard: VideoShardPacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
         totalShardsReceived += 1
         lastClockTime = max(lastClockTime, now)
+        lastAnyPacketReceivedAt = max(lastAnyPacketReceivedAt, now)
 
         if hasCompletedAnyFrame && shard.frameID <= lastCompletedFrameID {
             return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
@@ -549,12 +567,14 @@ public final class FrameReassembler {
         )
     }
 
-    /// Expires partial frames whose last shard arrived more than `maxShardInactivitySeconds` ago,
-    /// even if no subsequent frames have arrived (e.g. screen stopped after last frame lost a shard).
+    /// Expires partial frames ONLY when OTHER packets have continued arriving for `> maxShardInactivitySeconds`
+    /// while that frame made no progress (never discards an in-progress frame during a whole-link hotspot stall).
     public func pollStalledFrames(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
         lastClockTime = max(lastClockTime, now)
         let expired = activeFrames.filter { _, buf in
-            (now - buf.lastShardReceivedAt) > maxShardInactivitySeconds || (now - buf.createdAt) > maxAbsoluteFrameAgeSeconds
+            let otherTrafficMovedOn = (lastAnyPacketReceivedAt - buf.lastShardReceivedAt) > maxShardInactivitySeconds
+            let absoluteAgeExceeded = (now - buf.createdAt) > maxAbsoluteFrameAgeSeconds
+            return otherTrafficMovedOn || absoluteAgeExceeded
         }.map(\.key).sorted()
 
         guard !expired.isEmpty else {
@@ -580,6 +600,7 @@ public final class FrameReassembler {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> ReassemblyResult {
         lastClockTime = max(lastClockTime, now)
+        lastAnyPacketReceivedAt = max(lastAnyPacketReceivedAt, now)
         guard hostLatestFrameID != 0 else {
             return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
         }
@@ -592,7 +613,7 @@ public final class FrameReassembler {
 
         // If shards for the target frame are actively trickling in, do not declare loss prematurely
         if let active = activeFrames[hostLatestFrameID],
-           (now - active.lastShardReceivedAt) <= maxShardInactivitySeconds {
+           (lastAnyPacketReceivedAt - active.lastShardReceivedAt) <= maxShardInactivitySeconds {
             pendingGapTargetFrameID = hostLatestFrameID
             pendingGapFirstSeenAt = nil
             return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
@@ -602,11 +623,15 @@ public final class FrameReassembler {
         if pendingGapTargetFrameID != hostLatestFrameID {
             pendingGapTargetFrameID = hostLatestFrameID
             pendingGapFirstSeenAt = now
-            return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
+            // If a partial frame already fell > 0.16s behind arriving notices, expire immediately!
+            let alreadyStalled = activeFrames[hostLatestFrameID].map { (lastAnyPacketReceivedAt - $0.lastShardReceivedAt) > maxShardInactivitySeconds } ?? false
+            if !alreadyStalled {
+                return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
+            }
         }
 
         let firstSeen = pendingGapFirstSeenAt ?? now
-        let stalledPartial = activeFrames[hostLatestFrameID].map { (now - $0.lastShardReceivedAt) > maxShardInactivitySeconds } ?? false
+        let stalledPartial = activeFrames[hostLatestFrameID].map { (lastAnyPacketReceivedAt - $0.lastShardReceivedAt) > maxShardInactivitySeconds } ?? false
         guard stalledPartial || (now - firstSeen) >= missingFrameGraceSeconds else {
             return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
         }
@@ -651,7 +676,9 @@ public final class FrameReassembler {
 
     private func pruneExpiredFrames(currentFrameID: UInt32, now: TimeInterval) -> [UInt32] {
         let expired = activeFrames.filter { id, buf in
-            let shardInactivityExceeded = (now - buf.lastShardReceivedAt) > maxShardInactivitySeconds
+            // Only expire by shard inactivity when OTHER packets (different frameID) are arriving while this frame stalls
+            let otherFrameArriving = (id != currentFrameID)
+            let shardInactivityExceeded = otherFrameArriving && ((lastAnyPacketReceivedAt - buf.lastShardReceivedAt) > maxShardInactivitySeconds)
             let absoluteAgeExceeded = (now - buf.createdAt) > maxAbsoluteFrameAgeSeconds
             let windowExceeded = (currentFrameID > id + UInt32(maxBufferedFrames))
             return shardInactivityExceeded || absoluteAgeExceeded || windowExceeded
@@ -681,13 +708,18 @@ public final class FrameReassembler {
         }
     }
 
-    /// Recent 1-second sliding frame loss rate (`[0.0, 1.0]`).
-    public func recentLossRate(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+    /// Recent 1-second sliding frame loss rate (`[0.0, 1.0]`) along with sample count in the 1s window.
+    public func recentLossStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (lossRate: Double, sampleCount: Int) {
         let evalTime = max(now, lastClockTime)
         pruneRecentOutcomes(now: evalTime)
-        guard !recentOutcomes.isEmpty else { return 0 }
+        guard !recentOutcomes.isEmpty else { return (0, 0) }
         let dropped = recentOutcomes.reduce(0) { $0 + ($1.dropped ? 1 : 0) }
-        return Double(dropped) / Double(recentOutcomes.count)
+        return (Double(dropped) / Double(recentOutcomes.count), recentOutcomes.count)
+    }
+
+    /// Recent 1-second sliding frame loss rate (`[0.0, 1.0]`).
+    public func recentLossRate(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        recentLossStats(now: now).lossRate
     }
 
     /// Recent 1-second loss rate evaluated at the most recent activity timestamp.

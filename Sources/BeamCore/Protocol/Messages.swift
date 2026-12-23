@@ -385,7 +385,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         receivedFPS: Double,
         decodeMs: Double,
         fecRecovered: Int,
-        lastPresentedFrameID: UInt32
+        lastPresentedFrameID: UInt32,
+        lossSampleCount1s: Int = 0
     )
     case clipboardUpdate(text: String, originID: String)
     case disconnect(reason: String)

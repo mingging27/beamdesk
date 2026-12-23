@@ -22,13 +22,21 @@ public struct DeterministicRNG: Sendable {
 }
 
 /// One-way simulated network pipe with realistic FIFO serialization (bandwidth limit),
-/// propagation delay, reproducible packet loss, and blackout toggle.
+/// propagation delay, reproducible packet loss, stall-burst delivery, and true chronological `sendAt` ordering
+/// (so packets enqueued later with an earlier `sendAt` genuinely overtake future-scheduled packets).
 public final class SimulatedPipe<Packet> {
     public struct InFlightPacket {
         public let packet: Packet
         public let sizeBytes: Int
         public let sentAt: TimeInterval
         public let deliverAt: TimeInterval
+    }
+
+    private struct ScheduledSubmission {
+        let seq: UInt64
+        let packet: Packet
+        let sizeBytes: Int
+        let sendAt: TimeInterval
     }
 
     public var bandwidthMbps: Double
@@ -42,6 +50,8 @@ public final class SimulatedPipe<Packet> {
 
     private var rng: DeterministicRNG
     private var serializerBusyUntil: TimeInterval = 0
+    private var nextSeq: UInt64 = 0
+    private var pendingSubmissions: [ScheduledSubmission] = []
     private var queue: [InFlightPacket] = []
 
     public private(set) var totalSentPackets: Int = 0
@@ -60,30 +70,55 @@ public final class SimulatedPipe<Packet> {
         self.rng = DeterministicRNG(seed: seed)
     }
 
-    public func enqueue(_ packet: Packet, sizeBytes: Int, at now: TimeInterval) {
-        totalSentPackets += 1
-        let txStart = max(now, serializerBusyUntil)
-        let bytes = max(1, sizeBytes)
-        let txDuration = (Double(bytes) * 8.0) / (max(0.1, bandwidthMbps) * 1_000_000.0)
-        let txEnd = txStart + txDuration
-        serializerBusyUntil = txEnd
+    public func enqueue(_ packet: Packet, sizeBytes: Int, at sendAt: TimeInterval) {
+        nextSeq &+= 1
+        pendingSubmissions.append(
+            ScheduledSubmission(seq: nextSeq, packet: packet, sizeBytes: max(1, sizeBytes), sendAt: sendAt)
+        )
+    }
 
-        if blackoutActive || (lossRate > 0 && rng.nextUnitDouble() < lossRate) {
-            totalDroppedPackets += 1
-            return
+    private func flushSubmissions(upTo now: TimeInterval) {
+        guard !pendingSubmissions.isEmpty else { return }
+        var ready: [ScheduledSubmission] = []
+        var future: [ScheduledSubmission] = []
+        future.reserveCapacity(pendingSubmissions.count)
+        for sub in pendingSubmissions {
+            if sub.sendAt <= now {
+                ready.append(sub)
+            } else {
+                future.append(sub)
+            }
         }
+        guard !ready.isEmpty else { return }
+        pendingSubmissions = future
 
-        var deliverAt = txEnd + oneWayLatencySeconds
-        if stallReleaseAt > now && deliverAt < stallReleaseAt {
-            // Packet freezes during the radio stall and arrives in a tight burst right when the stall releases
-            let stalledCount = queue.filter { $0.deliverAt >= stallReleaseAt }.count
-            let burstOffset = min(stallBurstSpreadSeconds, Double(stalledCount) * 0.001)
-            deliverAt = stallReleaseAt + burstOffset
+        // Process strictly in chronological `sendAt` order (tie-break by enqueue sequence)
+        ready.sort { ($0.sendAt, $0.seq) < ($1.sendAt, $1.seq) }
+
+        for sub in ready {
+            totalSentPackets += 1
+            let txStart = max(sub.sendAt, serializerBusyUntil)
+            let txDuration = (Double(sub.sizeBytes) * 8.0) / (max(0.1, bandwidthMbps) * 1_000_000.0)
+            let txEnd = txStart + txDuration
+            serializerBusyUntil = txEnd
+
+            if blackoutActive || (lossRate > 0 && rng.nextUnitDouble() < lossRate) {
+                totalDroppedPackets += 1
+                continue
+            }
+
+            var deliverAt = txEnd + oneWayLatencySeconds
+            if stallReleaseAt > sub.sendAt && deliverAt < stallReleaseAt {
+                let stalledCount = queue.filter { $0.deliverAt >= stallReleaseAt }.count
+                let burstOffset = min(stallBurstSpreadSeconds, Double(stalledCount) * 0.001)
+                deliverAt = stallReleaseAt + burstOffset
+            }
+            queue.append(InFlightPacket(packet: sub.packet, sizeBytes: sub.sizeBytes, sentAt: sub.sendAt, deliverAt: deliverAt))
         }
-        queue.append(InFlightPacket(packet: packet, sizeBytes: bytes, sentAt: now, deliverAt: deliverAt))
     }
 
     public func drainArrivals(upTo now: TimeInterval) -> [InFlightPacket] {
+        flushSubmissions(upTo: now)
         guard !queue.isEmpty else { return [] }
         var arrived: [InFlightPacket] = []
         var remaining: [InFlightPacket] = []
@@ -101,14 +136,17 @@ public final class SimulatedPipe<Packet> {
         return arrived
     }
 
-    public var queuedPacketCount: Int { queue.count }
+    public var queuedPacketCount: Int { queue.count + pendingSubmissions.count }
 
     public func currentQueueBacklogSeconds(at now: TimeInterval) -> TimeInterval {
-        max(0, serializerBusyUntil - now)
+        flushSubmissions(upTo: now)
+        return max(0, serializerBusyUntil - now)
     }
 
     public func reset() {
         serializerBusyUntil = 0
+        nextSeq = 0
+        pendingSubmissions.removeAll()
         queue.removeAll()
         totalSentPackets = 0
         totalDroppedPackets = 0

@@ -57,6 +57,10 @@
 | S3-4 | 코딩 화질 조절 순서(FPS→비트레이트→해상도) 및 1920 하한 | **미확인** | 대역폭이 좁아지는 핫스팟/원거리 Wi-Fi에서 장시간 VS Code 작업 중 HUD의 FPS·비트레이트·해상도 변화 관찰 | 혼잡 시 FPS가 먼저 낮아지고, 그다음 비트레이트, 마지막으로 해상도가 내려가되 긴 변이 1920px 아래로 내려가지 않음(14px 코드·한글 주석 가독성 유지) | 3단계 (`CodingQualityController`, `HostServer.swift`, `ScreenCaptureEngine.swift`) |
 | S3-5 | 정지 화면 0.5초 내 선명화 및 새 입력 우선 처리 | **미확인** | 핫스팟/저비트레이트에서 VS Code를 빠르게 스크롤하다가 멈춤 → 0.5초 내 글자 선명도 확인. 멈춘 직후(0.2~0.3초 사이) 바로 클릭·타이핑 입력 시 반응 지연 확인 | 멈춤 후 0.5초 안에 작은 14px 글자·한글 주석이 선명해지며, 선명화 도중 새 입력이 들어와도 클릭/타이핑 반응이 밀리지 않음 | 3단계 (`StaticScreenSharpener`, `VideoEncoder.applySharpeningBudget`, `ScreenCaptureEngine.emitSharpeningPass`) |
 | S3-6 | 멈춤 뒤 몰림(핫스팟 초기 구간) 비혼잡 판정 및 회복 | **미확인** | 폰 핫스팟 + Tailscale 초기 10초(0.3~1.4초 멈춤 후 몰림 발생 구간)를 지나 30초 이상 유지하며 HUD 화질 변화 관찰 | 초기 멈춤-몰림 구간 때문에 최저 화질로 추락하거나 재연결되지 않고, 멈춤 해제 직후 최신 화면이 빠르게 표시되며 안정화 후 30초 내 화질 회복 | 3단계 (`InFlightFrameController` & `CodingQualityController` `stallEndedAt` 제외, 1초 슬라이딩 손실률) |
+| S3.1-1 | 키프레임 전송 중 순서 보장 및 10초 연속 스크롤 멈춤 없음 | **미확인** | 집 Wi-Fi에서 고밀도 VS Code 화면을 10초 이상 연속 스크롤하면서 수동 키프레임 요청을 2~3회 실행 | P-프레임이 키프레임을 앞질러 화면이 멈추는 현상 없이 0.3초 이상 멈춤 0회 유지 | 3.1단계 (`OrderedVideoSendQueue`, `HostServer.swift`, `ScreenCaptureEngine.swift`) |
+| S3.1-2 | 30초 타이핑(저전송량) 중 화질 저하 없음 | **미확인** | 집 Wi-Fi/핫스팟에서 30초간 천천히 코딩 타이핑(화면 변화 작음)을 하며 HUD의 FPS·비트레이트·해상도 확인 | 저전송량 타이핑을 혼잡으로 오판해 화질이 내려가지 않고 설정값(60fps/12Mbps/2360px) 유지 | 3.1단계 (`CodingQualityController` `deferredCaptureRatio1s >= 0.30` & `lossSampleCount1s >= 20`) |
+| S3.1-3 | 화질 저하 후 설정/해상도 재시작 시 현재 조절값 유지 | **미확인** | 화질이 낮아진 상태에서 디스플레이/해상도 전환 또는 연속 설정 변경 수행 | 재시작 시 원래 기본값으로 튀어 오르지 않고 현재 조절기의 FPS/비트레이트가 유지되며, 사용자가 설정을 바꾸면 인코더와 조절기가 일치 | 3.1단계 (`CodingQualityController.effectiveConfig`/`syncFromUserConfig`, `PipelineRestartCoalescer`) |
+| S3.1-4 | 키 뗌 등 무변화 입력 뒤 선명화 재개 및 커서 깜빡임 무시 | **미확인** | 저비트레이트에서 스크롤 정지 후 0.25초 시점에 화면 변화 없는 키 뗌 발생 → 선명화 완료 확인. 선명화 완료 후 깜빡이는 텍스트 커서만 있는 상태에서 10초 관찰 | 무변화 입력 뒤 0.2초 유예 후 선명화가 완료되어 흐린 화면이 남지 않으며, 커서 깜빡임만으로 불필요한 선명화가 반복되지 않음 | 3.1단계 (`StaticScreenSharpener`, `ScreenCaptureEngine.swift` `dirtyRects`) |
 
 ---
 

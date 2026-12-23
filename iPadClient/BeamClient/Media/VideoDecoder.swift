@@ -51,6 +51,10 @@ public final class VideoDecoder: @unchecked Sendable {
         queueGate.pendingCount
     }
 
+    public var isAwaitingKeyframe: Bool {
+        queueGate.isAwaitingKeyframe
+    }
+
     public func setOutputHandler(_ handler: @escaping DecodedFrameHandler) {
         handlerLock.withLock {
             self.onDecodedFrame = handler

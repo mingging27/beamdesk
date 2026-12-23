@@ -19,10 +19,10 @@ private final class ClientHotPathState: @unchecked Sendable {
     let lock = NSLock()
     let reassembler = FrameReassembler(maxBufferedFrames: 20)
     let ackAccumulator = ClientAckAccumulator()
+    let keyframeScheduler = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
     var e2eeSession: E2EESession?
     var expectedUDPProbeNonce: UInt64 = 0
     var udpPathVerified: Bool = false
-    var lastKeyframeRequestTime: TimeInterval = 0
     var framesPresentedWindow: Int = 0
     var bytesReceivedWindow: Int = 0
     var hostReportedInFlightFrames: Int = 0
@@ -150,6 +150,7 @@ public final class ClientSession: ObservableObject {
             hot.e2eeSession = nil
             hot.reassembler.reset()
             hot.ackAccumulator.reset()
+            hot.keyframeScheduler.reset()
             hot.udpPathVerified = false
             hot.expectedUDPProbeNonce = 0
             hot.hostReportedInFlightFrames = 0
@@ -720,14 +721,7 @@ public final class ClientSession: ObservableObject {
     }
 
     nonisolated private func requestKeyframeThrottled(now: TimeInterval) {
-        let shouldSend = hot.lock.withLock { () -> Bool in
-            if now - hot.lastKeyframeRequestTime >= 0.25 {
-                hot.lastKeyframeRequestTime = now
-                return true
-            }
-            return false
-        }
-        if shouldSend {
+        if hot.keyframeScheduler.requestNow(now: now) {
             Task { @MainActor [weak self] in
                 self?.requestKeyframeNow()
             }
@@ -759,13 +753,15 @@ public final class ClientSession: ObservableObject {
             }
         }
 
-        // Periodically re-send the latest cumulative UDP ACK every 0.1s & poll stalled partial frames
+        // Periodically re-send the latest cumulative UDP ACK every 0.1s, poll stalled partial frames,
+        // and retry lost/throttled keyframe requests every 0.25s while awaiting a keyframe.
         ackRetransmitTimer?.cancel()
         let retransmit = DispatchSource.makeTimerSource(queue: ackRetransmitQueue)
         retransmit.schedule(deadline: .now() + 0.1, repeating: 0.1)
         retransmit.setEventHandler { [weak self] in
             self?.retransmitLatestUDPFrameAckIfNeeded()
             self?.pollStalledReassemblyFrames()
+            self?.pollKeyframeRequestRetry()
         }
         retransmit.resume()
         ackRetransmitTimer = retransmit
@@ -789,6 +785,21 @@ public final class ClientSession: ObservableObject {
         }
     }
 
+    nonisolated private func pollKeyframeRequestRetry() {
+        let verified = hot.lock.withLock { hot.udpPathVerified }
+        guard verified else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let (awaitingReasm, receivingKey) = hot.lock.withLock {
+            (hot.reassembler.isAwaitingKeyframe, hot.reassembler.isReceivingKeyframe(now: now))
+        }
+        let awaitingAny = awaitingReasm || videoDecoder.isAwaitingKeyframe
+        if hot.keyframeScheduler.pollRetry(isAwaitingKeyframe: awaitingAny, isReceivingKeyframe: receivingKey, now: now) {
+            Task { @MainActor [weak self] in
+                self?.requestKeyframeNow()
+            }
+        }
+    }
+
     nonisolated private func retransmitLatestUDPFrameAckIfNeeded() {
         let (session, verified) = hot.lock.withLock { (hot.e2eeSession, hot.udpPathVerified) }
         guard verified, let session else { return }
@@ -804,12 +815,12 @@ public final class ClientSession: ObservableObject {
         lastStatsDate = now
 
         let nowUptime = ProcessInfo.processInfo.systemUptime
-        let (frames, bytes, lossRate, fecCount) = hot.lock.withLock { () -> (Int, Int, Double, Int) in
+        let (frames, bytes, lossStats, fecCount) = hot.lock.withLock { () -> (Int, Int, (lossRate: Double, sampleCount: Int), Int) in
             let f = hot.framesPresentedWindow
             let b = hot.bytesReceivedWindow
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
-            return (f, b, hot.reassembler.recentLossRate(now: nowUptime), hot.reassembler.totalFECRecoveries)
+            return (f, b, hot.reassembler.recentLossStats(now: nowUptime), hot.reassembler.totalFECRecoveries)
         }
         let presentedID = hot.ackAccumulator.latestProcessedFrameID
 
@@ -819,11 +830,12 @@ public final class ClientSession: ObservableObject {
 
         sendControlMessage(.abrFeedback(
             rttMs: hud.rttMs,
-            lossRate: lossRate,
+            lossRate: lossStats.lossRate,
             receivedFPS: latestFPS,
             decodeMs: hud.decodeMs,
             fecRecovered: fecCount,
-            lastPresentedFrameID: presentedID
+            lastPresentedFrameID: presentedID,
+            lossSampleCount1s: lossStats.sampleCount
         ))
     }
 
