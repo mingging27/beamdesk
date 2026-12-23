@@ -634,4 +634,543 @@ final class Step5SecurityTests: XCTestCase {
         tracker.updatePolicy(enabled: false, timeoutMinutes: 30)
         XCTAssertFalse(tracker.shouldDisconnect(now: 100.0 + 1500.0 + 9999.0))
     }
+
+    func testEncryptedHandshakeDeviceNameIsCryptographicallyBoundToTranscriptAAD() throws {
+        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
+        let serverPriv = Curve25519.KeyAgreement.PrivateKey()
+        let shared = try clientPriv.sharedSecretFromKeyAgreement(with: serverPriv.publicKey)
+        let authKey = PairingKeyCodec.generate256BitKey().raw
+
+        let transcriptA = Data(SHA256.hash(data: Data("transcript-A".utf8)))
+        let transcriptB = Data(SHA256.hash(data: Data("transcript-B".utf8)))
+
+        let sealed = try XCTUnwrap(
+            E2EESession.sealHandshakeDeviceName("길동의 iPad Air", sharedSecret: shared, authKey: authKey, transcript: transcriptA)
+        )
+        XCTAssertEqual(
+            E2EESession.openHandshakeDeviceName(sealed, sharedSecret: shared, authKey: authKey, transcript: transcriptA),
+            "길동의 iPad Air"
+        )
+        XCTAssertNil(
+            E2EESession.openHandshakeDeviceName(sealed, sharedSecret: shared, authKey: authKey, transcript: transcriptB),
+            "암호화된 기기명은 정확한 핸드셰이크 트랜스크립트(AAD)가 아니면 복호화되면 안 됩니다."
+        )
+    }
+
+    // MARK: - 9. Step 5 Addendum ([B]#6, #7): Fake Mac Zero-Leak Abort, MITM Public-Key Swap, Full Pre-Auth Wire Privacy
+
+    private final class RecordingClientTransport: ClientTransportLayer, @unchecked Sendable {
+        private let lock = NSLock()
+        public var onTCPReady: (@Sendable () -> Void)?
+        public var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
+        public var onTCPClosed: (@Sendable (String) -> Void)?
+        public var onUDPReady: (@Sendable () -> Void)?
+        public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+        public var onUDPFailed: (@Sendable (String) -> Void)?
+        public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
+
+        private var _sentTCP: [OuterPacket] = []
+        private var _sentUDP: [OuterPacket] = []
+        private var _disconnectCount: Int = 0
+
+        public var sentTCPPackets: [OuterPacket] { lock.withLock { _sentTCP } }
+        public var sentUDPPackets: [OuterPacket] { lock.withLock { _sentUDP } }
+        public var disconnectCallCount: Int { lock.withLock { _disconnectCount } }
+
+        public func resetRecorded() {
+            lock.withLock {
+                _sentTCP.removeAll()
+                _sentUDP.removeAll()
+                _disconnectCount = 0
+            }
+        }
+
+        public func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
+        public func startUDP(address: String, port: UInt16) {}
+        public func disconnect() { lock.withLock { _disconnectCount += 1 } }
+        public func sendTCP(_ packet: OuterPacket) { lock.withLock { _sentTCP.append(packet) } }
+        public func sendUDP(_ packet: OuterPacket) { lock.withLock { _sentUDP.append(packet) } }
+    }
+
+    private final class SpyClientKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys: [UUID: String] = [:]
+        private var _saveCount: Int = 0
+        private var _deleteCount: Int = 0
+
+        public init(initialHostID: UUID? = nil, initialKeyBase64URL: String? = nil) {
+            if let id = initialHostID, let key = initialKeyBase64URL {
+                keys[id] = key
+            }
+        }
+
+        public var saveCallCount: Int { lock.withLock { _saveCount } }
+        public var deleteCallCount: Int { lock.withLock { _deleteCount } }
+        public func storedKey(for hostID: UUID) -> String? { lock.withLock { keys[hostID] } }
+
+        public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
+            lock.withLock {
+                _saveCount += 1
+                keys[hostID] = keyBase64URL
+            }
+        }
+
+        public func deleteDeviceKey(for hostID: UUID) {
+            lock.withLock {
+                _deleteCount += 1
+                keys.removeValue(forKey: hostID)
+            }
+        }
+    }
+
+    /// [B]#6 & #7 Attack 1: Fake Mac sends wrong auth tag -> iPad keeps stored key, never downgrades auth,
+    /// sends ZERO input and ZERO clipboard packets, and disconnects immediately; Real Mac still works afterwards.
+    func testFakeMacWrongAuthTagKeepsStoredKeySendsZeroInputAndClipboardAndDisconnects() throws {
+        let hostUUID = UUID()
+        let validKey = PairingKeyCodec.generate256BitKey()
+        let fakeKey = PairingKeyCodec.generate256BitKey()
+
+        let realMac = HostAuthCoordinator(
+            hostID: "real-mac-uuid",
+            registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: validKey.base64URL)
+        )
+        let fakeMac = HostAuthCoordinator(
+            hostID: "real-mac-uuid",
+            registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: fakeKey.base64URL)
+        )
+
+        let transport = RecordingClientTransport()
+        let keyStore = SpyClientKeyStore(initialHostID: hostUUID, initialKeyBase64URL: validKey.base64URL)
+        let client = ClientSecureSessionController(transport: transport, keyStore: keyStore)
+
+        // 1. iPad starts registered-key handshake against Fake Mac
+        let hello = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: validKey.raw)
+        XCTAssertEqual(transport.sentTCPPackets.map(\.type), [.clientHello])
+
+        // Input & clipboard MUST be blocked before ServerHello arrives
+        let clickInner = TrackedInputPacket(inputID: 1, event: .mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1)).encodeInner()
+        let keyInner = TrackedInputPacket(inputID: 2, event: .keyDown(macKeyCode: 0, modifiers: 0)).encodeInner()
+        XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
+        XCTAssertFalse(client.sendInputPacket(keyInner, overUDP: true))
+        XCTAssertFalse(client.sendClipboardUpdate(text: "SECRET_BEFORE_HELLO", originID: "ipad-owner"))
+
+        // 2. Fake Mac responds with ServerHello signed using WRONG key
+        let fakeConn = DummyConn()
+        let fakeResp = fakeMac.handleClientHello(
+            hello,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.10",
+            connID: ObjectIdentifier(fakeConn)
+        )
+        guard case let .sendServerHello(fakeServerHello) = fakeResp else {
+            return XCTFail("Expected Fake Mac ServerHello")
+        }
+
+        let action = client.handleServerHello(try JSONEncoder().encode(fakeServerHello), clientDeviceName: "Owner iPad")
+        guard case .abortedKeepStoredKey = action else {
+            return XCTFail("가짜 맥의 틀린 검증값은 반드시 거절되어야 합니다.")
+        }
+
+        // 3. Assert: stored key NOT deleted, authMode NOT downgraded, disconnected immediately, ZERO inputs/clipboard sent!
+        XCTAssertEqual(keyStore.deleteCallCount, 0, "검증 실패 시 저장된 키를 절대 지우면 안 됩니다.")
+        XCTAssertEqual(keyStore.storedKey(for: hostUUID), validKey.base64URL, "저장된 256비트 키가 그대로 유지되어야 합니다.")
+        XCTAssertEqual(client.currentAuthMode, .registered, "검증 실패 시 PIN 등 더 약한 인증 방식으로 절대 바뀌면 안 됩니다.")
+        XCTAssertNil(client.currentSession)
+        XCTAssertFalse(client.isAuthenticated)
+        XCTAssertEqual(transport.disconnectCallCount, 1, "가짜 맥 검증 실패 시 즉시 연결을 끊어야 합니다.")
+
+        // Attempt sending mouse/key inputs and clipboard AFTER failure -> ALL MUST BE BLOCKED!
+        XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
+        XCTAssertFalse(client.sendInputPacket(keyInner, overUDP: true))
+        XCTAssertFalse(client.sendClipboardUpdate(text: "SECRET_AFTER_FAKE_MAC", originID: "ipad-owner"))
+
+        // Verify exact wire history: ONLY the initial `.clientHello` was sent; ZERO authConfirm, ZERO encryptedControl, ZERO UDP!
+        XCTAssertEqual(transport.sentTCPPackets.map(\.type), [.clientHello], "가짜 맥에는 AuthConfirm·재시도·입력·클립보드를 하나도 보내면 안 됩니다.")
+        XCTAssertTrue(transport.sentUDPPackets.isEmpty, "가짜 맥에는 UDP 입력·프로브 패킷을 하나도 보내면 안 됩니다.")
+        for pkt in transport.sentTCPPackets {
+            let wire = pkt.encodeTCPFramed()
+            XCTAssertNil(wire.range(of: Data("SECRET_BEFORE_HELLO".utf8)))
+            XCTAssertNil(wire.range(of: Data("SECRET_AFTER_FAKE_MAC".utf8)))
+        }
+
+        // 4. Also verify 1-bit tampered serverAuthTag from otherwise-legitimate ServerHello triggers identical zero-leak abort
+        transport.resetRecorded()
+        let hello2 = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: validKey.raw)
+        let realConnTmp = DummyConn()
+        guard case let .sendServerHello(realHello) = realMac.handleClientHello(
+            hello2,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.10",
+            connID: ObjectIdentifier(realConnTmp)
+        ) else {
+            return XCTFail("Expected Real Mac ServerHello")
+        }
+        var tamperedTag = realHello.serverAuthTag
+        tamperedTag[0] ^= 0xFF
+        let tamperedServerHello = ServerHelloPayload(
+            serverEphemeralPublicKey: realHello.serverEphemeralPublicKey,
+            hostID: realHello.hostID,
+            serverNonce: realHello.serverNonce,
+            serverAuthTag: tamperedTag
+        )
+        let action2 = client.handleServerHello(try JSONEncoder().encode(tamperedServerHello), clientDeviceName: "Owner iPad")
+        guard case .abortedKeepStoredKey = action2 else {
+            return XCTFail("변조된 검증값은 반드시 거절되어야 합니다.")
+        }
+        XCTAssertEqual(keyStore.deleteCallCount, 0)
+        XCTAssertEqual(transport.disconnectCallCount, 1)
+        XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
+        XCTAssertFalse(client.sendClipboardUpdate(text: "SECRET_TAMPERED_TAG", originID: "ipad-owner"))
+        XCTAssertEqual(transport.sentTCPPackets.map(\.type), [.clientHello])
+        XCTAssertTrue(transport.sentUDPPackets.isEmpty)
+
+        // 5. Finally verify preserved key from `keyStore` still connects cleanly to Real Mac and allows input/clipboard!
+        transport.resetRecorded()
+        let preservedKey = try XCTUnwrap(PairingKeyCodec.decode256BitKey(try XCTUnwrap(keyStore.storedKey(for: hostUUID))))
+        let hello3 = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: preservedKey)
+        let realConn = DummyConn()
+        let realConnID = ObjectIdentifier(realConn)
+        guard case let .sendServerHello(validServerHello) = realMac.handleClientHello(
+            hello3,
+            pathKind: .tailscale,
+            remoteKey: "100.64.0.10",
+            connID: realConnID
+        ) else {
+            return XCTFail("Expected Real Mac ServerHello on Tailscale")
+        }
+        guard case .sentAuthConfirm = client.handleServerHello(try JSONEncoder().encode(validServerHello), clientDeviceName: "Owner iPad") else {
+            return XCTFail("보존된 키로 진짜 맥 핸드셰이크가 성공해야 합니다.")
+        }
+        // Still blocked BEFORE encrypted hostInfo confirms Mac accepted us!
+        XCTAssertFalse(client.sendClipboardUpdate(text: "TOO_EARLY_CLIPBOARD", originID: "ipad-owner"))
+        XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
+
+        let confirmPkt = try XCTUnwrap(transport.sentTCPPackets.last { $0.type == .authConfirm })
+        let confirm = try JSONDecoder().decode(AuthConfirmPayload.self, from: confirmPkt.payload)
+        guard case let .readyToCommit(verified) = realMac.verifyAuthConfirm(confirm, connID: realConnID) else {
+            return XCTFail("Real Mac should verify AuthConfirm")
+        }
+        let commit = realMac.commitAuthenticatedSession(verified, approved: true)
+        XCTAssertTrue(commit.activated)
+
+        client.confirmHostInfoAuthenticated(hostID: hostUUID, grantedDeviceKey: nil)
+        XCTAssertTrue(client.sendInputPacket(clickInner, overUDP: false))
+        XCTAssertTrue(client.sendClipboardUpdate(text: "LEGIT_CLIPBOARD", originID: "ipad-owner"))
+        XCTAssertEqual(keyStore.deleteCallCount, 0)
+    }
+
+    /// [B]#7 Attack 2: Active MITM swaps both sides' X25519 ephemeral public keys (plus one-way swaps) -> BOTH iPad and Mac reject!
+    func testMITMPublicKeySubstitutionRejectedByBothIPadAndMac() throws {
+        let hostUUID = UUID()
+        let shared256Key = PairingKeyCodec.generate256BitKey()
+
+        func makePair() -> (HostAuthCoordinator, RecordingClientTransport, SpyClientKeyStore, ClientSecureSessionController) {
+            let mac = HostAuthCoordinator(
+                hostID: "mac-mitm-target",
+                registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: shared256Key.base64URL)
+            )
+            let transport = RecordingClientTransport()
+            let keyStore = SpyClientKeyStore(initialHostID: hostUUID, initialKeyBase64URL: shared256Key.base64URL)
+            let client = ClientSecureSessionController(transport: transport, keyStore: keyStore)
+            return (mac, transport, keyStore, client)
+        }
+
+        // Case A: Full two-way MITM swaps BOTH clientEphemeralPublicKey AND serverEphemeralPublicKey!
+        do {
+            let (mac, transport, keyStore, client) = makePair()
+            let mitmForMacPriv = Curve25519.KeyAgreement.PrivateKey()
+            let mitmForClientPriv = Curve25519.KeyAgreement.PrivateKey()
+
+            let realClientHello = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: shared256Key.raw)
+
+            // MITM swaps client's public key with MITM's key before forwarding to Mac
+            let swappedClientHello = ClientHelloPayload(
+                clientEphemeralPublicKey: mitmForMacPriv.publicKey.rawRepresentation,
+                clientDeviceID: realClientHello.clientDeviceID,
+                clientNonce: realClientHello.clientNonce,
+                authMode: realClientHello.authMode
+            )
+            let macConn = DummyConn()
+            let macConnID = ObjectIdentifier(macConn)
+            mac.onTCPConnected(connID: macConnID, now: 10.0)
+            guard case let .sendServerHello(realServerHello) = mac.handleClientHello(
+                swappedClientHello,
+                pathKind: .homeWiFi,
+                remoteKey: "192.168.0.55",
+                connID: macConnID,
+                nowUptime: 10.0
+            ) else {
+                return XCTFail("Expected Mac ServerHello for MITM-forwarded ClientHello")
+            }
+
+            // MITM swaps Mac's public key with MITM's key before forwarding to iPad (keeping Mac's tag)
+            let swappedServerHelloKeepTag = ServerHelloPayload(
+                serverEphemeralPublicKey: mitmForClientPriv.publicKey.rawRepresentation,
+                hostID: realServerHello.hostID,
+                serverNonce: realServerHello.serverNonce,
+                serverAuthTag: realServerHello.serverAuthTag
+            )
+            let clientResA1 = client.handleServerHello(try JSONEncoder().encode(swappedServerHelloKeepTag), clientDeviceName: "Owner iPad")
+            guard case .abortedKeepStoredKey = clientResA1 else {
+                return XCTFail("중간자가 양쪽 공개키를 바꿔치기했을 때 iPad가 반드시 거절해야 합니다.")
+            }
+            XCTAssertEqual(transport.disconnectCallCount, 1)
+            XCTAssertEqual(keyStore.deleteCallCount, 0)
+            XCTAssertEqual(transport.sentTCPPackets.map(\.type), [.clientHello], "MITM 감지 시 iPad는 AuthConfirm을 보내면 안 됩니다.")
+
+            // Even if MITM computes its own DH with iPad and forges serverAuthTag with a guessed key, iPad STILL rejects!
+            let (mac2, transport2, keyStore2, client2) = makePair()
+            let cHello2 = client2.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: shared256Key.raw)
+            let cPub2 = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: cHello2.clientEphemeralPublicKey)
+            let mitmClientDH = try mitmForClientPriv.sharedSecretFromKeyAgreement(with: cPub2)
+            let mitmClientTranscript = E2EESession.buildTranscript(
+                clientPubKey: cHello2.clientEphemeralPublicKey,
+                serverPubKey: mitmForClientPriv.publicKey.rawRepresentation,
+                clientNonce: cHello2.clientNonce,
+                serverNonce: realServerHello.serverNonce,
+                clientDeviceID: "ipad-owner",
+                hostID: realServerHello.hostID,
+                authMode: .registered
+            )
+            let forgedServerTag = E2EESession.computeAuthTag(
+                sharedSecret: mitmClientDH,
+                authKey: PairingKeyCodec.generate256BitKey().raw,
+                transcript: mitmClientTranscript,
+                label: "Server"
+            )
+            let swappedServerHelloForgedTag = ServerHelloPayload(
+                serverEphemeralPublicKey: mitmForClientPriv.publicKey.rawRepresentation,
+                hostID: realServerHello.hostID,
+                serverNonce: realServerHello.serverNonce,
+                serverAuthTag: forgedServerTag
+            )
+            guard case .abortedKeepStoredKey = client2.handleServerHello(try JSONEncoder().encode(swappedServerHelloForgedTag), clientDeviceName: "Owner iPad") else {
+                return XCTFail("MITM이 자기 DH 공유 비밀로 위조한 ServerHello도 iPad가 거절해야 합니다.")
+            }
+            XCTAssertEqual(transport2.disconnectCallCount, 1)
+            XCTAssertEqual(keyStore2.deleteCallCount, 0)
+            XCTAssertNil(mac2.currentSession)
+
+            // Now MITM tries to complete the handshake on the Mac side using MITM's real DH(mitmForMacPriv, S_pub)!
+            let macPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: realServerHello.serverEphemeralPublicKey)
+            let mitmMacDH = try mitmForMacPriv.sharedSecretFromKeyAgreement(with: macPub)
+            let mitmMacTranscript = E2EESession.buildTranscript(
+                clientPubKey: mitmForMacPriv.publicKey.rawRepresentation,
+                serverPubKey: realServerHello.serverEphemeralPublicKey,
+                clientNonce: swappedClientHello.clientNonce,
+                serverNonce: realServerHello.serverNonce,
+                clientDeviceID: "ipad-owner",
+                hostID: realServerHello.hostID,
+                authMode: .registered
+            )
+            let forgedClientTag = E2EESession.computeAuthTag(
+                sharedSecret: mitmMacDH,
+                authKey: PairingKeyCodec.generate256BitKey().raw,
+                transcript: mitmMacTranscript,
+                label: "Client"
+            )
+            let macConfirmOut = mac.verifyAuthConfirm(
+                AuthConfirmPayload(clientAuthTag: forgedClientTag, encryptedDeviceName: nil),
+                connID: macConnID
+            )
+            guard case let .reject(_, disconnect) = macConfirmOut else {
+                return XCTFail("중간자가 공개키를 바꿔치기해 보낸 AuthConfirm을 맥이 반드시 거절해야 합니다.")
+            }
+            XCTAssertTrue(disconnect)
+            XCTAssertNil(mac.currentSession, "MITM 거절 후 맥에 활성 세션이 생기면 안 됩니다.")
+            XCTAssertNil(mac.currentActiveTCPConnID)
+        }
+
+        // Case B: One-way swap of ClientHello public key only (unmodified ServerHello forwarded to iPad) -> BOTH reject!
+        do {
+            let (mac, transport, keyStore, client) = makePair()
+            let mitmPriv = Curve25519.KeyAgreement.PrivateKey()
+            let realHello = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: shared256Key.raw)
+            let tamperedHello = ClientHelloPayload(
+                clientEphemeralPublicKey: mitmPriv.publicKey.rawRepresentation,
+                clientDeviceID: realHello.clientDeviceID,
+                clientNonce: realHello.clientNonce,
+                authMode: realHello.authMode
+            )
+            let macConn = DummyConn()
+            let macConnID = ObjectIdentifier(macConn)
+            guard case let .sendServerHello(unmodifiedServerHello) = mac.handleClientHello(
+                tamperedHello,
+                pathKind: .homeWiFi,
+                remoteKey: "192.168.0.55",
+                connID: macConnID
+            ) else {
+                return XCTFail("Expected ServerHello")
+            }
+            // iPad sees ServerHello computed over MITM's pubkey instead of C_pub -> REJECT!
+            guard case .abortedKeepStoredKey = client.handleServerHello(try JSONEncoder().encode(unmodifiedServerHello), clientDeviceName: "Owner iPad") else {
+                return XCTFail("ClientHello 공개키만 바꿔치기해도 iPad가 거절해야 합니다.")
+            }
+            XCTAssertEqual(transport.disconnectCallCount, 1)
+            XCTAssertEqual(keyStore.deleteCallCount, 0)
+
+            // Mac rejects any forged AuthConfirm from MITM -> REJECT!
+            guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
+                return XCTFail("맥도 MITM의 AuthConfirm을 거절해야 합니다.")
+            }
+            XCTAssertNil(mac.currentSession)
+        }
+
+        // Case C: One-way swap of ServerHello public key only (unmodified ClientHello forwarded to Mac) -> BOTH reject!
+        do {
+            let (mac, transport, keyStore, client) = makePair()
+            let mitmPriv = Curve25519.KeyAgreement.PrivateKey()
+            let realHello = client.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered, authKeyData: shared256Key.raw)
+            let macConn = DummyConn()
+            let macConnID = ObjectIdentifier(macConn)
+            guard case let .sendServerHello(realServerHello) = mac.handleClientHello(
+                realHello,
+                pathKind: .homeWiFi,
+                remoteKey: "192.168.0.55",
+                connID: macConnID
+            ) else {
+                return XCTFail("Expected ServerHello")
+            }
+            let tamperedServerHello = ServerHelloPayload(
+                serverEphemeralPublicKey: mitmPriv.publicKey.rawRepresentation,
+                hostID: realServerHello.hostID,
+                serverNonce: realServerHello.serverNonce,
+                serverAuthTag: realServerHello.serverAuthTag
+            )
+            guard case .abortedKeepStoredKey = client.handleServerHello(try JSONEncoder().encode(tamperedServerHello), clientDeviceName: "Owner iPad") else {
+                return XCTFail("ServerHello 공개키만 바꿔치기해도 iPad가 거절해야 합니다.")
+            }
+            XCTAssertEqual(transport.disconnectCallCount, 1)
+            XCTAssertEqual(keyStore.deleteCallCount, 0)
+
+            guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
+                return XCTFail("맥도 MITM의 AuthConfirm을 거절해야 합니다.")
+            }
+            XCTAssertNil(mac.currentSession)
+        }
+    }
+
+    /// [B]#7 Attack 3: Inspect EVERY raw TCP wire packet exchanged before auth (ClientHello, ServerHello, AuthConfirm, AuthError)
+    /// plus post-auth encrypted `hostInfo` to guarantee ZERO Mac name or iPad name leaks on the wire!
+    func testPreAuthWireTrafficContainsNeitherMacNameNorIPadName() throws {
+        let secretMacName = "길동의 MacBook Air SecretHost"
+        let secretIPadName = "길동의 iPad Air SecretClient"
+        let forbiddenTokens = [
+            secretMacName,
+            secretIPadName,
+            "SecretHost",
+            "SecretClient",
+            "MacBook",
+            "iPad",
+            "길동의"
+        ]
+
+        func assertNoLeakedName(in wireBytes: Data, label: String) {
+            for token in forbiddenTokens {
+                let rawUTF8 = Data(token.utf8)
+                XCTAssertNil(
+                    wireBytes.range(of: rawUTF8),
+                    "\(label) 와이어 패킷에 평문 기기명 토큰('\(token)')이 포함되면 안 됩니다."
+                )
+                let b64 = Data(rawUTF8.base64EncodedString().utf8)
+                XCTAssertNil(
+                    wireBytes.range(of: b64),
+                    "\(label) 와이어 패킷에 Base64 인코딩된 기기명 토큰('\(token)')이 평문으로 포함되면 안 됩니다."
+                )
+            }
+        }
+
+        let hostUUID = UUID()
+        let host = HostAuthCoordinator(hostID: "opaque-host-uuid-001")
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let qr = host.pairingManager.beginPairing(now: t0)
+
+        let transport = RecordingClientTransport()
+        let keyStore = SpyClientKeyStore()
+        let client = ClientSecureSessionController(transport: transport, keyStore: keyStore)
+
+        // Wire Packet 1 (iPad -> Mac, pre-auth): ClientHello
+        let clientHello = client.beginHandshake(clientDeviceID: "opaque-client-uuid-001", authMode: .pairing, authKeyData: qr.keyData)
+        let pkt1 = try XCTUnwrap(transport.sentTCPPackets.first)
+        XCTAssertEqual(pkt1.type, .clientHello)
+        assertNoLeakedName(in: pkt1.encodeTCPFramed(), label: "ClientHello")
+
+        // Wire Packet 2 (Mac -> iPad, pre-auth): ServerHello
+        let conn = DummyConn()
+        let connID = ObjectIdentifier(conn)
+        guard case let .sendServerHello(serverHello) = host.handleClientHello(
+            clientHello,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.10",
+            connID: connID,
+            nowDate: t0.addingTimeInterval(5)
+        ) else {
+            return XCTFail("Expected ServerHello")
+        }
+        let serverHelloWire = OuterPacket(type: .serverHello, payload: try JSONEncoder().encode(serverHello)).encodeTCPFramed()
+        assertNoLeakedName(in: serverHelloWire, label: "ServerHello")
+
+        // Wire Packet 3 (iPad -> Mac, pre-auth): AuthConfirm (device name is AES-GCM encrypted, NOT plaintext!)
+        guard case let .sentAuthConfirm(clientSession) = client.handleServerHello(
+            try JSONEncoder().encode(serverHello),
+            clientDeviceName: secretIPadName
+        ) else {
+            return XCTFail("Expected AuthConfirm")
+        }
+        let pkt3 = try XCTUnwrap(transport.sentTCPPackets.last { $0.type == .authConfirm })
+        assertNoLeakedName(in: pkt3.encodeTCPFramed(), label: "AuthConfirm")
+
+        // Wire Packet 4 (Mac -> iPad, pre-auth failure case): AuthError on unknown device
+        let strangerConn = DummyConn()
+        let strangerHello = ClientAuthCoordinator().beginHandshake(clientDeviceID: "stranger-uuid", authMode: .registered)
+        if case let .reject(reason, _) = host.handleClientHello(
+            strangerHello,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.99",
+            connID: ObjectIdentifier(strangerConn),
+            nowDate: t0.addingTimeInterval(6)
+        ) {
+            let authErrWire = OuterPacket(type: .authError, payload: Data(reason.utf8)).encodeTCPFramed()
+            assertNoLeakedName(in: authErrWire, label: "AuthError")
+        } else {
+            return XCTFail("Expected stranger rejection")
+        }
+
+        // Verify Mac recovers iPad's real name ONLY after authenticating AuthConfirm
+        let confirm = try JSONDecoder().decode(AuthConfirmPayload.self, from: pkt3.payload)
+        guard case let .requiresManualApproval(verified) = host.verifyAuthConfirm(confirm, connID: connID, nowDate: t0.addingTimeInterval(7)) else {
+            return XCTFail("Expected manual approval")
+        }
+        XCTAssertEqual(verified.clientDeviceName, secretIPadName)
+
+        let commit = host.commitAuthenticatedSession(verified, approved: true, nowDate: t0.addingTimeInterval(8))
+        let hostSession = try XCTUnwrap(commit.session)
+
+        // Post-auth Wire Packet 5 (Mac -> iPad): hostInfo carrying Mac's name ONLY inside AES-256-GCM encryptedControl!
+        let hostInfoMsg = ControlMessage.hostInfo(
+            hostName: secretMacName,
+            displays: [],
+            activeConfig: StreamConfig.codingDefault(),
+            audioSampleRate: 48_000,
+            audioChannels: 2,
+            directUDPPort: BeamWire.defaultDirectPort,
+            pathKind: .homeWiFi,
+            grantedDeviceKey: commit.grantedDeviceKeyBase64URL
+        )
+        let hostInfoInner = try hostInfoMsg.encodeInner()
+        let hostInfoCipher = try hostSession.encryptControl(hostInfoInner)
+        let hostInfoWire = OuterPacket(type: .encryptedControl, payload: hostInfoCipher).encodeTCPFramed()
+        assertNoLeakedName(in: hostInfoWire, label: "EncryptedControl(hostInfo)")
+
+        // Confirm authenticated iPad decrypts Mac's name cleanly
+        let decryptedInner = try clientSession.decryptControl(hostInfoCipher)
+        let jsonBody = decryptedInner.subdata(in: (decryptedInner.startIndex + 1)..<decryptedInner.endIndex)
+        let decodedMsg = try ControlMessage.decodeJSON(jsonBody)
+        guard case let .hostInfo(decodedMacName, _, _, _, _, _, _, grantedKey) = decodedMsg else {
+            return XCTFail("Expected decrypted hostInfo")
+        }
+        XCTAssertEqual(decodedMacName, secretMacName)
+        client.confirmHostInfoAuthenticated(hostID: hostUUID, grantedDeviceKey: grantedKey)
+        XCTAssertTrue(client.isAuthenticated)
+    }
 }

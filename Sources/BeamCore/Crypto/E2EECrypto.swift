@@ -288,7 +288,7 @@ public final class E2EESession: @unchecked Sendable {
         return Data(mac)
     }
 
-    /// Binds both ephemeral X25519 public keys, fresh CSPRNG nonces, authMode, and opaque IDs into the handshake transcript.
+    /// Binds both ephemeral X25519 public keys, fresh CSPRNG nonces, authMode, and length-prefixed opaque IDs into the handshake transcript.
     public static func buildTranscript(
         clientPubKey: Data,
         serverPubKey: Data,
@@ -298,18 +298,22 @@ public final class E2EESession: @unchecked Sendable {
         hostID: String,
         authMode: HandshakeAuthMode = .registered
     ) -> Data {
+        let clientIDData = Data(clientDeviceID.utf8)
+        let hostIDData = Data(hostID.utf8)
         var data = Data("BeamDesk-Transcript-v4".utf8)
         data.append(authMode.rawValue)
         data.append(clientPubKey)
         data.append(serverPubKey)
         data.append(clientNonce)
         data.append(serverNonce)
-        data.append(Data(clientDeviceID.utf8))
-        data.append(Data(hostID.utf8))
+        data.appendBigEndian(UInt16(clamping: clientIDData.count))
+        data.append(clientIDData)
+        data.appendBigEndian(UInt16(clamping: hostIDData.count))
+        data.append(hostIDData)
         return Data(SHA256.hash(data: data))
     }
 
-    /// Encrypts the client device's display name for `AuthConfirmPayload` so NO name is transmitted in plaintext before auth.
+    /// Encrypts the client device's display name for `AuthConfirmPayload` (bound to `transcript` AAD) so NO name is transmitted in plaintext before auth.
     public static func sealHandshakeDeviceName(
         _ name: String,
         sharedSecret: SharedSecret,
@@ -324,13 +328,13 @@ public final class E2EESession: @unchecked Sendable {
         )
         let nonceBytes = randomBytes(12)
         guard let nonce = try? AES.GCM.Nonce(data: nonceBytes),
-              let box = try? AES.GCM.seal(Data(name.utf8), using: key, nonce: nonce) else {
+              let box = try? AES.GCM.seal(Data(name.utf8), using: key, nonce: nonce, authenticating: transcript) else {
             return nil
         }
         return box.combined
     }
 
-    /// Decrypts the client device's display name from `AuthConfirmPayload` after constant-time `clientAuthTag` verification.
+    /// Decrypts the client device's display name from `AuthConfirmPayload` after constant-time `clientAuthTag` and transcript AAD verification.
     public static func openHandshakeDeviceName(
         _ combined: Data,
         sharedSecret: SharedSecret,
@@ -344,7 +348,7 @@ public final class E2EESession: @unchecked Sendable {
             outputByteCount: 32
         )
         guard let box = try? AES.GCM.SealedBox(combined: combined),
-              let plain = try? AES.GCM.open(box, using: key) else {
+              let plain = try? AES.GCM.open(box, using: key, authenticating: transcript) else {
             return nil
         }
         return String(data: plain, encoding: .utf8)

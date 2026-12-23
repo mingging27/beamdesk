@@ -854,6 +854,182 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
     }
 }
 
+/// Abstract client-side device key persistence so both iPad `KeychainStore` and `BeamCoreTests` share identical auth-failure invariants.
+public protocol ClientDeviceKeyStorage: AnyObject, Sendable {
+    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID)
+    func deleteDeviceKey(for hostID: UUID)
+}
+
+/// Shared client-side secure handshake & pre-auth send gate used by both iPad `ClientSession` and Step 5 attack tests ([B]#6, #7).
+/// Guarantees:
+/// - On `ServerHello` verification failure (wrong `serverAuthTag`, MITM key swap, malformed payload):
+///   1. NEVER calls `keyStore.deleteDeviceKey` (stored 256-bit key remains intact).
+///   2. NEVER downgrades `authMode` (no PIN retry, no weaker auth fallback).
+///   3. Clears any E2EE session, resets handshake state, and immediately calls `transport.disconnect()`.
+/// - Blocks ALL input packets and clipboard updates unless mutual auth AND encrypted `.hostInfo` confirmation have completed.
+public final class ClientSecureSessionController: @unchecked Sendable {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case awaitingServerHello
+        case awaitingHostInfo
+        case authenticated
+        case failedKeepStoredKey(String)
+    }
+
+    public enum ServerHelloAction: Sendable {
+        case sentAuthConfirm(E2EESession)
+        /// Host verification failed: stored key is untouched, auth mode was never downgraded, and transport was disconnected.
+        case abortedKeepStoredKey(reason: String)
+    }
+
+    private let lock = NSLock()
+    private let transport: any ClientTransportLayer
+    private let keyStore: any ClientDeviceKeyStorage
+    private let authCoordinator = ClientAuthCoordinator()
+
+    private var phase: Phase = .idle
+    private var authMode: HandshakeAuthMode = .registered
+    private var activeAuthKeyData: Data? = nil
+    private var e2eeSession: E2EESession? = nil
+
+    public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
+        self.transport = transport
+        self.keyStore = keyStore
+    }
+
+    public var currentPhase: Phase { lock.withLock { phase } }
+    public var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
+    public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
+    public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
+
+    /// Starts a fresh v4 mutual-auth handshake over TCP without exposing any plaintext device name.
+    @discardableResult
+    public func beginHandshake(
+        clientDeviceID: String,
+        authMode: HandshakeAuthMode,
+        authKeyData: Data
+    ) -> ClientHelloPayload {
+        let hello = authCoordinator.beginHandshake(clientDeviceID: clientDeviceID, authMode: authMode)
+        lock.withLock {
+            self.authMode = authMode
+            self.activeAuthKeyData = authKeyData
+            self.e2eeSession = nil
+            self.phase = .awaitingServerHello
+        }
+        if let json = try? JSONEncoder().encode(hello) {
+            transport.sendTCP(OuterPacket(type: .clientHello, payload: json))
+        }
+        return hello
+    }
+
+    /// Verifies `ServerHelloPayload` in constant time.
+    /// On failure: keeps stored key untouched, never downgrades auth mode, sends NO `AuthConfirm`/input/clipboard, and immediately disconnects!
+    public func handleServerHello(_ payload: Data, clientDeviceName: String) -> ServerHelloAction {
+        let (currentPhase, keyData) = lock.withLock { (phase, activeAuthKeyData) }
+        guard currentPhase == .awaitingServerHello,
+              let serverHello = try? JSONDecoder().decode(ServerHelloPayload.self, from: payload),
+              let keyData else {
+            return abortKeepingStoredKey(reason: "호스트 암호화 핸드셰이크 응답이 올바르지 않습니다.")
+        }
+
+        switch authCoordinator.verifyServerHello(serverHello, authKeyData: keyData, clientDeviceName: clientDeviceName) {
+        case let .failedKeepStoredKey(reason):
+            return abortKeepingStoredKey(reason: reason)
+
+        case let .verified(confirmPayload, session):
+            lock.withLock {
+                // Provisional session ONLY for decrypting encrypted `.hostInfo` and completing UDP verification;
+                // inputs & clipboard remain blocked until `confirmHostInfoAuthenticated` runs!
+                self.e2eeSession = session
+                self.phase = .awaitingHostInfo
+            }
+            if let json = try? JSONEncoder().encode(confirmPayload) {
+                transport.sendTCP(OuterPacket(type: .authConfirm, payload: json))
+            }
+            return .sentAuthConfirm(session)
+        }
+    }
+
+    /// Marks the session as mutually authenticated after the host's AES-GCM encrypted `.hostInfo` decrypts cleanly.
+    /// If pairing succeeded and a new 256-bit persistent key was granted, persists it to `keyStore` and upgrades mode to `.registered`.
+    @discardableResult
+    public func confirmHostInfoAuthenticated(hostID: UUID, grantedDeviceKey: String?) -> Data? {
+        var newKeyData: Data? = nil
+        if let grantedDeviceKey, let decoded = PairingKeyCodec.decode256BitKey(grantedDeviceKey) {
+            keyStore.saveDeviceKey(grantedDeviceKey, for: hostID)
+            newKeyData = decoded
+        }
+        lock.withLock {
+            guard self.e2eeSession != nil else { return }
+            self.phase = .authenticated
+            if let newKeyData {
+                self.activeAuthKeyData = newKeyData
+                self.authMode = .registered
+            }
+        }
+        return newKeyData
+    }
+
+    /// Sends an encrypted input packet ONLY after mutual authentication has succeeded.
+    /// Returns `false` and sends ZERO bytes before authentication or after auth failure.
+    @discardableResult
+    public func sendInputPacket(_ inner: Data, overUDP: Bool) -> Bool {
+        let session: E2EESession? = lock.withLock {
+            guard phase == .authenticated else { return nil }
+            return e2eeSession
+        }
+        guard let session else { return false }
+        if overUDP {
+            guard let encrypted = try? session.encryptMedia(inner) else { return false }
+            transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
+        } else {
+            guard let encrypted = try? session.encryptControl(inner) else { return false }
+            transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
+        }
+        return true
+    }
+
+    /// Sends an encrypted clipboard update ONLY after mutual authentication has succeeded.
+    /// Returns `false` and sends ZERO bytes before authentication or after auth failure.
+    @discardableResult
+    public func sendClipboardUpdate(text: String, originID: String) -> Bool {
+        let session: E2EESession? = lock.withLock {
+            guard phase == .authenticated else { return nil }
+            return e2eeSession
+        }
+        guard let session,
+              let inner = try? ControlMessage.clipboardUpdate(text: text, originID: originID).encodeInner(),
+              let encrypted = try? session.encryptControl(inner) else {
+            return false
+        }
+        transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
+        return true
+    }
+
+    /// Resets transient handshake/session state WITHOUT touching `keyStore`.
+    public func reset() {
+        lock.withLock {
+            phase = .idle
+            e2eeSession = nil
+        }
+        authCoordinator.reset()
+    }
+
+    private func abortKeepingStoredKey(reason: String) -> ServerHelloAction {
+        // CRITICAL ([B]#6, Spec 8.9):
+        // - NEVER call `keyStore.deleteDeviceKey(...)`
+        // - NEVER downgrade `authMode` to PIN or any weaker auth scheme
+        // - Clear E2EE session & abort the TCP/UDP connection immediately
+        lock.withLock {
+            self.e2eeSession = nil
+            self.phase = .failedKeepStoredKey(reason)
+        }
+        authCoordinator.reset()
+        transport.disconnect()
+        return .abortedKeepStoredKey(reason: reason)
+    }
+}
+
 /// iPad local-unlock policy protecting the Keychain-stored 256-bit key against lost-device access (Spec 8.8):
 /// - Fresh app launch: requires Touch ID / iPad passcode.
 /// - Backgrounded >= 10 minutes (600s): locks and requires Touch ID / passcode again on return.

@@ -190,6 +190,19 @@ public enum KeychainStore {
     }
 }
 
+/// Bridges `ClientDeviceKeyStorage` in `BeamCore` to iOS Keychain (`KeychainStore`).
+public final class iOSClientKeychainAdapter: ClientDeviceKeyStorage, @unchecked Sendable {
+    public init() {}
+
+    public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
+        KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
+    }
+
+    public func deleteDeviceKey(for hostID: UUID) {
+        KeychainStore.deleteDeviceKey(for: hostID)
+    }
+}
+
 @MainActor
 public final class ClientSettingsStore: ObservableObject {
     @Published public var hosts: [SavedHost] { didSet { saveHosts() } }

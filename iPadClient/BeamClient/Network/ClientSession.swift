@@ -54,7 +54,7 @@ public final class ClientSession: ObservableObject {
     public var onBeforeNonTextInput: (() -> Void)?
 
     private nonisolated let transport: any ClientTransportLayer
-    private nonisolated let authCoordinator = ClientAuthCoordinator()
+    private nonisolated let secureSession: ClientSecureSessionController
     private nonisolated let unlockPolicy = BiometricUnlockPolicy()
     private nonisolated let videoDecoder = VideoDecoder()
     private nonisolated let audioPlayer = AudioDecoderPlayer()
@@ -75,6 +75,7 @@ public final class ClientSession: ObservableObject {
     private var unlockedKeyCache: [UUID: Data] = [:]
     private var clientDeviceID: String = ""
     private var userRequestedDisconnect: Bool = false
+    private var authAborted: Bool = false
     private var reconnectAttempt: Int = 0
     private var connectAuthTask: Task<Void, Never>?
 
@@ -95,8 +96,12 @@ public final class ClientSession: ObservableObject {
     private var autoClipboardSyncEnabled: Bool = true
     private var notificationObservers: [NSObjectProtocol] = []
 
-    public init(transport: any ClientTransportLayer = DirectClientTransport()) {
+    public init(
+        transport: any ClientTransportLayer = DirectClientTransport(),
+        keyStore: any ClientDeviceKeyStorage = iOSClientKeychainAdapter()
+    ) {
         self.transport = transport
+        self.secureSession = ClientSecureSessionController(transport: transport, keyStore: keyStore)
         do {
             self.metalRenderer = try MetalVideoRenderer(transformState: transformState)
             self.metalRendererError = nil
@@ -120,6 +125,7 @@ public final class ClientSession: ObservableObject {
     public func connect(host: SavedHost, settings: ClientSettingsStore, oneTimePairingKey: Data? = nil) {
         disconnect(userInitiated: false)
         self.userRequestedDisconnect = false
+        self.authAborted = false
         self.activeHost = host
         self.activeSettings = settings
         self.hostName = host.name
@@ -208,7 +214,7 @@ public final class ClientSession: ObservableObject {
         udpVerifyTask?.cancel(); udpVerifyTask = nil
 
         transport.disconnect()
-        authCoordinator.reset()
+        secureSession.reset()
 
         hot.lock.withLock {
             hot.e2eeSession = nil
@@ -241,6 +247,8 @@ public final class ClientSession: ObservableObject {
     // MARK: - Controls & Input Sending
 
     public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
+        // CRITICAL ([B]#6, #7): Never transmit input before mutual auth + UDP verification complete!
+        guard state == .connected, secureSession.isAuthenticated else { return }
         switch event {
         case .mouseDown, .keyDown, .systemShortcut:
             onBeforeNonTextInput?()
@@ -263,9 +271,9 @@ public final class ClientSession: ObservableObject {
         let inner = TrackedInputPacket(inputID: inputID, event: event).encodeInner()
         switch route {
         case .fastUDP:
-            sendEncryptedUDP(inner)
+            _ = secureSession.sendInputPacket(inner, overUDP: true)
         case .orderedTCP:
-            sendEncryptedControl(inner)
+            _ = secureSession.sendInputPacket(inner, overUDP: false)
         }
     }
 
@@ -304,9 +312,11 @@ public final class ClientSession: ObservableObject {
     }
 
     public func pushLocalClipboardNow() {
+        // CRITICAL ([B]#6, #7): Never transmit clipboard before mutual auth + connection complete!
+        guard state == .connected, secureSession.isAuthenticated else { return }
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        guard secureSession.sendClipboardUpdate(text: text, originID: clientDeviceID) else { return }
         lastClipboardHash = ClipboardSyncHelper.contentHash(text)
-        sendControlMessage(.clipboardUpdate(text: text, originID: clientDeviceID))
         showClipboardNotice("iPad 클립보드 → 맥북 전송됨")
     }
 
@@ -422,42 +432,43 @@ public final class ClientSession: ObservableObject {
     // MARK: - E2EE Handshake & UDP Path Verification
 
     private func beginE2EEHandshake() {
-        state = .authenticating
-        let hello = authCoordinator.beginHandshake(clientDeviceID: clientDeviceID, authMode: activeAuthMode)
-        if let json = try? JSONEncoder().encode(hello) {
-            transport.sendTCP(OuterPacket(type: .clientHello, payload: json))
-        }
-    }
-
-    private func handleServerHello(_ payload: Data) {
-        guard let serverHello = try? JSONDecoder().decode(ServerHelloPayload.self, from: payload),
-              let keyData = activeAuthKeyData else {
-            state = .failed("호스트 암호화 핸드셰이크 응답이 올바르지 않습니다.")
+        guard let keyData = activeAuthKeyData else {
+            authAborted = true
+            state = .failed("등록된 256비트 접속 키가 없습니다.")
             disconnect(userInitiated: false)
             return
         }
+        state = .authenticating
+        hot.lock.withLock { hot.e2eeSession = nil }
+        _ = secureSession.beginHandshake(
+            clientDeviceID: clientDeviceID,
+            authMode: activeAuthMode,
+            authKeyData: keyData
+        )
+    }
 
-        switch authCoordinator.verifyServerHello(serverHello, authKeyData: keyData, clientDeviceName: UIDevice.current.name) {
-        case let .failedKeepStoredKey(reason):
-            // CRITICAL (Spec 8.9): NEVER delete the stored Keychain key on authentication failure!
-            // Abort this attempt and fall through to Tailscale if we were trying Home Wi-Fi in auto mode.
-            transport.disconnect()
-            authCoordinator.reset()
+    private func handleServerHello(_ payload: Data) {
+        switch secureSession.handleServerHello(payload, clientDeviceName: UIDevice.current.name) {
+        case let .abortedKeepStoredKey(reason):
+            // CRITICAL ([B]#6, Spec 8.9):
+            // - NEVER delete stored Keychain key on authentication failure!
+            // - NEVER downgrade to PIN or any weaker authentication mode!
+            // - `secureSession` has already cleared session & disconnected transport; zero input/clipboard can be sent.
+            hot.lock.withLock { hot.e2eeSession = nil }
             if let host = activeHost,
                host.connectionMode == .auto,
                activePathKind == .homeWiFi,
                !host.tailscaleHost.isEmpty {
+                // Move to next path (Tailscale) keeping the exact same untouched 256-bit key & auth mode
                 connectToAddress(host.tailscaleHost, port: host.port, pathKind: .tailscale)
                 return
             }
+            authAborted = true
             state = .failed("\(reason) (저장된 키는 안전하게 유지됩니다)")
             disconnect(userInitiated: false)
 
-        case let .verified(confirmPayload, session):
+        case let .sentAuthConfirm(session):
             hot.lock.withLock { hot.e2eeSession = session }
-            if let json = try? JSONEncoder().encode(confirmPayload) {
-                transport.sendTCP(OuterPacket(type: .authConfirm, payload: json))
-            }
         }
     }
 
@@ -499,6 +510,7 @@ public final class ClientSession: ObservableObject {
         case .authError:
             let errText = String(data: pkt.payload, encoding: .utf8) ?? "인증 오류"
             Task { @MainActor in
+                self.authAborted = true
                 self.state = .failed(errText)
                 self.disconnect(userInitiated: false)
             }
@@ -534,14 +546,14 @@ public final class ClientSession: ObservableObject {
             self.activePathKind = pathKind
             self.reconnectAttempt = 0
 
-            if let grantedKey,
-               let decodedKey = PairingKeyCodec.decode256BitKey(grantedKey),
-               let host = activeHost {
-                KeychainStore.saveDeviceKey(grantedKey, for: host.id)
+            if let host = activeHost,
+               let decodedKey = secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: grantedKey) {
                 self.unlockPolicy.markUnlocked()
                 self.unlockedKeyCache[host.id] = decodedKey
                 self.activeAuthKeyData = decodedKey
                 self.activeAuthMode = .registered
+            } else if let host = activeHost {
+                _ = secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: nil)
             }
 
             let nativeBounds = UIScreen.main.nativeBounds
@@ -908,7 +920,7 @@ public final class ClientSession: ObservableObject {
     }
 
     private func handleConnectionDropped(_ reason: String) {
-        guard !userRequestedDisconnect else { return }
+        guard !userRequestedDisconnect, !authAborted else { return }
         if autoReconnectEnabled, let host = activeHost, reconnectAttempt < 5 {
             reconnectAttempt += 1
             let attempt = reconnectAttempt
