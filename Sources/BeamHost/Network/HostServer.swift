@@ -47,6 +47,7 @@ public final class HostServer: @unchecked Sendable {
 
     private let transport: HostTransportLayer
     private let streamGate = HostStreamGate()
+    private let flowController = InFlightFrameController(targetFPS: 60)
     private let captureEngine = ScreenCaptureEngine()
     private let inputInjector = InputInjector()
     private let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
@@ -78,8 +79,6 @@ public final class HostServer: @unchecked Sendable {
     private var currentFECGroupSize: Int = 8
     private var currentBitrateBytesAccum: Int = 0
     private var currentFramesSentAccum: Int = 0
-    private var latestSentFrameID: UInt32 = 0
-    private var lastClientPresentedFrameID: UInt32 = 0
     private var lastEncodeMs: Double = 0
     private var lastStatsTick = Date()
     private var telemetry = StreamTelemetry()
@@ -381,8 +380,8 @@ public final class HostServer: @unchecked Sendable {
                 self.availableDisplays = displays
                 self.activeClientName = pending.clientHello.clientDeviceName
                 self.activePathKind = pending.pathKind
-                self.latestSentFrameID = 0
-                self.lastClientPresentedFrameID = 0
+                self.flowController.reset()
+                self.flowController.updateTargetFPS(self.streamConfig.fps)
                 self.inputInjector.resetSequence()
                 self.inputCaptureTracker.reset()
                 self.telemetry = StreamTelemetry()
@@ -481,6 +480,26 @@ public final class HostServer: @unchecked Sendable {
                 injectAndTrack(tracked)
             }
 
+        case .frameAck:
+            guard streamGate.canSendVideoOverUDP else { return }
+            guard let ack = FrameAckPacket.decodeBody(body) else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let result = flowController.onFrameAck(ack, now: now)
+            if result.accepted {
+                stateLock.withLock {
+                    self.telemetry.inFlightFrames = result.inFlightCount
+                    if let rtt = result.measuredRTTMs {
+                        self.telemetry.rttMs = (self.telemetry.rttMs == 0) ? rtt : (self.telemetry.rttMs * 0.7 + rtt * 0.3)
+                    }
+                }
+                if result.recoveredFromAckStall {
+                    delegate?.hostServerDidLog("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", level: "INFO")
+                }
+                if result.shouldDrainPendingSlot {
+                    captureEngine.drainPendingSlotIfReady()
+                }
+            }
+
         default:
             break
         }
@@ -508,8 +527,8 @@ public final class HostServer: @unchecked Sendable {
 
         case let .ping(clientTs):
             let nowNs = DispatchTime.now().uptimeNanoseconds
-            let sentID = stateLock.withLock { self.latestSentFrameID }
-            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, latestSentFrameID: sentID))
+            let inFlight = flowController.inFlightCount
+            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, hostInFlightFrames: inFlight))
 
         case .requestKeyframe:
             captureEngine.requestKeyframe()
@@ -518,16 +537,14 @@ public final class HostServer: @unchecked Sendable {
             delegate?.hostServerDidUpdateConfig(newConfig)
             updateStreamConfig(newConfig)
 
-        case let .abrFeedback(rttMs, lossRate, receivedFPS, decodeMs, fecRecovered, lastPresentedFrameID):
+        case let .abrFeedback(rttMs, lossRate, receivedFPS, decodeMs, fecRecovered, _):
+            let inFlight = flowController.inFlightCount
             let decision = stateLock.withLock { () -> AdaptiveBitrateDecision? in
                 self.telemetry.rttMs = rttMs
                 self.telemetry.packetLossPercent = lossRate * 100.0
                 self.telemetry.decodeMs = decodeMs
                 self.telemetry.fecRecovered = fecRecovered
-                if lastPresentedFrameID > self.lastClientPresentedFrameID {
-                    self.lastClientPresentedFrameID = lastPresentedFrameID
-                }
-                self.telemetry.inFlightFrames = max(0, Int(self.latestSentFrameID) - Int(self.lastClientPresentedFrameID))
+                self.telemetry.inFlightFrames = inFlight
                 if receivedFPS > 0 { self.telemetry.fps = receivedFPS }
                 guard self.streamConfig.adaptiveBitrate else { return nil }
                 let dec = self.abrController.evaluate(rttMs: rttMs, lossRate: lossRate)
@@ -559,11 +576,14 @@ public final class HostServer: @unchecked Sendable {
     private func startCapturePipeline() async {
         guard streamGate.canSendVideoOverUDP else { return }
         let (cfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
+        flowController.reset()
+        flowController.updateTargetFPS(cfg.fps)
         do {
             let started = try await captureEngine.start(
                 config: cfg,
                 clientPixelSize: clientPx,
                 inputCaptureTracker: inputCaptureTracker,
+                flowController: flowController,
                 onVideoFrame: { [weak self] frame, encodeMs in
                     self?.transmitVideoFrameOverUDP(frame, encodeMs: encodeMs)
                 },
@@ -572,8 +592,10 @@ public final class HostServer: @unchecked Sendable {
                 },
                 onFrameCaptured: { [weak self] frameID, _, capturedIDs, expiredIDs in
                     guard let self else { return }
-                    for id in capturedIDs {
-                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
+                    if frameID != 0 {
+                        for id in capturedIDs {
+                            self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
+                        }
                     }
                     for id in expiredIDs {
                         self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
@@ -616,12 +638,6 @@ public final class HostServer: @unchecked Sendable {
                 self.transport.sendUDP(outer, to: udpID)
             }
 
-            self.stateLock.withLock {
-                if frame.frameID > self.latestSentFrameID {
-                    self.latestSentFrameID = frame.frameID
-                }
-            }
-
             self.recordTelemetry(bytesSent: bytesSent, encodeMs: encodeMs, width: Int(frame.width), height: Int(frame.height))
         }
     }
@@ -643,9 +659,14 @@ public final class HostServer: @unchecked Sendable {
         timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let expired = self.inputCaptureTracker.collectExpiredNoChange()
+            let now = ProcessInfo.processInfo.systemUptime
+            let expired = self.inputCaptureTracker.collectExpiredNoChange(at: now)
             for id in expired {
                 self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
+            }
+            if self.streamGate.canSendVideoOverUDP && self.flowController.shouldSendRecoveryKeyframe(now: now) {
+                self.delegate?.hostServerDidLog("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", level: "WARN")
+                self.captureEngine.sendRecoveryKeyframe()
             }
         }
         timer.resume()
@@ -681,7 +702,7 @@ public final class HostServer: @unchecked Sendable {
             telemetry.encodeMs = lastEncodeMs
             telemetry.width = width
             telemetry.height = height
-            telemetry.inFlightFrames = max(0, Int(latestSentFrameID) - Int(lastClientPresentedFrameID))
+            telemetry.inFlightFrames = flowController.inFlightCount
             return telemetry
         }
 
@@ -711,8 +732,7 @@ public final class HostServer: @unchecked Sendable {
             activeClientName = nil
             activeTCPConnID = nil
             activeUDPConnID = nil
-            latestSentFrameID = 0
-            lastClientPresentedFrameID = 0
+            flowController.reset()
             streamGate.reset()
             inputCaptureTracker.reset()
             return (wasConnected, prevTCP)

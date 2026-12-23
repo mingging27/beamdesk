@@ -132,6 +132,10 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var sentInputs: [UInt32: TimeInterval] = [:]
     private var capturedPending: [UInt32: CapturedPendingClick] = [:]
+    private var presentedHistory: [(frameID: UInt32, presentedAt: TimeInterval)] = []
+    private var maxPresentedFrameID: UInt32 = 0
+    private var resolvedInputIDs: Set<UInt32> = []
+    private var resolvedInputOrder: [UInt32] = []
     private var clickSamplesMs: [Double] = []
     private let maxSamples = 200
 
@@ -165,6 +169,10 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
         lock.withLock {
             sentInputs.removeAll()
             capturedPending.removeAll()
+            presentedHistory.removeAll()
+            maxPresentedFrameID = 0
+            resolvedInputIDs.removeAll()
+            resolvedInputOrder.removeAll()
             clickSamplesMs.removeAll()
             lastClickToDisplayMs = nil
             noChangeExcludedCount = 0
@@ -203,14 +211,37 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
     }
 
     /// Processes Mac's capture judgment (`captured == false` means no screen capture on Mac within 1.5s).
+    /// Handles TCP/UDP reordering: if the target frame (or a newer frame) was already presented over UDP,
+    /// resolves the click immediately instead of leaving it stuck in `capturedPending`.
     public func onInputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32) {
         lock.withLock {
+            guard inputID != 0 else { return }
+
+            if resolvedInputIDs.contains(inputID) {
+                sentInputs.removeValue(forKey: inputID)
+                capturedPending.removeValue(forKey: inputID)
+                return
+            }
+
             if !captured {
                 if sentInputs.removeValue(forKey: inputID) != nil || capturedPending.removeValue(forKey: inputID) != nil {
                     noChangeExcludedCount += 1
                 }
+                markInputResolvedLocked(inputID)
                 return
             }
+
+            if frameID != 0 && frameID <= maxPresentedFrameID {
+                let presentedAt = presentedTimeForFrameLocked(targetFrameID: frameID) ?? lastPresentedAt
+                if let sentAt = sentInputs.removeValue(forKey: inputID), let presentedAt {
+                    let ms = max(0, (presentedAt - sentAt) * 1_000.0)
+                    appendClickSampleLocked(ms)
+                }
+                capturedPending.removeValue(forKey: inputID)
+                markInputResolvedLocked(inputID)
+                return
+            }
+
             if let sentAt = sentInputs[inputID], capturedPending[inputID] == nil {
                 capturedPending[inputID] = CapturedPendingClick(
                     inputID: inputID,
@@ -277,6 +308,16 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
             lastPresentedAt = presentedAt
             activeStallFlaggedForPending = false
 
+            if frameID != 0 {
+                if frameID > maxPresentedFrameID {
+                    maxPresentedFrameID = frameID
+                }
+                presentedHistory.append((frameID: frameID, presentedAt: presentedAt))
+                if presentedHistory.count > 256 {
+                    presentedHistory.removeFirst(presentedHistory.count - 256)
+                }
+            }
+
             // 2. Stage averages (EMA)
             encodeMsAvg = smooth(encodeMsAvg, encodeMs)
             reassemblyMsAvg = smooth(reassemblyMsAvg, reassemblyMs)
@@ -310,15 +351,17 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
             for id in resolvedIDs {
                 capturedPending.removeValue(forKey: id)
                 sentInputs.removeValue(forKey: id)
+                markInputResolvedLocked(id)
             }
 
             // Also resolve ackedInputID directly if the video frame beat the TCP inputCaptureResult control packet
             if ackedInputID != 0, let sentAt = sentInputs.removeValue(forKey: ackedInputID) {
-                if !resolvedIDs.contains(ackedInputID) {
+                if !resolvedIDs.contains(ackedInputID) && !resolvedInputIDs.contains(ackedInputID) {
                     let ms = max(0, (presentedAt - sentAt) * 1_000.0)
                     appendClickSampleLocked(ms)
                 }
                 capturedPending.removeValue(forKey: ackedInputID)
+                markInputResolvedLocked(ackedInputID)
             }
         }
     }
@@ -386,6 +429,26 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
         if lo == hi { return sorted[lo] }
         let frac = idx - Double(lo)
         return sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+    }
+
+    private func markInputResolvedLocked(_ inputID: UInt32) {
+        if resolvedInputIDs.insert(inputID).inserted {
+            resolvedInputOrder.append(inputID)
+            if resolvedInputOrder.count > 512 {
+                let dropCount = resolvedInputOrder.count - 512
+                for old in resolvedInputOrder.prefix(dropCount) {
+                    resolvedInputIDs.remove(old)
+                }
+                resolvedInputOrder.removeFirst(dropCount)
+            }
+        }
+    }
+
+    private func presentedTimeForFrameLocked(targetFrameID: UInt32) -> TimeInterval? {
+        for entry in presentedHistory where entry.frameID >= targetFrameID {
+            return entry.presentedAt
+        }
+        return nil
     }
 
     private func appendClickSampleLocked(_ ms: Double) {

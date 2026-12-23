@@ -74,6 +74,8 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private var isDirectDragging: Bool = false
     private var pinchBaseZoom: CGFloat = 1.0
     private var pinchBasePanNDC: CGPoint = .zero
+    private var lastSingleTouchDownTimestamp: TimeInterval? = nil
+    private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
     // Hidden UITextField proxy for full Korean Hangul & Emoji iPadOS soft keyboard IME composition
     private let imeTextField = UITextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
@@ -214,17 +216,33 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
     }
 
+    // MARK: - Touch Down Timestamps (UITouch.timestamp)
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        let activeCount = event?.allTouches?.filter { $0.phase == .began || $0.phase == .moved || $0.phase == .stationary }.count ?? touches.count
+        if let earliest = touches.map(\.timestamp).min() {
+            if activeCount >= 2 {
+                lastTwoFingerTouchDownTimestamp = earliest
+            } else {
+                lastSingleTouchDownTimestamp = earliest
+            }
+        }
+    }
+
     // MARK: - Touch & Pointer Gesture Handlers
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
         if !imeTextField.isFirstResponder { becomeFirstResponder() }
         guard let session else { return }
+        let touchDownAt = lastSingleTouchDownTimestamp
+        lastSingleTouchDownTimestamp = nil
         if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1))
+            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
         } else if let pt = normalizedPoint(for: gr.location(in: self)) {
             session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
         }
         triggerHaptic(.light)
@@ -232,11 +250,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handleDoubleTap(_ gr: UITapGestureRecognizer) {
         guard let session else { return }
+        let touchDownAt = lastSingleTouchDownTimestamp
+        lastSingleTouchDownTimestamp = nil
         if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 2))
+            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 2), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
         } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 2))
+            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 2), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
         }
         triggerHaptic(.medium)
@@ -244,11 +264,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
         guard let session else { return }
+        let touchDownAt = lastTwoFingerTouchDownTimestamp ?? lastSingleTouchDownTimestamp
+        lastTwoFingerTouchDownTimestamp = nil
         if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: 1))
+            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 1, x: -1, y: -1))
         } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
         }
         triggerHaptic(.medium)
@@ -294,7 +316,9 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             switch gr.state {
             case .began:
                 isDirectDragging = true
-                session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+                let touchDownAt = lastSingleTouchDownTimestamp
+                lastSingleTouchDownTimestamp = nil
+                session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
             case .changed:
                 session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
             case .ended, .cancelled, .failed:
@@ -386,13 +410,17 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     @objc private func handleIndirectPrimaryClick(_ gr: UITapGestureRecognizer) {
         if !imeTextField.isFirstResponder { becomeFirstResponder() }
         guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
-        session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+        let touchDownAt = lastSingleTouchDownTimestamp
+        lastSingleTouchDownTimestamp = nil
+        session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
         session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
     }
 
     @objc private func handleIndirectSecondaryClick(_ gr: UITapGestureRecognizer) {
         guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
-        session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+        let touchDownAt = lastSingleTouchDownTimestamp
+        lastSingleTouchDownTimestamp = nil
+        session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
         session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
     }
 
@@ -400,7 +428,9 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
         switch gr.state {
         case .began:
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
+            let touchDownAt = lastSingleTouchDownTimestamp
+            lastSingleTouchDownTimestamp = nil
+            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
         case .changed:
             session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
         case .ended, .cancelled:
@@ -430,7 +460,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
                 let mods = mapModifiers(key.modifierFlags).union(stickyModifiers)
-                session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue))
+                session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: event?.timestamp)
                 handled = true
             }
         }

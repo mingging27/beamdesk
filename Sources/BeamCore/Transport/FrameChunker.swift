@@ -228,17 +228,21 @@ public struct ReassemblyResult: Sendable {
     public let shouldRequestKeyframe: Bool
     public let recoveredViaFEC: Bool
     public let reassemblyMs: Double
+    /// Frame IDs abandoned/expired during this ingest so the client can advance cumulative UDP ACK without stalling the sender.
+    public let droppedFrameIDs: [UInt32]
 
     public init(
         completedFrame: EncodedVideoFrame?,
         shouldRequestKeyframe: Bool,
         recoveredViaFEC: Bool = false,
-        reassemblyMs: Double = 0
+        reassemblyMs: Double = 0,
+        droppedFrameIDs: [UInt32] = []
     ) {
         self.completedFrame = completedFrame
         self.shouldRequestKeyframe = shouldRequestKeyframe
         self.recoveredViaFEC = recoveredViaFEC
         self.reassemblyMs = reassemblyMs
+        self.droppedFrameIDs = droppedFrameIDs
     }
 }
 
@@ -346,7 +350,8 @@ public final class FrameReassembler {
     private var activeFrames: [UInt32: FrameBuffer] = [:]
     private var lastCompletedFrameID: UInt32 = 0
     private var hasCompletedAnyFrame = false
-    private let maxBufferedFrames = 4
+    /// Scales with the sender's in-flight frame limit (up to 14 frames at 200ms/60fps + jitter margin).
+    public var maxBufferedFrames: Int = 20
     private let maxFrameAgeSeconds: TimeInterval = 0.12
 
     public private(set) var totalShardsReceived: Int = 0
@@ -354,7 +359,13 @@ public final class FrameReassembler {
     public private(set) var totalFramesDropped: Int = 0
     public private(set) var totalFECRecoveries: Int = 0
 
-    public init() {}
+    public init(maxBufferedFrames: Int = 20) {
+        self.maxBufferedFrames = max(4, maxBufferedFrames)
+    }
+
+    public func updateMaxBufferedFrames(forInFlightLimit limit: Int) {
+        self.maxBufferedFrames = max(16, limit + 4)
+    }
 
     public func reset() {
         activeFrames.removeAll()
@@ -369,7 +380,8 @@ public final class FrameReassembler {
             return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: false)
         }
 
-        var droppedAny = pruneExpiredFrames(currentFrameID: shard.frameID, now: now)
+        var droppedIDs = pruneExpiredFrames(currentFrameID: shard.frameID, now: now)
+        var droppedAny = !droppedIDs.isEmpty
 
         var frame = activeFrames[shard.frameID] ?? FrameBuffer(
             frameID: shard.frameID,
@@ -400,10 +412,11 @@ public final class FrameReassembler {
         if let completed = frame.assembleIfComplete() {
             let usedFEC = frame.usedFEC
             let reassemblyMs = max(0, (now - frame.createdAt) * 1_000.0)
-            let olderIDs = activeFrames.keys.filter { $0 < shard.frameID }
+            let olderIDs = activeFrames.keys.filter { $0 < shard.frameID }.sorted()
             if !olderIDs.isEmpty {
                 totalFramesDropped += olderIDs.count
                 droppedAny = true
+                droppedIDs.append(contentsOf: olderIDs)
                 for oldID in olderIDs { activeFrames.removeValue(forKey: oldID) }
             }
             activeFrames.removeValue(forKey: shard.frameID)
@@ -414,26 +427,29 @@ public final class FrameReassembler {
                 completedFrame: completed,
                 shouldRequestKeyframe: droppedAny && !completed.isKeyframe,
                 recoveredViaFEC: usedFEC,
-                reassemblyMs: reassemblyMs
+                reassemblyMs: reassemblyMs,
+                droppedFrameIDs: droppedIDs
             )
         }
 
         activeFrames[shard.frameID] = frame
-        return ReassemblyResult(completedFrame: nil, shouldRequestKeyframe: droppedAny)
+        return ReassemblyResult(
+            completedFrame: nil,
+            shouldRequestKeyframe: droppedAny,
+            droppedFrameIDs: droppedIDs
+        )
     }
 
-    private func pruneExpiredFrames(currentFrameID: UInt32, now: TimeInterval) -> Bool {
-        var dropped = false
+    private func pruneExpiredFrames(currentFrameID: UInt32, now: TimeInterval) -> [UInt32] {
         let expired = activeFrames.filter { id, buf in
             (now - buf.createdAt) > maxFrameAgeSeconds || (currentFrameID > id + UInt32(maxBufferedFrames))
-        }.map(\.key)
+        }.map(\.key).sorted()
 
         for id in expired {
             activeFrames.removeValue(forKey: id)
             totalFramesDropped += 1
-            dropped = true
         }
-        return dropped
+        return expired
     }
 
     public var estimatedLossRate: Double {

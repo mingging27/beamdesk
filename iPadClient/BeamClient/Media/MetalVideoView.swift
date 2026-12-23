@@ -3,6 +3,36 @@ import SwiftUI
 import Metal
 import MetalKit
 import CoreVideo
+import BeamCore
+
+public enum MetalRendererError: LocalizedError, Equatable, Sendable {
+    case noMetalDevice
+    case commandQueueUnavailable
+    case shaderSourceMissing
+    case shaderCompileFailed(String)
+    case shaderFunctionMissing(String)
+    case pipelineCreationFailed(String)
+    case textureCacheCreationFailed(Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case .noMetalDevice:
+            return "Metal GPU 장치를 초기화할 수 없습니다."
+        case .commandQueueUnavailable:
+            return "Metal 커맨드 큐를 생성할 수 없습니다."
+        case .shaderSourceMissing:
+            return "Shaders.metal 파일을 앱 번들에서 찾을 수 없습니다."
+        case let .shaderCompileFailed(detail):
+            return "Metal 셰이더 컴파일 실패: \(detail)"
+        case let .shaderFunctionMissing(name):
+            return "Metal 셰이더 함수(\(name))를 찾을 수 없습니다."
+        case let .pipelineCreationFailed(detail):
+            return "Metal 렌더 파이프라인 생성 실패: \(detail)"
+        case let .textureCacheCreationFailed(status):
+            return "CVMetalTextureCache 생성 실패 (status: \(status))"
+        }
+    }
+}
 
 /// Shared viewport transform state so touch/pointer input maps accurately onto zoomed/panned Metal video.
 public final class ViewportTransformState: @unchecked Sendable {
@@ -85,11 +115,16 @@ public final class ViewportTransformState: @unchecked Sendable {
     }
 }
 
-/// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer (60Hz iPad Air 4) with presentation callback for HUD timing.
+/// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer (60Hz iPad Air 4) with coalescing max-1-pending draw scheduling.
 public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
     private struct ViewportUniforms {
         var scale: SIMD2<Float>
         var offset: SIMD2<Float>
+    }
+
+    private struct RenderPayload {
+        let pixelBuffer: CVPixelBuffer
+        let metadata: DecodedFrameMetadata
     }
 
     private let device: MTLDevice
@@ -97,38 +132,48 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
     private let pipelineState: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
 
-    private let frameLock = NSLock()
-    private var latestPixelBuffer: CVPixelBuffer?
-    private var latestMeta: DecodedFrameMetadata?
-    private var lastReportedFrameID: UInt32 = 0
+    private let drawGate = CoalescingDrawGate<RenderPayload>()
     private weak var mtkView: MTKView?
 
     public let transformState: ViewportTransformState
     public var onFramePresented: (@Sendable (DecodedFrameMetadata, TimeInterval) -> Void)?
+    public var onFrameSuperseded: (@Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void)?
 
-    public init?(transformState: ViewportTransformState) {
-        guard let dev = MTLCreateSystemDefaultDevice(),
-              let queue = dev.makeCommandQueue() else {
-            return nil
+    public init(transformState: ViewportTransformState) throws {
+        guard let dev = MTLCreateSystemDefaultDevice() else {
+            throw MetalRendererError.noMetalDevice
+        }
+        guard let queue = dev.makeCommandQueue() else {
+            throw MetalRendererError.commandQueueUnavailable
         }
 
-        let library: MTLLibrary? = {
-            if let def = dev.makeDefaultLibrary(),
-               def.makeFunction(name: "beamVideoVertex") != nil {
-                return def
+        let library: MTLLibrary
+        if let def = dev.makeDefaultLibrary(),
+           def.makeFunction(name: "beamVideoVertex") != nil,
+           def.makeFunction(name: "beamVideoFragment") != nil {
+            library = def
+        } else {
+            guard let url = Bundle.main.url(forResource: "Shaders", withExtension: "metal") else {
+                throw MetalRendererError.shaderSourceMissing
             }
-            if let url = Bundle.main.url(forResource: "Shaders", withExtension: "metal"),
-               let source = try? String(contentsOf: url, encoding: .utf8),
-               let compiled = try? dev.makeLibrary(source: source, options: nil) {
-                return compiled
+            let source: String
+            do {
+                source = try String(contentsOf: url, encoding: .utf8)
+            } catch {
+                throw MetalRendererError.shaderCompileFailed("Shaders.metal 읽기 실패: \(error.localizedDescription)")
             }
-            return nil
-        }()
+            do {
+                library = try dev.makeLibrary(source: source, options: nil)
+            } catch {
+                throw MetalRendererError.shaderCompileFailed(error.localizedDescription)
+            }
+        }
 
-        guard let library,
-              let vert = library.makeFunction(name: "beamVideoVertex"),
-              let frag = library.makeFunction(name: "beamVideoFragment") else {
-            return nil
+        guard let vert = library.makeFunction(name: "beamVideoVertex") else {
+            throw MetalRendererError.shaderFunctionMissing("beamVideoVertex")
+        }
+        guard let frag = library.makeFunction(name: "beamVideoFragment") else {
+            throw MetalRendererError.shaderFunctionMissing("beamVideoFragment")
         }
 
         let desc = MTLRenderPipelineDescriptor()
@@ -136,19 +181,25 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         desc.fragmentFunction = frag
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
-        guard let pipeline = try? dev.makeRenderPipelineState(descriptor: desc) else {
-            return nil
+        let pipeline: MTLRenderPipelineState
+        do {
+            pipeline = try dev.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            throw MetalRendererError.pipelineCreationFailed(error.localizedDescription)
+        }
+
+        var cache: CVMetalTextureCache?
+        let cacheStatus = CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
+        guard cacheStatus == kCVReturnSuccess, let cache else {
+            throw MetalRendererError.textureCacheCreationFailed(cacheStatus)
         }
 
         self.device = dev
         self.commandQueue = queue
         self.pipelineState = pipeline
+        self.textureCache = cache
         self.transformState = transformState
         super.init()
-
-        var cache: CVMetalTextureCache?
-        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
-        self.textureCache = cache
     }
 
     public func attach(to view: MTKView) {
@@ -163,24 +214,50 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         self.mtkView = view
     }
 
+    public func reset() {
+        drawGate.reset()
+    }
+
     public func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         transformState.setVideoSize(width: w, height: h)
 
-        frameLock.withLock {
-            latestPixelBuffer = pixelBuffer
-            latestMeta = metadata
+        let payload = RenderPayload(pixelBuffer: pixelBuffer, metadata: metadata)
+        let outcome = drawGate.submit(
+            payload: payload,
+            frameID: metadata.frameID,
+            hostTimestampUs: metadata.hostTimestampUs,
+            ackedInputID: metadata.ackedInputID
+        )
+
+        if let supersededID = outcome.supersededFrameID {
+            onFrameSuperseded?(supersededID, outcome.supersededHostTimestampUs)
         }
 
-        DispatchQueue.main.async { [weak self] in
-            self?.mtkView?.draw()
+        if outcome.shouldScheduleDraw {
+            DispatchQueue.main.async { [weak self] in
+                self?.performScheduledDraw()
+            }
         }
     }
 
     public func requestRedraw() {
-        DispatchQueue.main.async { [weak self] in
-            self?.mtkView?.draw()
+        if drawGate.requestRedraw() {
+            DispatchQueue.main.async { [weak self] in
+                self?.performScheduledDraw()
+            }
+        }
+    }
+
+    private func performScheduledDraw() {
+        if let view = mtkView {
+            view.draw()
+        } else {
+            let (freshSlot, _) = drawGate.consumeForDraw()
+            if let freshSlot {
+                onFrameSuperseded?(freshSlot.frameID, freshSlot.hostTimestampUs)
+            }
         }
     }
 
@@ -189,21 +266,36 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
     }
 
     public func draw(in view: MTKView) {
+        let (freshSlot, fallbackPayload) = drawGate.consumeForDraw()
+
         guard let drawable = view.currentDrawable,
               let renderPassDesc = view.currentRenderPassDescriptor,
               let cmdBuf = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: renderPassDesc) else {
+            if let freshSlot {
+                onFrameSuperseded?(freshSlot.frameID, freshSlot.hostTimestampUs)
+            }
             return
         }
 
-        let (pixelBuffer, metaToReport): (CVPixelBuffer?, DecodedFrameMetadata?) = frameLock.withLock {
-            let pb = latestPixelBuffer
-            var meta: DecodedFrameMetadata? = nil
-            if let m = latestMeta, m.frameID != lastReportedFrameID {
-                lastReportedFrameID = m.frameID
-                meta = m
+        let pixelBuffer = freshSlot?.payload.pixelBuffer ?? fallbackPayload?.pixelBuffer
+        let metaToReport: DecodedFrameMetadata? = freshSlot.map { slot in
+            let m = slot.payload.metadata
+            if slot.ackedInputID == m.ackedInputID {
+                return m
             }
-            return (pb, meta)
+            return DecodedFrameMetadata(
+                frameID: m.frameID,
+                ackedInputID: slot.ackedInputID,
+                encodeMs: m.encodeMs,
+                reassemblyMs: m.reassemblyMs,
+                decodeMs: m.decodeMs,
+                hostTimestampUs: m.hostTimestampUs,
+                frameCompletedAt: m.frameCompletedAt,
+                decodedAt: m.decodedAt,
+                width: m.width,
+                height: m.height
+            )
         }
 
         if let pixelBuffer, let cache = textureCache {

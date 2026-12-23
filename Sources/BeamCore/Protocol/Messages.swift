@@ -378,7 +378,7 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case updateConfig(StreamConfig)
     case requestKeyframe
     case ping(clientTimestampNs: UInt64)
-    case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64, latestSentFrameID: UInt32)
+    case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64, hostInFlightFrames: Int)
     case abrFeedback(
         rttMs: Double,
         lossRate: Double,

@@ -46,6 +46,7 @@ public final class VideoEncoder: @unchecked Sendable {
             self.codec = codec
             self.bitrateKbps = max(800, bitrateKbps)
             self.onEncodedFrame = onEncodedFrame
+            self.frameCounter = 0
             self.forceNextKeyframe = true
             self.submitTimesNs.removeAll()
 
@@ -136,16 +137,24 @@ public final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    /// Submits a pixelBuffer to VideoToolbox and returns the assigned monotonic `frameID` (`0` if session inactive).
+    /// Submits a pixelBuffer to VideoToolbox and returns the assigned monotonic `frameID` (`0` if session inactive or submit failed).
+    /// `beforeSubmit` runs synchronously with the assigned `frameID` BEFORE `VTCompressionSessionEncodeFrame` is invoked so flow control registers the frame prior to any possible UDP transmission.
     @discardableResult
-    public func encode(pixelBuffer: CVPixelBuffer, presentationTimeStamp: CMTime, ackedInputID: UInt32 = 0) -> UInt32 {
+    public func encode(
+        pixelBuffer: CVPixelBuffer,
+        presentationTimeStamp: CMTime,
+        ackedInputID: UInt32 = 0,
+        forceKeyframe: Bool = false,
+        beforeSubmit: ((UInt32) -> Void)? = nil,
+        onSubmitFailed: ((UInt32) -> Void)? = nil
+    ) -> UInt32 {
         let (activeSession, frameID, shouldForceKey, activeCodec, w, h) = lock.withLock {
             () -> (VTCompressionSession?, UInt32, Bool, VideoCodec, UInt16, UInt16) in
             guard let s = self.session else { return (nil, 0, false, self.codec, 0, 0) }
             self.frameCounter &+= 1
             if self.frameCounter == 0 { self.frameCounter = 1 }
             let id = self.frameCounter
-            let force = self.forceNextKeyframe
+            let force = self.forceNextKeyframe || forceKeyframe
             self.forceNextKeyframe = false
             self.submitTimesNs[id] = DispatchTime.now().uptimeNanoseconds
             if self.submitTimesNs.count > 120 {
@@ -156,6 +165,7 @@ public final class VideoEncoder: @unchecked Sendable {
         }
 
         guard let activeSession else { return 0 }
+        beforeSubmit?(frameID)
 
         var frameProps: CFDictionary?
         if shouldForceKey {
@@ -165,7 +175,7 @@ public final class VideoEncoder: @unchecked Sendable {
         // Use monotonic host uptime in microseconds for NTP clock-offset transport measurement
         let timestampUs = DispatchTime.now().uptimeNanoseconds / 1_000
 
-        VTCompressionSessionEncodeFrame(
+        let encodeStatus = VTCompressionSessionEncodeFrame(
             activeSession,
             imageBuffer: pixelBuffer,
             presentationTimeStamp: presentationTimeStamp,
@@ -173,7 +183,10 @@ public final class VideoEncoder: @unchecked Sendable {
             frameProperties: frameProps,
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
-            guard status == noErr, let self, let sampleBuffer else { return }
+            guard status == noErr, let self, let sampleBuffer else {
+                onSubmitFailed?(frameID)
+                return
+            }
             self.handleEncodedSample(
                 sampleBuffer: sampleBuffer,
                 frameID: frameID,
@@ -183,6 +196,10 @@ public final class VideoEncoder: @unchecked Sendable {
                 height: h,
                 ackedInputID: ackedInputID
             )
+        }
+        if encodeStatus != noErr {
+            onSubmitFailed?(frameID)
+            return 0
         }
         return frameID
     }

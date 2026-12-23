@@ -15,13 +15,25 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     private let videoEncoder = VideoEncoder()
     private let audioEncoder = AudioEncoder()
 
+    private struct PendingCaptureSlot {
+        let pixelBuffer: CVPixelBuffer
+        let pts: CMTime
+        var capturedInputIDs: [UInt32]
+        var ackedInputID: UInt32
+    }
+
     private var stream: SCStream?
     private var activeConfig: StreamConfig = StreamConfig()
     private var inputCaptureTracker: InputCaptureTracker?
+    private var flowController: InFlightFrameController?
     private var onVideoFrame: VideoEncoder.EncodedFrameHandler?
     private var onAudioPacket: AudioEncoder.EncodedAudioHandler?
     private var onFrameCaptured: FrameCapturedHook?
     private var onStreamError: (@Sendable (Error) -> Void)?
+
+    // Accessed exclusively on `videoQueue`
+    private var pendingSlot: PendingCaptureSlot?
+    private var lastCapturedBuffer: (pixelBuffer: CVPixelBuffer, pts: CMTime)?
 
     public override init() {
         super.init()
@@ -61,6 +73,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         config: StreamConfig,
         clientPixelSize: (width: Int, height: Int),
         inputCaptureTracker: InputCaptureTracker,
+        flowController: InFlightFrameController,
         onVideoFrame: @escaping VideoEncoder.EncodedFrameHandler,
         onAudioPacket: @escaping AudioEncoder.EncodedAudioHandler,
         onFrameCaptured: @escaping FrameCapturedHook,
@@ -73,10 +86,13 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
         self.activeConfig = clampedConfig
         self.inputCaptureTracker = inputCaptureTracker
+        self.flowController = flowController
         self.onVideoFrame = onVideoFrame
         self.onAudioPacket = onAudioPacket
         self.onFrameCaptured = onFrameCaptured
         self.onStreamError = onError
+
+        flowController.updateTargetFPS(clampedConfig.fps)
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard !content.displays.isEmpty else {
@@ -125,6 +141,10 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             stream = nil
             try? await active.stopCapture()
         }
+        videoQueue.sync {
+            self.pendingSlot = nil
+            self.lastCapturedBuffer = nil
+        }
         videoEncoder.invalidate()
         audioEncoder.stop()
     }
@@ -135,6 +155,56 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
     public func requestKeyframe() {
         videoEncoder.requestKeyframe()
+    }
+
+    /// Triggered immediately when a UDP `FrameAckPacket` frees an in-flight slot so the waiting latest frame
+    /// (including the final static scene after screen motion stops) is encoded and sent without waiting for a new capture.
+    public func drainPendingSlotIfReady() {
+        videoQueue.async { [weak self] in
+            guard let self, let flow = self.flowController, let slot = self.pendingSlot else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard flow.inFlightCount < flow.currentLimit(now: now), !flow.inAckStallRecovery else { return }
+            self.pendingSlot = nil
+            self.encodeSlotOnVideoQueue(
+                pixelBuffer: slot.pixelBuffer,
+                pts: slot.pts,
+                ackedInputID: slot.ackedInputID,
+                capturedInputIDs: slot.capturedInputIDs,
+                fromPendingSlot: true,
+                isRecoveryKeyframe: false,
+                now: now
+            )
+        }
+    }
+
+    /// Emits a low-frequency recovery keyframe when UDP ACKs have stalled to probe path recovery.
+    public func sendRecoveryKeyframe() {
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let slot = self.pendingSlot {
+                self.pendingSlot = nil
+                self.encodeSlotOnVideoQueue(
+                    pixelBuffer: slot.pixelBuffer,
+                    pts: slot.pts,
+                    ackedInputID: slot.ackedInputID,
+                    capturedInputIDs: slot.capturedInputIDs,
+                    fromPendingSlot: true,
+                    isRecoveryKeyframe: true,
+                    now: now
+                )
+            } else if let last = self.lastCapturedBuffer {
+                self.encodeSlotOnVideoQueue(
+                    pixelBuffer: last.pixelBuffer,
+                    pts: last.pts,
+                    ackedInputID: 0,
+                    capturedInputIDs: [],
+                    fromPendingSlot: false,
+                    isRecoveryKeyframe: true,
+                    now: now
+                )
+            }
+        }
     }
 
     private func computeOutputDimensions(
@@ -179,7 +249,9 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         sc.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         sc.colorSpaceName = CGColorSpace.itur_709
         sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(15, min(60, config.fps))))
-        sc.queueDepth = 3
+        // Buffer budget: 1 SCKit capture + 1 VideoToolbox active encode (MaxFrameDelayCount=1)
+        // + 1 pre-encode waiting slot + 1 ACK-stall recovery buffer + 2 headroom = 6
+        sc.queueDepth = 6
         sc.showsCursor = config.showCursor
         sc.capturesAudio = config.audioEnabled
         sc.sampleRate = 48_000
@@ -202,13 +274,59 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             }
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let now = ProcessInfo.processInfo.systemUptime
 
-            let captured = inputCaptureTracker?.onFrameCaptured()
-            let ackedID = captured?.resolution.ackedInputID ?? 0
-            let frameID = videoEncoder.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts, ackedInputID: ackedID)
+            lastCapturedBuffer = (pixelBuffer: pixelBuffer, pts: pts)
 
-            if let captured, (!captured.resolution.capturedInputIDs.isEmpty || !captured.expiredNoChangeIDs.isEmpty) {
-                onFrameCaptured?(frameID, ackedID, captured.resolution.capturedInputIDs, captured.expiredNoChangeIDs)
+            let captured = inputCaptureTracker?.onFrameCaptured(at: now)
+            let newCapturedIDs = captured?.resolution.capturedInputIDs ?? []
+            let newAckedID = captured?.resolution.ackedInputID ?? 0
+            let expiredIDs = captured?.expiredNoChangeIDs ?? []
+            if !expiredIDs.isEmpty {
+                onFrameCaptured?(0, 0, [], expiredIDs)
+            }
+
+            if let flow = flowController {
+                switch flow.onCaptureArrival(now: now) {
+                case .encodeImmediately:
+                    var mergedIDs = newCapturedIDs
+                    var mergedAck = newAckedID
+                    if let prev = pendingSlot {
+                        mergedIDs = prev.capturedInputIDs + newCapturedIDs
+                        mergedAck = max(prev.ackedInputID, newAckedID)
+                        pendingSlot = nil
+                    }
+                    encodeSlotOnVideoQueue(
+                        pixelBuffer: pixelBuffer,
+                        pts: pts,
+                        ackedInputID: mergedAck,
+                        capturedInputIDs: mergedIDs,
+                        fromPendingSlot: false,
+                        isRecoveryKeyframe: false,
+                        now: now
+                    )
+
+                case .deferToWaitingSlot:
+                    // Overwrite single waiting slot without encoding; accumulate captured input IDs so clicks are reflected when sent.
+                    let mergedIDs = (pendingSlot?.capturedInputIDs ?? []) + newCapturedIDs
+                    let mergedAck = max(pendingSlot?.ackedInputID ?? 0, newAckedID)
+                    pendingSlot = PendingCaptureSlot(
+                        pixelBuffer: pixelBuffer,
+                        pts: pts,
+                        capturedInputIDs: mergedIDs,
+                        ackedInputID: mergedAck
+                    )
+                }
+            } else {
+                encodeSlotOnVideoQueue(
+                    pixelBuffer: pixelBuffer,
+                    pts: pts,
+                    ackedInputID: newAckedID,
+                    capturedInputIDs: newCapturedIDs,
+                    fromPendingSlot: false,
+                    isRecoveryKeyframe: false,
+                    now: now
+                )
             }
 
         case .audio:
@@ -216,6 +334,39 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
         default:
             break
+        }
+    }
+
+    private func encodeSlotOnVideoQueue(
+        pixelBuffer: CVPixelBuffer,
+        pts: CMTime,
+        ackedInputID: UInt32,
+        capturedInputIDs: [UInt32],
+        fromPendingSlot: Bool,
+        isRecoveryKeyframe: Bool,
+        now: TimeInterval
+    ) {
+        let flow = self.flowController
+        let frameID = videoEncoder.encode(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: pts,
+            ackedInputID: ackedInputID,
+            forceKeyframe: isRecoveryKeyframe,
+            beforeSubmit: { assignedID in
+                flow?.didSubmitFrame(
+                    frameID: assignedID,
+                    fromPendingSlot: fromPendingSlot,
+                    isRecoveryKeyframe: isRecoveryKeyframe,
+                    now: now
+                )
+            },
+            onSubmitFailed: { failedID in
+                flow?.cancelUnackedFrame(failedID)
+            }
+        )
+
+        if frameID != 0, !capturedInputIDs.isEmpty {
+            onFrameCaptured?(frameID, ackedInputID, capturedInputIDs, [])
         }
     }
 

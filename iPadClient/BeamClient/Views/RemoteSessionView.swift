@@ -74,7 +74,12 @@ public struct RemoteSessionView: View {
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isHUDExpanded)
             .animation(.spring(response: 0.25, dampingFraction: 0.85), value: showModifierBar)
 
-            // 4. Connection / UDP Verification / Error Overlay
+            // 4. Metal Renderer Initialization Error Overlay (never leave a silent black screen)
+            if let metalErr = session.metalRendererError {
+                metalErrorOverlay(reason: metalErr)
+            }
+
+            // 5. Connection / UDP Verification / Error Overlay
             if session.state != .connected {
                 connectionOverlay
             }
@@ -364,6 +369,34 @@ public struct RemoteSessionView: View {
     private func sendCombo(_ code: UInt16, mods: BeamModifiers) {
         session.sendInput(.keyDown(macKeyCode: code, modifiers: mods.rawValue))
         session.sendInput(.keyUp(macKeyCode: code, modifiers: mods.rawValue))
+    }
+
+    // MARK: - Metal Renderer Error Overlay
+
+    private func metalErrorOverlay(reason: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.88).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.red)
+                Text("화면 렌더러(Metal) 초기화 실패")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                Text(reason)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 460)
+                Button("홈으로") {
+                    session.disconnect(userInitiated: true)
+                    onExit()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(28)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
     }
 
     // MARK: - Connection & UDP Verification Overlay

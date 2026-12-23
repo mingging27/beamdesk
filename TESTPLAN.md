@@ -1,0 +1,51 @@
+# BeamDesk 실기 테스트 계획 (TESTPLAN)
+
+> **원칙**
+> - 실기(MacBook Air + iPad Air 4세대)로 직접 실행하지 않은 항목은 모두 **`미확인`** 으로 유지한다.
+> - v1.0(1~7단계) 구현 완료 후 한 번에 실기 검증을 수행한다.
+> - 스타듀밸리 입력 확인(`BeamInputProbe`)은 **8단계(v2.0) 시작 직전**에 별도로 수행한다.
+
+---
+
+## 기준값 측정 (1단계 `BeamDesk-fix` vs RustDesk)
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| B-1 | RustDesk vs 1단계 기준 지연 비교 | **미확인** | 같은 집 Wi-Fi에서 Mac과 iPad Air 4를 나란히 두고, VS Code에서 커서 이동·탭 전환·스크롤 클릭을 240fps 슬로모션으로 촬영(10회 이상). 손가락이 화면에 닿는 프레임부터 iPad 화면 변화 프레임까지 측정 | 기준값 기록 완료(수치 비교용). 1단계 측정 전에는 "지연 해결" 판정 금지 | 1단계 (`BeamDesk-fix`) |
+| B-2 | HUD 측정값과 240fps 영상 측정값 일치 | **미확인** | 1단계(또는 v1.0) 앱에서 동일 동작을 240fps 슬로모션으로 촬영하며 화면 상단 HUD의 `클릭→표시` 값과 영상 실측값 비교 | HUD 측정값이 240fps 영상 실측값과 일관된 범위(±30ms 이내, 2단계 이후 손가락 닿는 시각 기준) | 1단계(`LatencyMetrics.swift`), 2단계(`RemoteInputView.swift` `UITouch.timestamp`) |
+
+---
+
+## 1단계: 단순화와 측정
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| S1-1 | Apple Development 서명 및 권한 유지 | **미확인** | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
+| S1-2 | UDP 전용 스트리밍 및 UDP 차단 시 원인 표시 | **미확인** | ① 정상 집 Wi-Fi에서 접속해 UDP 확인 후 스트리밍 시작 확인 ② 호스트 UDP 포트(47920)를 임시 차단하거나 도달 불가 상태에서 접속 시도 | ① UDP 확인 완료 후에만 화면 표시 ② TCP 영상 폴백 없이 iPad 화면에 UDP 경로 실패 원인이 표시됨 | 1단계 (`HostStreamGate`, `HostServer.swift`, `ClientSession.swift`) |
+| S1-3 | 집 Wi-Fi 접속 허용 토글 및 타 Wi-Fi 이동 시 자동 꺼짐 | **미확인** | ① 맥 호스트에서 "집 Wi-Fi 접속"을 끄고 Wi-Fi 사설 IP로 접속 시도 → 거절 확인 ② 집 Wi-Fi 켠 상태에서 맥을 폰 핫스팟 등 다른 공유기로 전환 | ① 집 Wi-Fi IP 접속 거절(Tailscale만 허용) ② 다른 Wi-Fi(라우터/게이트웨이 변경) 감지 시 "집 Wi-Fi 접속" 토글이 자동으로 꺼짐 | 1단계 (`HostBindPolicy.swift`, `HomeWiFiGuard`, `DirectHostTransport.swift`) |
+| S1-4 | 코딩 기본 화질 (iPad Air 4 맞춤 · 60fps · 12Mbps · 무음) | **미확인** | 기본 "코딩" 설정으로 연결해 HUD의 해상도·FPS·비트레이트 확인 및 VS Code 14px 코드·한글 주석 가독성 확인 | 맥 화면 비율 유지, 긴 변 ≤ 2360px(확대 없음), 최대 60fps, 상한 12Mbps, 오디오 꺼짐 | 1단계 (`CodingResolutionCalculator`, `ScreenCaptureEngine.swift`) |
+| S1-5 | 측정 HUD 항목 및 무변화 제외 규칙 | **미확인** | ① 화면이 변하는 클릭 10회 + 빈 바탕화면 등 화면이 변하지 않는 클릭 5회 수행 ② 네트워크 지연 시 미표시 클릭 대기 표시 확인 | ① 변하지 않은 클릭만 1.5초 후 `무변화제외`로 집계 ② 캡처됐으나 늦게 표시되는 클릭은 제외되지 않고 `미표시 클릭 대기`에 실시간 표시 | 1단계 (`InputCaptureTracker`, `LatencyMetricsTracker`), 2단계(TCP/UDP 순서 역전 보정) |
+| S1-6 | iPad Metal 런타임 셰이더 컴파일 및 60Hz 렌더링 | **미확인** | iPad Air 4 실기에서 `BeamClient` 실행 후 연결해 화면 출력 확인 | `Shaders.metal` 런타임 컴파일 성공, 색 왜곡/깜빡임 없이 60Hz 정상 렌더링 | 1단계 (`MetalVideoView.swift`, `Shaders.metal`), 2단계 (`MetalRendererError`) |
+
+---
+
+## 2단계: 영상이 쌓이지 않게 하기 (핵심)
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| S2-1 | 집 Wi-Fi 10분 연속 사용 시 지연 비누적 | **미확인** | 집 Wi-Fi에서 10분간 VS Code 스크롤·타이핑·터미널 연속 출력을 유지하며 HUD의 `클릭→표시 p95` 및 `전송중 프레임 수` 관찰 | 10분 동안 `클릭→표시 p95 ≤ 200ms`, 시간이 지나도 지연이 누적되지 않고 `전송중 프레임 수`가 한도(`ceil(RTT/프레임간격)+2`) 이내 유지 | 2단계 (`InFlightFrameController`, `ScreenCaptureEngine.swift`, `HostServer.swift`) |
+| S2-2 | 연결 해제 후 재접속 시 전송 멈춤 없음 | **미확인** | 1분 이상 스트리밍(수천 프레임 전송) → iPad에서 연결 해제 → 즉시 재접속을 3회 반복 | 재접속 직후 `전송중 프레임 수`가 0에서 시작하며, 전송이 멈추지 않고 즉시 화면 갱신 | 2단계 (`VideoEncoder.swift` `frameCounter` 초기화, `InFlightFrameController.reset()`, `ClientAckAccumulator.reset()`) |
+| S2-3 | 빠른 움직임 후 화면 정지 시 마지막 장면 전송 | **미확인** | VS Code에서 빠르게 스크롤하거나 창을 드래그하다가 손을 떼어 화면을 완전히 멈춤 (10회 반복) | 맥 화면과 iPad 화면의 마지막 정지 장면이 완전히 일치하며, 대기 칸에 덮어씌워진 최종 프레임이 누락되지 않음 | 2단계 (`ScreenCaptureEngine.swift` `pendingSlot` & `drainPendingSlotIfReady`) |
+| S2-4 | 일시적 UDP 회신 끊김 후 저빈도 키프레임 회복 | **미확인** | 스트리밍 중 iPad Wi-Fi를 3~5초간 일시 차단/약신호 구간 통과 후 복구(또는 네트워크 전환 전 간이 패킷 끊김 상황) | 회신 끊김 동안 프레임이 무한 누적되지 않고 저빈도 키프레임으로 회복을 탐지, 경로 복구 시 정상 스트리밍 재개 | 2단계 (`InFlightFrameController.shouldSendRecoveryKeyframe`, `ScreenCaptureEngine.sendRecoveryKeyframe`) |
+| S2-5 | 디코딩 대기 초과(>3장) · 디코딩 오류 복구 및 최신 프레임 그리기 | **미확인** | 고변화 화면(터미널 연속 출력·빠른 스크롤)에서 iPad 화면이 밀리지 않고 최신 상태를 유지하는지 확인, 간헐적 손실 시 화면 깨짐이 키프레임 요청으로 복구되는지 확인 | 화면 밀림·오래된 프레임 순차 재생 현상 없음, 디코딩 오류 발생 시 키프레임 요청으로 화면 복구 | 2단계 (`VideoDecoder.swift` `DecodeQueueGate`, `MetalVideoView.swift` `CoalescingDrawGate`) |
+| S2-6 | 손가락 터치 시각(`UITouch.timestamp`) 기준 측정 확인 | **미확인** | 2단계 앱(아직 더블탭 대기 제거 전)에서 싱글탭 10회 수행 후 HUD `클릭→표시`와 240fps 슬로모션 비교 | 싱글탭에 더블탭 판정 대기(~250~350ms)가 포함된 실제 체감 지연이 HUD에 그대로 반영됨 (4단계에서 더블탭 대기 제거 후 감소 확인 예정) | 2단계 (`RemoteInputView.swift` `touchesBegan`, `TouchTimestampResolver`) |
+| S2-7 | TCP 캡처 결과가 UDP 화면보다 늦게 와도 미표시 대기 잔류 없음 | **미확인** | 연속 클릭(1초에 3~5회 빠르게 클릭)을 20회 이상 수행한 뒤 손을 떼고 HUD의 `미표시 클릭 대기` 확인 | 마지막 화면 표시 직후 `미표시 클릭 대기`가 `0ms (0건)`으로 깨끗이 복귀 | 2단계 (`LatencyMetrics.swift` `presentedHistory` & `resolvedInputIDs`) |
+| S2-8 | Metal 렌더러 초기화 실패 시 원인 표시 | **미확인** | 정상 기기에서는 발생하지 않아야 하며, 테스트 빌드에서 셰이더 로드 실패를 유도하거나 시뮬레이터/미지원 환경 확인 | 검은 화면으로 멈추지 않고 `화면 렌더러(Metal) 초기화 실패` 오버레이와 구체적 오류 원인 표시 | 2단계 (`MetalVideoView.swift` `MetalRendererError`, `RemoteSessionView.swift`) |
+
+---
+
+## 8단계 시작 직전 보류 항목
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| P8-1 | 스타듀밸리 CGEvent 입력 수용 확인 (`BeamInputProbe`) | **미확인 (8단계 시작 직전 수행)** | 스타듀밸리를 **창 모드**와 **전체 화면** 각각에서 실행한 뒤 맥 터미널에서 `BeamInputProbe` 실행(손쉬운 사용 권한 부여 필요). W/A/S/D 1초 유지 및 마우스 클릭 반영 확인 후 `BeamInputProbe` 삭제 및 권한 해제 | 창 모드·전체 화면 모두에서 캐릭터가 1초간 끊김 없이 이동하고 클릭이 정상 반영됨. 실패 시 8단계 입력 방식 재설계 | 1단계 (`BeamInputProbe`) / 8단계 사전 조건 |

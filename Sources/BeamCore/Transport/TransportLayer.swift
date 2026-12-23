@@ -107,6 +107,7 @@ public protocol ClientTransportLayer: AnyObject, Sendable {
     var onUDPReady: (@Sendable () -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket) -> Void)? { get set }
     var onUDPFailed: (@Sendable (String) -> Void)? { get set }
+    var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)? { get set }
 
     func connect(address: String, port: UInt16, timeoutSeconds: Int)
     func startUDP(address: String, port: UInt16)

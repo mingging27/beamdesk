@@ -29,6 +29,7 @@ public enum InnerPayloadType: UInt8, Sendable {
     case controlJSON = 0x33
     case udpPathProbe = 0x34
     case udpPathAck = 0x35
+    case frameAck = 0x36
 }
 
 public struct OuterPacket: Sendable, Equatable {

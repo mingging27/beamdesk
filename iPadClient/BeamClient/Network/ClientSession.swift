@@ -17,15 +17,15 @@ public enum ClientConnectionState: Equatable {
 /// Lock-protected hot-path state shared safely between background UDP/TCP network threads and `@MainActor` UI.
 private final class ClientHotPathState: @unchecked Sendable {
     let lock = NSLock()
-    let reassembler = FrameReassembler()
+    let reassembler = FrameReassembler(maxBufferedFrames: 20)
+    let ackAccumulator = ClientAckAccumulator()
     var e2eeSession: E2EESession?
     var expectedUDPProbeNonce: UInt64 = 0
     var udpPathVerified: Bool = false
     var lastKeyframeRequestTime: TimeInterval = 0
     var framesPresentedWindow: Int = 0
     var bytesReceivedWindow: Int = 0
-    var latestHostSentFrameID: UInt32 = 0
-    var lastPresentedFrameID: UInt32 = 0
+    var hostReportedInFlightFrames: Int = 0
     var latestWidth: Int = 0
     var latestHeight: Int = 0
 }
@@ -44,11 +44,12 @@ public final class ClientSession: ObservableObject {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
     @Published public var clipboardNotice: String? = nil
+    @Published public private(set) var metalRendererError: String? = nil
 
     public nonisolated let transformState = ViewportTransformState()
     public let metalRenderer: MetalVideoRenderer?
 
-    private nonisolated let transport: DirectClientTransport
+    private nonisolated let transport: any ClientTransportLayer
     private nonisolated let videoDecoder = VideoDecoder()
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
@@ -82,9 +83,15 @@ public final class ClientSession: ObservableObject {
     private var autoClipboardSyncEnabled: Bool = true
     private var notificationObservers: [NSObjectProtocol] = []
 
-    public init(transport: DirectClientTransport = DirectClientTransport()) {
+    public init(transport: any ClientTransportLayer = DirectClientTransport()) {
         self.transport = transport
-        self.metalRenderer = MetalVideoRenderer(transformState: transformState)
+        do {
+            self.metalRenderer = try MetalVideoRenderer(transformState: transformState)
+            self.metalRendererError = nil
+        } catch {
+            self.metalRenderer = nil
+            self.metalRendererError = error.localizedDescription
+        }
         setupTransportCallbacks()
         setupMediaOutputs()
         setupClipboardObservers()
@@ -139,15 +146,16 @@ public final class ClientSession: ObservableObject {
         hot.lock.withLock {
             hot.e2eeSession = nil
             hot.reassembler.reset()
+            hot.ackAccumulator.reset()
             hot.udpPathVerified = false
             hot.expectedUDPProbeNonce = 0
-            hot.latestHostSentFrameID = 0
-            hot.lastPresentedFrameID = 0
+            hot.hostReportedInFlightFrames = 0
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
         }
 
         videoDecoder.reset()
+        metalRenderer?.reset()
         audioPlayer.stop()
 
         if userInitiated {
@@ -163,7 +171,7 @@ public final class ClientSession: ObservableObject {
 
     // MARK: - Controls & Input Sending
 
-    public func sendInput(_ event: InputEvent) {
+    public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
         let isFastUDP: Bool = {
             switch event {
             case .mouseMove, .mouseMoveDelta, .scroll:
@@ -178,7 +186,8 @@ public final class ClientSession: ObservableObject {
             inputIDCounter &+= 1
             if inputIDCounter == 0 { inputIDCounter = 1 }
             inputID = inputIDCounter
-            metrics.recordInputSent(inputID: inputID)
+            let resolvedAt = TouchTimestampResolver.resolve(touchTimestamp: occurredAt)
+            metrics.recordInputSent(inputID: inputID, at: resolvedAt)
         } else {
             inputID = 0
         }
@@ -496,15 +505,19 @@ public final class ClientSession: ObservableObject {
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
 
-        case let .pong(clientTs, serverTs, hostSentFrameID):
+        case let .pong(clientTs, serverTs, hostInFlightFrames):
             let nowNs = DispatchTime.now().uptimeNanoseconds
             if nowNs >= clientTs {
                 let rtt = Double(nowNs - clientTs) / 1_000_000.0
                 metrics.updatePingPong(rttMs: rtt, hostTimestampNs: serverTs)
-            }
-            hot.lock.withLock {
-                if hostSentFrameID > hot.latestHostSentFrameID {
-                    hot.latestHostSentFrameID = hostSentFrameID
+                let limit = InFlightFrameController.computeInFlightLimit(medianRTTMs: rtt, targetFPS: activeConfig.fps)
+                hot.lock.withLock {
+                    hot.reassembler.updateMaxBufferedFrames(forInFlightLimit: limit)
+                    hot.hostReportedInFlightFrames = max(0, hostInFlightFrames)
+                }
+            } else {
+                hot.lock.withLock {
+                    hot.hostReportedInFlightFrames = max(0, hostInFlightFrames)
                 }
             }
 
@@ -556,27 +569,25 @@ public final class ClientSession: ObservableObject {
 
         case .videoShard:
             guard let shard = VideoShardPacket.decodeInner(plaintext) else { return }
+            hot.ackAccumulator.noteFrameObserved(shard.frameID)
             let result = hot.lock.withLock { () -> ReassemblyResult in
-                if shard.frameID > hot.latestHostSentFrameID {
-                    hot.latestHostSentFrameID = shard.frameID
-                }
                 return hot.reassembler.ingest(shard, now: now)
+            }
+
+            if let maxDropped = result.droppedFrameIDs.max() {
+                sendCumulativeUDPFrameAck(
+                    frameID: maxDropped,
+                    hostTimestampUs: 0,
+                    flags: [.abandoned],
+                    decodeQueueDepth: videoDecoder.pendingQueueDepth
+                )
             }
 
             if let completedFrame = result.completedFrame {
                 videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
             }
             if result.shouldRequestKeyframe {
-                let shouldSend = hot.lock.withLock { () -> Bool in
-                    if now - hot.lastKeyframeRequestTime >= 0.30 {
-                        hot.lastKeyframeRequestTime = now
-                        return true
-                    }
-                    return false
-                }
-                if shouldSend {
-                    Task { @MainActor in self.requestKeyframeNow() }
-                }
+                requestKeyframeThrottled(now: now)
             }
 
         case .audioFrame:
@@ -595,12 +606,47 @@ public final class ClientSession: ObservableObject {
         let renderer = self.metalRenderer
         let metricsTracker = self.metrics
         let hotState = self.hot
+        let decoder = self.videoDecoder
 
-        videoDecoder.setOutputHandler { pixelBuffer, meta in
-            renderer?.render(pixelBuffer: pixelBuffer, metadata: meta)
+        videoDecoder.setOutputHandler { [weak self] pixelBuffer, meta in
+            if let renderer {
+                renderer.render(pixelBuffer: pixelBuffer, metadata: meta)
+            } else {
+                // Metal failed to initialize; still advance cumulative UDP ACK so host does not stall
+                self?.sendCumulativeUDPFrameAck(
+                    frameID: meta.frameID,
+                    hostTimestampUs: meta.hostTimestampUs,
+                    flags: [.abandoned],
+                    decodeQueueDepth: decoder.pendingQueueDepth
+                )
+            }
         }
 
-        renderer?.onFramePresented = { meta, presentedAt in
+        videoDecoder.setAbortHandler { [weak self] abandonedIDs, hostTs, flags, shouldReqKey in
+            guard let self else { return }
+            if let maxID = abandonedIDs.max() {
+                self.sendCumulativeUDPFrameAck(
+                    frameID: maxID,
+                    hostTimestampUs: hostTs,
+                    flags: flags,
+                    decodeQueueDepth: decoder.pendingQueueDepth
+                )
+            }
+            if shouldReqKey {
+                self.requestKeyframeThrottled(now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+
+        renderer?.onFrameSuperseded = { [weak self] frameID, hostTs in
+            self?.sendCumulativeUDPFrameAck(
+                frameID: frameID,
+                hostTimestampUs: hostTs,
+                flags: [.superseded],
+                decodeQueueDepth: decoder.pendingQueueDepth
+            )
+        }
+
+        renderer?.onFramePresented = { [weak self] meta, presentedAt in
             let presentWaitMs = max(0, (presentedAt - meta.decodedAt) * 1_000.0)
             metricsTracker.onFramePresented(
                 frameID: meta.frameID,
@@ -615,11 +661,49 @@ public final class ClientSession: ObservableObject {
             )
             hotState.lock.withLock {
                 hotState.framesPresentedWindow += 1
-                if meta.frameID > hotState.lastPresentedFrameID {
-                    hotState.lastPresentedFrameID = meta.frameID
-                }
                 hotState.latestWidth = meta.width
                 hotState.latestHeight = meta.height
+            }
+            self?.sendCumulativeUDPFrameAck(
+                frameID: meta.frameID,
+                hostTimestampUs: meta.hostTimestampUs,
+                flags: [],
+                decodeQueueDepth: decoder.pendingQueueDepth
+            )
+        }
+    }
+
+    nonisolated private func sendCumulativeUDPFrameAck(
+        frameID: UInt32,
+        hostTimestampUs: UInt64,
+        flags: FrameAckFlags,
+        decodeQueueDepth: Int
+    ) {
+        let depth = UInt8(min(255, max(0, decodeQueueDepth)))
+        guard let ack = hot.ackAccumulator.markProcessed(
+            frameID: frameID,
+            hostTimestampUs: hostTimestampUs,
+            flags: flags,
+            decodeQueueDepth: depth
+        ) else {
+            return
+        }
+        let session = hot.lock.withLock { hot.e2eeSession }
+        guard let session, let encrypted = try? session.encryptMedia(ack.encodeInner()) else { return }
+        transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
+    }
+
+    nonisolated private func requestKeyframeThrottled(now: TimeInterval) {
+        let shouldSend = hot.lock.withLock { () -> Bool in
+            if now - hot.lastKeyframeRequestTime >= 0.25 {
+                hot.lastKeyframeRequestTime = now
+                return true
+            }
+            return false
+        }
+        if shouldSend {
+            Task { @MainActor [weak self] in
+                self?.requestKeyframeNow()
             }
         }
     }
@@ -655,13 +739,14 @@ public final class ClientSession: ObservableObject {
         let elapsed = max(0.1, now.timeIntervalSince(lastStatsDate))
         lastStatsDate = now
 
-        let (frames, bytes, lossRate, fecCount, presentedID) = hot.lock.withLock { () -> (Int, Int, Double, Int, UInt32) in
+        let (frames, bytes, lossRate, fecCount) = hot.lock.withLock { () -> (Int, Int, Double, Int) in
             let f = hot.framesPresentedWindow
             let b = hot.bytesReceivedWindow
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
-            return (f, b, hot.reassembler.estimatedLossRate, hot.reassembler.totalFECRecoveries, hot.lastPresentedFrameID)
+            return (f, b, hot.reassembler.estimatedLossRate, hot.reassembler.totalFECRecoveries)
         }
+        let presentedID = hot.ackAccumulator.latestProcessedFrameID
 
         latestFPS = Double(frames) / elapsed
         latestBitrateMbps = (Double(bytes) * 8.0) / (elapsed * 1_000_000.0)
@@ -678,10 +763,10 @@ public final class ClientSession: ObservableObject {
     }
 
     private func refreshHUDSnapshot() {
-        let (sentID, presentedID, w, h) = hot.lock.withLock {
-            (hot.latestHostSentFrameID, hot.lastPresentedFrameID, hot.latestWidth, hot.latestHeight)
+        let (hostInFlight, w, h) = hot.lock.withLock {
+            (hot.hostReportedInFlightFrames, hot.latestWidth, hot.latestHeight)
         }
-        let inFlight = max(0, Int(sentID) - Int(presentedID))
+        let inFlight = max(hostInFlight, hot.ackAccumulator.localPendingCount)
         hud = metrics.snapshot(
             pathKind: activePathKind,
             inFlightFrames: inFlight,
