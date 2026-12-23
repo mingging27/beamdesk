@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Network
 import CryptoKit
+import LocalAuthentication
 import BeamCore
 
 public enum ClientConnectionState: Equatable {
@@ -53,6 +54,8 @@ public final class ClientSession: ObservableObject {
     public var onBeforeNonTextInput: (() -> Void)?
 
     private nonisolated let transport: any ClientTransportLayer
+    private nonisolated let authCoordinator = ClientAuthCoordinator()
+    private nonisolated let unlockPolicy = BiometricUnlockPolicy()
     private nonisolated let videoDecoder = VideoDecoder()
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
@@ -62,15 +65,18 @@ public final class ClientSession: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.beamdesk.ipad.pathmonitor", qos: .utility)
 
-    private var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
-    private var clientNonce: Data = Data()
     private var activeHost: SavedHost?
+    private weak var activeSettings: ClientSettingsStore?
     private var activeTargetAddress: String = ""
     private var activePathKind: TransportPathKind = .homeWiFi
-    private var activeAuthSecret: String = ""
+    private var activeAuthKeyData: Data? = nil
+    private var activeAuthMode: HandshakeAuthMode = .registered
+    /// Volatile RAM cache of Touch ID-unlocked 256-bit keys; wiped automatically on >= 10 min background absence.
+    private var unlockedKeyCache: [UUID: Data] = [:]
     private var clientDeviceID: String = ""
     private var userRequestedDisconnect: Bool = false
     private var reconnectAttempt: Int = 0
+    private var connectAuthTask: Task<Void, Never>?
 
     private var mouseMoveSeq: UInt32 = 0
     private var inputIDCounter: UInt32 = 0
@@ -111,10 +117,11 @@ public final class ClientSession: ObservableObject {
         }
     }
 
-    public func connect(host: SavedHost, settings: ClientSettingsStore) {
+    public func connect(host: SavedHost, settings: ClientSettingsStore, oneTimePairingKey: Data? = nil) {
         disconnect(userInitiated: false)
         self.userRequestedDisconnect = false
         self.activeHost = host
+        self.activeSettings = settings
         self.hostName = host.name
         self.clientDeviceID = settings.clientDeviceID
         self.autoReconnectEnabled = settings.autoReconnect
@@ -123,20 +130,72 @@ public final class ClientSession: ObservableObject {
         self.metrics.reset()
         self.hud = MeasurementHUDSnapshot()
 
-        if let token = KeychainStore.load(account: KeychainStore.tokenKey(for: host.id)) {
-            self.activeAuthSecret = token
-        } else if let pin = KeychainStore.load(account: KeychainStore.pinKey(for: host.id)) {
-            self.activeAuthSecret = pin
-        } else {
-            self.state = .failed("저장된 PIN 또는 신뢰 토큰이 없습니다. 호스트 설정에서 PIN을 입력하세요.")
+        // 1. Fresh single-use QR scan: authenticate immediately with the ephemeral 256-bit QR key
+        if let qrKey = oneTimePairingKey, qrKey.count == PairingKeyCodec.keyByteLength {
+            self.activeAuthKeyData = qrKey
+            self.activeAuthMode = .pairing
+            UIApplication.shared.isIdleTimerDisabled = true
+            startConnectionAttempt(host: host)
             return
         }
 
-        UIApplication.shared.isIdleTimerDisabled = true
-        startConnectionAttempt(host: host)
+        // 2. Registered host: protect Keychain key with Touch ID / iPad passcode on fresh launch or >= 10 min absence!
+        //    Short disconnects while already unlocked reuse the volatile RAM copy WITHOUT re-prompting.
+        if !unlockPolicy.requiresAuthentication(), let cachedKey = unlockedKeyCache[host.id] {
+            self.activeAuthKeyData = cachedKey
+            self.activeAuthMode = .registered
+            UIApplication.shared.isIdleTimerDisabled = true
+            startConnectionAttempt(host: host)
+            return
+        }
+
+        guard KeychainStore.hasStoredDeviceKey(for: host.id) else {
+            self.state = .failed("등록된 256비트 접속 키가 없습니다. 맥북에서 [페어링] QR을 스캔해 주세요.")
+            return
+        }
+
+        self.state = .authenticating
+        connectAuthTask?.cancel()
+        connectAuthTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authCtx = LAContext()
+            authCtx.localizedFallbackTitle = "iPad 암호 사용"
+            var evalErr: NSError?
+            let canEval = authCtx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalErr)
+            if canEval {
+                do {
+                    let ok = try await authCtx.evaluatePolicy(
+                        .deviceOwnerAuthentication,
+                        localizedReason: "BeamDesk 원격 접속 키를 꺼내려면 Touch ID 또는 iPad 암호가 필요합니다."
+                    )
+                    guard ok, !Task.isCancelled else {
+                        self.state = .failed("Touch ID 또는 iPad 암호 인증이 취소되었습니다.")
+                        return
+                    }
+                } catch {
+                    self.state = .failed("기기 잠금 해제 인증에 실패했습니다.")
+                    return
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            guard let keyData = KeychainStore.loadDeviceKeyData(for: host.id, authContext: authCtx) else {
+                self.state = .failed("Keychain에서 256비트 접속 키를 불러오지 못했습니다. 다시 QR 페어링해 주세요.")
+                return
+            }
+
+            self.unlockPolicy.markUnlocked()
+            self.unlockedKeyCache[host.id] = keyData
+            self.activeAuthKeyData = keyData
+            self.activeAuthMode = .registered
+            UIApplication.shared.isIdleTimerDisabled = true
+            self.startConnectionAttempt(host: host)
+        }
     }
 
     public func disconnect(userInitiated: Bool = true) {
+        connectAuthTask?.cancel()
+        connectAuthTask = nil
         if userInitiated {
             userRequestedDisconnect = true
             sendControlMessage(.disconnect(reason: "iPad 사용자가 연결을 종료했습니다."))
@@ -149,6 +208,7 @@ public final class ClientSession: ObservableObject {
         udpVerifyTask?.cancel(); udpVerifyTask = nil
 
         transport.disconnect()
+        authCoordinator.reset()
 
         hot.lock.withLock {
             hot.e2eeSession = nil
@@ -253,6 +313,14 @@ public final class ClientSession: ObservableObject {
     // MARK: - Direct Routing (Home Wi-Fi / Tailscale)
 
     private func startConnectionAttempt(host: SavedHost) {
+        if activeAuthMode == .registered && (activeAuthKeyData == nil || unlockPolicy.requiresAuthentication()) {
+            if let settings = activeSettings {
+                connect(host: host, settings: settings, oneTimePairingKey: nil)
+            } else {
+                state = .failed("Touch ID 또는 iPad 암호 인증이 필요합니다.")
+            }
+            return
+        }
         switch host.connectionMode {
         case .homeWiFi:
             guard !host.directHost.isEmpty else {
@@ -355,17 +423,7 @@ public final class ClientSession: ObservableObject {
 
     private func beginE2EEHandshake() {
         state = .authenticating
-        let privKey = Curve25519.KeyAgreement.PrivateKey()
-        let nonce = E2EESession.randomBytes(16)
-        self.ephemeralPrivateKey = privKey
-        self.clientNonce = nonce
-
-        let hello = ClientHelloPayload(
-            clientEphemeralPublicKey: privKey.publicKey.rawRepresentation,
-            clientDeviceID: clientDeviceID,
-            clientDeviceName: UIDevice.current.name,
-            clientNonce: nonce
-        )
+        let hello = authCoordinator.beginHandshake(clientDeviceID: clientDeviceID, authMode: activeAuthMode)
         if let json = try? JSONEncoder().encode(hello) {
             transport.sendTCP(OuterPacket(type: .clientHello, payload: json))
         }
@@ -373,62 +431,39 @@ public final class ClientSession: ObservableObject {
 
     private func handleServerHello(_ payload: Data) {
         guard let serverHello = try? JSONDecoder().decode(ServerHelloPayload.self, from: payload),
-              let privKey = ephemeralPrivateKey,
-              let serverPubKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverHello.serverEphemeralPublicKey),
-              let sharedSecret = try? privKey.sharedSecretFromKeyAgreement(with: serverPubKey) else {
+              let keyData = activeAuthKeyData else {
             state = .failed("호스트 암호화 핸드셰이크 응답이 올바르지 않습니다.")
-            return
-        }
-
-        let transcript = E2EESession.buildTranscript(
-            clientPubKey: privKey.publicKey.rawRepresentation,
-            serverPubKey: serverHello.serverEphemeralPublicKey,
-            clientNonce: clientNonce,
-            serverNonce: serverHello.serverNonce,
-            clientDeviceID: clientDeviceID,
-            hostID: serverHello.hostID
-        )
-
-        let expectedServerTag = E2EESession.computeAuthTag(
-            sharedSecret: sharedSecret,
-            authSecret: activeAuthSecret,
-            transcript: transcript,
-            label: "Server"
-        )
-
-        if serverHello.serverAuthTag != expectedServerTag {
-            if let host = activeHost,
-               let savedPIN = KeychainStore.load(account: KeychainStore.pinKey(for: host.id)),
-               savedPIN != activeAuthSecret {
-                KeychainStore.delete(account: KeychainStore.tokenKey(for: host.id))
-                activeAuthSecret = savedPIN
-                beginE2EEHandshake()
-                return
-            }
-            state = .failed("호스트 인증 실패: PIN 번호 또는 신뢰 상태를 확인하세요.")
             disconnect(userInitiated: false)
             return
         }
 
-        let clientTag = E2EESession.computeAuthTag(
-            sharedSecret: sharedSecret,
-            authSecret: activeAuthSecret,
-            transcript: transcript,
-            label: "Client"
-        )
+        switch authCoordinator.verifyServerHello(serverHello, authKeyData: keyData, clientDeviceName: UIDevice.current.name) {
+        case let .failedKeepStoredKey(reason):
+            // CRITICAL (Spec 8.9): NEVER delete the stored Keychain key on authentication failure!
+            // Abort this attempt and fall through to Tailscale if we were trying Home Wi-Fi in auto mode.
+            transport.disconnect()
+            authCoordinator.reset()
+            if let host = activeHost,
+               host.connectionMode == .auto,
+               activePathKind == .homeWiFi,
+               !host.tailscaleHost.isEmpty {
+                connectToAddress(host.tailscaleHost, port: host.port, pathKind: .tailscale)
+                return
+            }
+            state = .failed("\(reason) (저장된 키는 안전하게 유지됩니다)")
+            disconnect(userInitiated: false)
 
-        let session = E2EESession(role: .client, sharedSecret: sharedSecret, transcriptSalt: transcript)
-        hot.lock.withLock { hot.e2eeSession = session }
-
-        let confirm = AuthConfirmPayload(clientAuthTag: clientTag)
-        if let json = try? JSONEncoder().encode(confirm) {
-            transport.sendTCP(OuterPacket(type: .authConfirm, payload: json))
+        case let .verified(confirmPayload, session):
+            hot.lock.withLock { hot.e2eeSession = session }
+            if let json = try? JSONEncoder().encode(confirmPayload) {
+                transport.sendTCP(OuterPacket(type: .authConfirm, payload: json))
+            }
         }
     }
 
     private func startUDPVerificationLoop() {
         udpVerifyTask?.cancel()
-        let nonce = UInt64.random(in: 1...UInt64.max)
+        let nonce = E2EESession.randomNonZeroUInt64()
         hot.lock.withLock {
             hot.expectedUDPProbeNonce = nonce
             hot.udpPathVerified = false
@@ -492,16 +527,21 @@ public final class ClientSession: ObservableObject {
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
-        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, udpPort, pathKind, grantedToken):
+        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, udpPort, pathKind, grantedKey):
             self.hostName = name
             self.displays = displayList
             self.activeConfig = cfg
             self.activePathKind = pathKind
             self.reconnectAttempt = 0
 
-            if let token = grantedToken, let host = activeHost {
-                KeychainStore.save(token, account: KeychainStore.tokenKey(for: host.id))
-                self.activeAuthSecret = token
+            if let grantedKey,
+               let decodedKey = PairingKeyCodec.decode256BitKey(grantedKey),
+               let host = activeHost {
+                KeychainStore.saveDeviceKey(grantedKey, for: host.id)
+                self.unlockPolicy.markUnlocked()
+                self.unlockedKeyCache[host.id] = decodedKey
+                self.activeAuthKeyData = decodedKey
+                self.activeAuthMode = .registered
             }
 
             let nativeBounds = UIScreen.main.nativeBounds
@@ -899,44 +939,40 @@ public final class ClientSession: ObservableObject {
     }
 
     private func setupClipboardObservers() {
+        // Step 5 (Spec 8.7): iPad -> Mac clipboard is ONLY pushed on explicit button press (`pushLocalClipboardNow()`).
+        // Zero automatic UIPasteboard.changedNotification / didBecomeActive clipboard push!
         let o1 = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.syncClipboardIfChanged() }
-        }
-        let o2 = NotificationCenter.default.addObserver(
-            forName: UIPasteboard.changedNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.syncClipboardIfChanged() }
-        }
-        let o3 = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.releaseAllRemoteInputs() }
         }
-        let o4 = NotificationCenter.default.addObserver(
+        let o2 = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.releaseAllRemoteInputs() }
+            Task { @MainActor in
+                self?.releaseAllRemoteInputs()
+                self?.unlockPolicy.didEnterBackground()
+            }
         }
-        notificationObservers = [o1, o2, o3, o4]
-    }
-
-    private func syncClipboardIfChanged() {
-        guard state == .connected, autoClipboardSyncEnabled else { return }
-        guard let text = UIPasteboard.general.string, !text.isEmpty, text.utf8.count <= 512 * 1024 else { return }
-        let hash = ClipboardSyncHelper.contentHash(text)
-        guard hash != lastClipboardHash else { return }
-        lastClipboardHash = hash
-        sendControlMessage(.clipboardUpdate(text: text, originID: clientDeviceID))
+        let o3 = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                // Step 5 (Spec 8.8): Returning after >= 10 minutes away wipes RAM key cache & requires Touch ID/passcode again!
+                if self.unlockPolicy.didReturnToForeground() {
+                    self.unlockedKeyCache.removeAll()
+                    self.activeAuthKeyData = nil
+                }
+            }
+        }
+        notificationObservers = [o1, o2, o3]
     }
 
     private func showClipboardNotice(_ text: String) {

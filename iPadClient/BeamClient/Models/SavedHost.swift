@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 import BeamCore
 
 public enum ConnectionMode: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -82,41 +83,104 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Secure iOS Keychain wrapper for storing Pairing PINs and 256-bit Trusted Device Auth Tokens.
+/// Secure iOS Keychain store for 256-bit persistent device keys protected by Touch ID / iPad Passcode (Spec 8.4 & 8.8).
+/// Legacy 6-digit PINs and Step 1–4 device tokens are purged on startup ([B]#1).
 public enum KeychainStore {
-    private static let service = "com.beamdesk.ipad.credentials"
+    private static let service = "com.beamdesk.ipad.credentials.v2"
+    private static let legacyService = "com.beamdesk.ipad.credentials"
 
-    public static func save(_ value: String, account: String) {
-        let data = Data(value.utf8)
+    public static func deviceKeyAccount(for hostID: UUID) -> String {
+        "devicekey.\(hostID.uuidString)"
+    }
+
+    /// Removes all legacy Step 1–4 PINs and old device tokens from the previous Keychain service ([B]#1).
+    public static func purgeLegacyCredentials() {
         let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: legacyService
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    /// Saves a 256-bit persistent device key (base64url) protected by `.userPresence` (Touch ID / iPad passcode) when available.
+    public static func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
+        guard PairingKeyCodec.decode256BitKey(keyBase64URL) != nil else { return }
+        let account = deviceKeyAccount(for: hostID)
+        let data = Data(keyBase64URL.utf8)
+
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
-        var attrs = query
+        SecItemDelete(baseQuery as CFDictionary)
+
+        var attrs = baseQuery
         attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(attrs as CFDictionary, nil)
+
+        var accessError: Unmanaged<CFError>?
+        if let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            .userPresence,
+            &accessError
+        ) {
+            attrs[kSecAttrAccessControl as String] = access
+        } else {
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+
+        let status = SecItemAdd(attrs as CFDictionary, nil)
+        if status != errSecSuccess {
+            // Fallback for devices/simulators without passcode enrolled (still gated by LAContext in app)
+            var fallback = baseQuery
+            fallback[kSecValueData as String] = data
+            fallback[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            SecItemAdd(fallback as CFDictionary, nil)
+        }
     }
 
-    public static func load(account: String) -> String? {
+    /// Loads the 256-bit persistent key using an already-authenticated `LAContext` (Touch ID / iPad passcode).
+    public static func loadDeviceKeyData(for hostID: UUID, authContext: LAContext) -> Data? {
+        let account = deviceKeyAccount(for: hostID)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationContext as String: authContext
         ]
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
+              let data = result as? Data,
+              let keyStr = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        return PairingKeyCodec.decode256BitKey(keyStr)
     }
 
-    public static func delete(account: String) {
+    /// Non-interactive metadata check so HomeView can show a "등록됨" badge WITHOUT prompting Touch ID.
+    public static func hasStoredDeviceKey(for hostID: UUID) -> Bool {
+        let account = deviceKeyAccount(for: hostID)
+        let nonInteractive = LAContext()
+        nonInteractive.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationContext as String: nonInteractive
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    /// Deletes the stored key ONLY when the user explicitly deletes a host (NEVER on auth failure!).
+    public static func deleteDeviceKey(for hostID: UUID) {
+        let account = deviceKeyAccount(for: hostID)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -124,9 +188,6 @@ public enum KeychainStore {
         ]
         SecItemDelete(query as CFDictionary)
     }
-
-    public static func pinKey(for hostID: UUID) -> String { "pin.\(hostID.uuidString)" }
-    public static func tokenKey(for hostID: UUID) -> String { "token.\(hostID.uuidString)" }
 }
 
 @MainActor
@@ -155,6 +216,9 @@ public final class ClientSettingsStore: ObservableObject {
     }
 
     public init() {
+        // Step 5 ([B]#1): Purge legacy iPad PINs and old device tokens on startup!
+        KeychainStore.purgeLegacyCredentials()
+
         let ud = UserDefaults.standard
         self.clientDeviceID = ud.string(forKey: Keys.deviceID) ?? {
             let id = UUID().uuidString
@@ -178,18 +242,17 @@ public final class ClientSettingsStore: ObservableObject {
         self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
     }
 
-    public func upsertHost(_ host: SavedHost, pin: String?) {
+    public func upsertHost(_ host: SavedHost) {
         if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
             hosts[idx] = host
         } else {
             hosts.insert(host, at: 0)
         }
-        if let pin, !pin.isEmpty {
-            KeychainStore.save(pin, account: KeychainStore.pinKey(for: host.id))
-        }
     }
 
-    public func upsertFromPairingPayload(_ payload: PairingPayload) -> SavedHost {
+    /// Saves host connection metadata from a temporary 2-minute QR payload and returns the ephemeral 256-bit QR key
+    /// (which is used ONCE for pairing and then replaced by the persistent Keychain key issued after Mac approval).
+    public func upsertFromPairingPayload(_ payload: PairingPayload) -> (host: SavedHost, oneTimePairingKey: Data?) {
         let existing = hosts.first(where: { !$0.hostID.isEmpty && $0.hostID == payload.hostID })
         let host = SavedHost(
             id: existing?.id ?? UUID(),
@@ -201,14 +264,13 @@ public final class ClientSettingsStore: ObservableObject {
             connectionMode: .auto,
             lastConnectedAt: existing?.lastConnectedAt
         )
-        upsertHost(host, pin: payload.pin)
-        return host
+        upsertHost(host)
+        return (host, payload.pairingKeyData)
     }
 
     public func deleteHost(_ host: SavedHost) {
         hosts.removeAll { $0.id == host.id }
-        KeychainStore.delete(account: KeychainStore.pinKey(for: host.id))
-        KeychainStore.delete(account: KeychainStore.tokenKey(for: host.id))
+        KeychainStore.deleteDeviceKey(for: host.id)
     }
 
     public func markConnected(_ hostID: UUID) {
@@ -217,8 +279,8 @@ public final class ClientSettingsStore: ObservableObject {
         }
     }
 
-    public func hasTrustedToken(for hostID: UUID) -> Bool {
-        KeychainStore.load(account: KeychainStore.tokenKey(for: hostID)) != nil
+    public func hasRegisteredKey(for hostID: UUID) -> Bool {
+        KeychainStore.hasStoredDeviceKey(for: hostID)
     }
 
     private func saveHosts() {

@@ -383,7 +383,7 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         audioChannels: Int,
         directUDPPort: UInt16,
         pathKind: TransportPathKind,
-        grantedDeviceToken: String?
+        grantedDeviceKey: String?
     )
     case clientDisplayMetrics(widthPx: Int, heightPx: Int)
     case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32)

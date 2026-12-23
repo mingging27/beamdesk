@@ -28,7 +28,7 @@ public struct ClientSettingsView: View {
 
                 Section("측정 HUD & 동기화") {
                     Toggle("화면 상단 측정 HUD 표시", isOn: $store.showMeasurementHUD)
-                    Toggle("양방향 클립보드 자동 동기화", isOn: $store.autoClipboardSync)
+                    Toggle("맥북 → iPad 클립보드 자동 수신 (iPad → 맥북은 버튼으로만 전송)", isOn: $store.autoClipboardSync)
                     Toggle("네트워크 전환 시 자동 재연결", isOn: $store.autoReconnect)
                 }
 
@@ -41,9 +41,9 @@ public struct ClientSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text("암호화 / 전송")
+                        Text("암호화 / 키 보관")
                         Spacer()
-                        Text("X25519 + AES-256-GCM · UDP 전용")
+                        Text("256비트 키 · Touch ID Keychain · AES-256-GCM")
                             .font(.caption.monospaced())
                             .foregroundStyle(.green)
                     }

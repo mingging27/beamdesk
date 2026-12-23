@@ -35,13 +35,15 @@ final class BeamCoreTests: XCTestCase {
     }
 
     func testNoRelayFieldsInPairingPayloadURI() throws {
+        let key256 = PairingKeyCodec.generate256BitKey().base64URL
         let payload = PairingPayload(
             hostName: "MacBook Air",
             hostID: "host-1",
             directHost: "192.168.0.10",
             tailscaleHost: "100.88.1.2",
             port: 47920,
-            pin: "123456"
+            pairingKey: key256,
+            expiresAtUnix: 1_800_000_000
         )
         let uri = try XCTUnwrap(payload.toURI())
         let query = uri.components(separatedBy: "&d=").last ?? ""
@@ -51,6 +53,7 @@ final class BeamCoreTests: XCTestCase {
         let jsonStr = String(data: try XCTUnwrap(Data(base64Encoded: b64)), encoding: .utf8) ?? ""
         XCTAssertFalse(jsonStr.contains("relayHost"))
         XCTAssertFalse(jsonStr.contains("roomCode"))
+        XCTAssertFalse(jsonStr.contains("\"pin\""))
         XCTAssertEqual(PairingPayload.fromURI(uri), payload)
     }
 

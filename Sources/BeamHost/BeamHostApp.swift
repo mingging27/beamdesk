@@ -49,7 +49,14 @@ struct BeamHostApp: App {
                 NSApp.activate(ignoringOtherApps: true)
             }
         } label: {
-            Image(systemName: viewModel.connectedClientName != nil ? "bolt.horizontal.circle.fill" : "bolt.horizontal.circle")
+            if viewModel.connectedClientName != nil {
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.horizontal.circle.fill")
+                    Text("접속 중")
+                }
+            } else {
+                Image(systemName: "bolt.horizontal.circle")
+            }
         }
         .menuBarExtraStyle(.window)
     }

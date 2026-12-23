@@ -170,45 +170,74 @@ public struct DashboardView: View {
     private var pairingQRCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("iPad 페어링 (QR / PIN)", systemImage: "qrcode")
+                Label("iPad 페어링 (256비트 1회용 QR)", systemImage: "qrcode")
                     .font(.headline)
                 Spacer()
-                Button {
-                    viewModel.rotatePIN()
-                } label: {
-                    Label("PIN 변경", systemImage: "key.radiowaves.forward")
-                        .font(.caption)
+                if viewModel.activePairing != nil {
+                    Button("페어링 취소", role: .destructive) {
+                        viewModel.cancelQRPairing()
+                    }
+                    .controlSize(.small)
+                } else {
+                    Button {
+                        viewModel.startQRPairing()
+                    } label: {
+                        Label("페어링", systemImage: "qrcode.viewfinder")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
             }
 
-            HStack(alignment: .center, spacing: 16) {
-                if let qr = viewModel.qrCodeImage {
+            if let qr = viewModel.qrCodeImage, viewModel.activePairing != nil {
+                HStack(alignment: .center, spacing: 16) {
                     Image(nsImage: qr)
                         .interpolation(.none)
                         .resizable()
-                        .frame(width: 148, height: 148)
+                        .frame(width: 156, height: 156)
                         .padding(10)
                         .background(.white, in: RoundedRectangle(cornerRadius: 12))
                         .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("페어링 PIN (최초 1회 · 5단계에서 QR 키로 교체 예정)")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("남은 시간 \(formatCountdown(viewModel.pairingRemainingSeconds))", systemImage: "timer")
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .foregroundStyle(viewModel.pairingRemainingSeconds <= 20 ? .red : .blue)
+                        Text("256비트 무작위 키가 포함된 1회용 QR입니다. iPad로 스캔한 뒤 맥북에서 승인하면 페어링이 완료되며 QR은 즉시 무효가 됩니다.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            Text(viewModel.pairingPIN)
-                                .font(.system(size: 26, weight: .bold, design: .monospaced))
-                                .tracking(3)
-                            Button {
-                                copyValue(viewModel.pairingPIN, tag: "pin")
-                            } label: {
-                                Image(systemName: copiedTag == "pin" ? "checkmark" : "doc.on.doc")
+                        Text("새 iPad를 등록하면 기존 등록 기기의 키는 자동으로 폐기됩니다.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let dev = viewModel.registeredDevice {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.title2)
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("등록된 iPad: \(dev.name)")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("지문 \(PairingPayload.shortFingerprint(for: dev.id)) · 최근 연결 \(dev.lastConnectedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderless)
+                            Spacer()
+                            Button("등록 해제", role: .destructive) {
+                                viewModel.revokeRegisteredDevice()
+                            }
+                            .controlSize(.small)
                         }
+                        .padding(10)
+                        .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    } else {
+                        Text("등록된 iPad가 없습니다. 오른쪽 상단의 [페어링] 버튼을 눌러 2분간 유효한 1회용 QR을 생성하세요.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     Divider()
@@ -232,6 +261,11 @@ public struct DashboardView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
+    }
+
+    private func formatCountdown(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        return String(format: "%d:%02d", clamped / 60, clamped % 60)
     }
 
     private func addressLine(label: String, value: String, tag: String, badgeColor: Color) -> some View {

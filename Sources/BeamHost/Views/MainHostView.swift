@@ -132,11 +132,11 @@ private struct PairingApprovalSheet: View {
             VStack(spacing: 6) {
                 Text(request.clientDeviceName)
                     .font(.headline)
-                Text("PIN 인증이 확인되었습니다. 이 기기를 신뢰하고 맥북 원격 제어를 허용할까요?")
+                Text("256비트 QR 키 인증이 확인되었습니다. 승인하면 이 iPad를 유일한 등록 기기로 저장하고 기존 등록 키는 폐기합니다.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Text("기기 ID: \(request.clientDeviceID.prefix(12))…")
+                Text("기기 지문: \(PairingPayload.shortFingerprint(for: request.clientDeviceID))")
                     .font(.caption.monospaced())
                     .foregroundStyle(.tertiary)
             }

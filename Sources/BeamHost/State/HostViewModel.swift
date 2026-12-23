@@ -34,10 +34,9 @@ public final class HostViewModel: ObservableObject {
     @Published public var currentWiFiSignature: WiFiNetworkSignature? = nil
     @Published public var homeWiFiAutoDisabledNotice: String? = nil
 
-    // Persisted Configuration
+    // Persisted Configuration (NO PIN, NO keys in UserDefaults!)
     @Published public var hostName: String
     @Published public var hostID: String
-    @Published public var pairingPIN: String { didSet { persistAndSyncSecurity() } }
     @Published public var listenPort: UInt16 { didSet { UserDefaults.standard.set(Int(listenPort), forKey: Keys.listenPort) } }
     @Published public var streamConfig: StreamConfig {
         didSet {
@@ -56,16 +55,37 @@ public final class HostViewModel: ObservableObject {
         set { setAllowHomeWiFi(newValue) }
     }
 
-    /// Locked ON until Step 5 security overhaul completes.
-    public let requireManualApproval: Bool = true
-
     @Published public var preventSleepWhileRunning: Bool {
         didSet {
             UserDefaults.standard.set(preventSleepWhileRunning, forKey: Keys.preventSleep)
             updatePowerAssertion()
         }
     }
-    @Published public var trustedDevices: [TrustedDevice] { didSet { persistAndSyncSecurity() } }
+
+    // Step 5: 30-Minute Idle Auto-Disconnect (configurable / toggleable)
+    @Published public var idleDisconnectEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(idleDisconnectEnabled, forKey: Keys.idleDisconnectEnabled)
+            server?.updateIdleDisconnectPolicy(enabled: idleDisconnectEnabled, timeoutMinutes: idleDisconnectMinutes)
+        }
+    }
+    @Published public var idleDisconnectMinutes: Int {
+        didSet {
+            let clamped = max(1, min(240, idleDisconnectMinutes))
+            if clamped != idleDisconnectMinutes {
+                idleDisconnectMinutes = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Keys.idleDisconnectMinutes)
+            server?.updateIdleDisconnectPolicy(enabled: idleDisconnectEnabled, timeoutMinutes: clamped)
+        }
+    }
+
+    // Step 5: Single Registered Device (Keychain-backed) & Temporary 2-Min Single-Use QR Pairing
+    @Published public private(set) var registeredDevice: RegisteredDevice? = nil
+    @Published public private(set) var activePairing: PairingSessionManager.ActivePairing? = nil
+    @Published public private(set) var pairingRemainingSeconds: Int = 0
+    @Published public private(set) var qrCodeImage: NSImage? = nil
     @Published public var pendingApproval: PendingPairingRequest? = nil
 
     // Activity Logs
@@ -79,31 +99,30 @@ public final class HostViewModel: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.beamdesk.host.pathmonitor", qos: .utility)
     private var bridgeDelegate: HostDelegateBridge?
+    private var pairingCountdownTimer: Timer?
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
-        static let pin = "beamdesk.host.pin"
         static let listenPort = "beamdesk.host.port"
         static let streamConfig = "beamdesk.host.streamConfig.v2"
         static let allowHomeWiFi = "beamdesk.host.allowHomeWiFi"
         static let homeWiFiSignature = "beamdesk.host.homeWiFiSignature"
         static let preventSleep = "beamdesk.host.preventSleep"
-        static let trustedDevices = "beamdesk.host.trustedDevices"
+        static let idleDisconnectEnabled = "beamdesk.host.idleDisconnectEnabled"
+        static let idleDisconnectMinutes = "beamdesk.host.idleDisconnectMinutes"
     }
 
     public init() {
         let ud = UserDefaults.standard
+        // Step 5 ([B]#1): Purge legacy PIN, device token, and trustedDevices from UserDefaults!
+        LegacyCredentialCleaner.purgeMacLegacyDefaults(ud)
+
         let resolvedHostID = ud.string(forKey: Keys.hostID) ?? {
             let id = UUID().uuidString
             ud.set(id, forKey: Keys.hostID)
             return id
         }()
         let resolvedHostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let resolvedPIN = ud.string(forKey: Keys.pin) ?? {
-            let p = PairingPayload.generateSixDigitPIN()
-            ud.set(p, forKey: Keys.pin)
-            return p
-        }()
         let resolvedPort = UInt16(ud.object(forKey: Keys.listenPort) as? Int ?? Int(BeamWire.defaultDirectPort))
         let resolvedConfig: StreamConfig = {
             if let data = ud.data(forKey: Keys.streamConfig),
@@ -121,39 +140,39 @@ public final class HostViewModel: ObservableObject {
             return nil
         }()
         let resolvedPreventSleep = ud.object(forKey: Keys.preventSleep) as? Bool ?? true
-        let resolvedTrusted: [TrustedDevice] = {
-            if let data = ud.data(forKey: Keys.trustedDevices),
-               let list = try? JSONDecoder().decode([TrustedDevice].self, from: data) {
-                return list
-            }
-            return []
-        }()
+        let resolvedIdleEnabled = ud.object(forKey: Keys.idleDisconnectEnabled) as? Bool ?? true
+        let resolvedIdleMinutes = max(1, ud.object(forKey: Keys.idleDisconnectMinutes) as? Int ?? IdleDisconnectTracker.defaultTimeoutMinutes)
+
+        // Load single registered iPad strictly from macOS Keychain
+        let savedDevice = HostKeychainStore.load()
 
         self.hostID = resolvedHostID
         self.hostName = resolvedHostName
-        self.pairingPIN = resolvedPIN
         self.listenPort = resolvedPort
         self.streamConfig = resolvedConfig
         self.homeWiFiGuard = HomeWiFiGuard(allowHomeWiFi: resolvedAllowHomeWiFi, homeSignature: resolvedHomeSig)
         self.preventSleepWhileRunning = resolvedPreventSleep
-        self.trustedDevices = resolvedTrusted
+        self.idleDisconnectEnabled = resolvedIdleEnabled
+        self.idleDisconnectMinutes = resolvedIdleMinutes
+        self.registeredDevice = savedDevice
         self.clipboardMonitor = ClipboardMonitor(localOriginID: resolvedHostID)
 
-        let srv = HostServer(hostID: resolvedHostID, hostName: resolvedHostName, pairingPIN: resolvedPIN)
+        let srv = HostServer(hostID: resolvedHostID, hostName: resolvedHostName, registeredDevice: savedDevice)
         let bridge = HostDelegateBridge(viewModel: self)
         srv.delegate = bridge
-        srv.updateSecuritySettings(pairingPIN: resolvedPIN, trustedDevices: resolvedTrusted)
+        srv.updateIdleDisconnectPolicy(enabled: resolvedIdleEnabled, timeoutMinutes: resolvedIdleMinutes)
         self.server = srv
         self.bridgeDelegate = bridge
 
         permissions.startMonitoring()
         refreshSystemInfo()
         startNetworkMonitor()
-        appendLog("BeamDesk Host 준비 완료 (코딩 기본 · UDP 전용 영상 · 최대 60fps)", level: "INFO")
+        appendLog("BeamDesk Host 준비 완료 (256비트 QR 키 · Keychain · UDP 전용 영상)", level: "INFO")
     }
 
     deinit {
         pathMonitor.cancel()
+        pairingCountdownTimer?.invalidate()
     }
 
     public func refreshSystemInfo() {
@@ -251,6 +270,7 @@ public final class HostViewModel: ObservableObject {
 
     public func stopServer() {
         guard let server else { return }
+        cancelQRPairing()
         clipboardMonitor.stop()
         powerAssertion.disable()
         Task { [weak self] in
@@ -272,22 +292,79 @@ public final class HostViewModel: ObservableObject {
         server?.disconnectActiveClient()
     }
 
-    public func rotatePIN() {
-        pairingPIN = PairingPayload.generateSixDigitPIN()
-        appendLog("새 6자리 페어링 PIN 발급됨", level: "INFO")
+    // MARK: - Step 5 Temporary 2-Min Single-Use 256-Bit QR Pairing & Revocation
+
+    public func startQRPairing() {
+        guard let server else { return }
+        if !isServerRunning {
+            startServer()
+        }
+        let session = server.beginPairing()
+        let payload = PairingPayload(
+            hostName: hostName,
+            hostID: hostID,
+            directHost: homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
+            tailscaleHost: NetworkDiscovery.tailscaleIP(),
+            port: listenPort,
+            pairingKey: session.keyBase64URL,
+            expiresAtUnix: Int64(session.expiresAt.timeIntervalSince1970)
+        )
+        // NEVER log QR URI or key contents (Spec 8.11)!
+        self.activePairing = session
+        self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
+        self.qrCodeImage = renderQRCode(from: payload.toURI())
+        appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: "INFO")
+
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickPairingCountdown()
+            }
+        }
+    }
+
+    public func cancelQRPairing() {
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = nil
+        server?.cancelPairing()
+        let wasActive = (activePairing != nil)
+        activePairing = nil
+        pairingRemainingSeconds = 0
+        qrCodeImage = nil
+        if wasActive {
+            appendLog("페어링 QR이 무효화되었습니다.", level: "INFO")
+        }
+    }
+
+    private func tickPairingCountdown() {
+        guard let cur = activePairing else {
+            cancelQRPairing()
+            return
+        }
+        let rem = Int(ceil(cur.remainingSeconds(at: Date())))
+        if rem <= 0 {
+            pairingCountdownTimer?.invalidate()
+            pairingCountdownTimer = nil
+            server?.cancelPairing()
+            activePairing = nil
+            pairingRemainingSeconds = 0
+            qrCodeImage = nil
+            appendLog("페어링 QR 유효 시간(2분)이 만료되어 자동 숨김 처리되었습니다.", level: "INFO")
+        } else {
+            pairingRemainingSeconds = rem
+        }
+    }
+
+    public func revokeRegisteredDevice() {
+        HostKeychainStore.delete()
+        registeredDevice = nil
+        server?.revokeRegisteredDevice()
+        appendLog("등록된 iPad 기기 및 키가 폐기되었습니다.", level: "WARN")
     }
 
     public func applyQualityPreset(_ preset: QualityPreset) {
         streamConfig = preset.apply(to: streamConfig)
         appendLog("화질 프로필 적용: \(preset.displayName)", level: "INFO")
-    }
-
-    public func revokeTrustedDevice(_ device: TrustedDevice) {
-        trustedDevices.removeAll { $0.id == device.id }
-        appendLog("기기 신뢰 해제됨: \(device.name)", level: "WARN")
-        if connectedClientID == device.id {
-            server?.disconnectActiveClient(reason: "호스트에서 기기 신뢰를 해제했습니다.")
-        }
     }
 
     public func resolvePendingApproval(approved: Bool) {
@@ -296,20 +373,8 @@ public final class HostViewModel: ObservableObject {
         pending.resolve(approved: approved)
     }
 
-    public var currentPairingPayload: PairingPayload {
-        PairingPayload(
-            hostName: hostName,
-            hostID: hostID,
-            directHost: homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
-            tailscaleHost: NetworkDiscovery.tailscaleIP(),
-            port: listenPort,
-            pin: pairingPIN
-        )
-    }
-
-    public var qrCodeImage: NSImage? {
-        guard let uri = currentPairingPayload.toURI(),
-              let data = uri.data(using: .utf8) else { return nil }
+    private func renderQRCode(from uri: String?) -> NSImage? {
+        guard let uri, let data = uri.data(using: .utf8) else { return nil }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = data
         filter.correctionLevel = "M"
@@ -378,12 +443,21 @@ public final class HostViewModel: ObservableObject {
         clipboardMonitor.applyRemoteText(text, originID: originID)
     }
 
-    fileprivate func handleTrustDevice(_ device: TrustedDevice) {
-        if let idx = trustedDevices.firstIndex(where: { $0.id == device.id }) {
-            trustedDevices[idx] = device
+    fileprivate func handleRegisteredDeviceUpdated(_ device: RegisteredDevice?) {
+        self.registeredDevice = device
+        if let device {
+            HostKeychainStore.save(device)
         } else {
-            trustedDevices.insert(device, at: 0)
+            HostKeychainStore.delete()
         }
+    }
+
+    fileprivate func handlePairingSessionConsumed() {
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = nil
+        activePairing = nil
+        pairingRemainingSeconds = 0
+        qrCodeImage = nil
     }
 
     fileprivate func requestApproval(deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
@@ -410,15 +484,6 @@ public final class HostViewModel: ObservableObject {
         if let sig = homeWiFiGuard.homeSignature, let data = try? JSONEncoder().encode(sig) {
             ud.set(data, forKey: Keys.homeWiFiSignature)
         }
-    }
-
-    private func persistAndSyncSecurity() {
-        let ud = UserDefaults.standard
-        ud.set(pairingPIN, forKey: Keys.pin)
-        if let data = try? JSONEncoder().encode(trustedDevices) {
-            ud.set(data, forKey: Keys.trustedDevices)
-        }
-        server?.updateSecuritySettings(pairingPIN: pairingPIN, trustedDevices: trustedDevices)
     }
 
     private func updatePowerAssertion() {
@@ -476,9 +541,15 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerTrustDevice(_ device: TrustedDevice) {
+    func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?) {
         Task { @MainActor [weak self] in
-            self?.viewModel?.handleTrustDevice(device)
+            self?.viewModel?.handleRegisteredDeviceUpdated(device)
+        }
+    }
+
+    func hostServerPairingSessionConsumed() {
+        Task { @MainActor [weak self] in
+            self?.viewModel?.handlePairingSessionConsumed()
         }
     }
 

@@ -4,9 +4,11 @@ import Foundation
 public enum BeamWire {
     public static let magic0: UInt8 = 0x42 // 'B'
     public static let magic1: UInt8 = 0x4D // 'M'
-    public static let protocolVersion: UInt8 = 3
+    public static let protocolVersion: UInt8 = 4
     public static let defaultDirectPort: UInt16 = 47920
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
+    public static let maxPreAuthTCPBytes: Int = 4 * 1024 // 4 KB strict ceiling before auth completes
+    public static let preAuthTimeoutSeconds: TimeInterval = 5.0
     public static let maxUDPPayloadSize: Int = 1140 // Safe below LTE/5G/Tailscale 1280 MTU
 }
 
@@ -83,15 +85,21 @@ public final class TCPPacketDeframer {
     public init() {}
 
     public func append(_ chunk: Data) -> [OuterPacket] {
+        appendChecked(chunk, maxFrameLength: BeamWire.maxTCPFrameSize).packets
+    }
+
+    /// Incrementally deframes TCP chunks while enforcing an explicit `maxFrameLength`
+    /// (e.g., `BeamWire.maxPreAuthTCPBytes = 4096` before authentication completes).
+    public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool) {
         buffer.append(chunk)
         var packets: [OuterPacket] = []
 
         while buffer.count >= 4 {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }
             let length = Int(lengthValue)
-            if length <= 0 || length > BeamWire.maxTCPFrameSize {
+            if length <= 0 || length > maxFrameLength {
                 buffer.removeAll(keepingCapacity: false)
-                break
+                return (packets, true)
             }
             guard buffer.count >= 4 + length else { break }
             let start = buffer.startIndex
@@ -101,7 +109,11 @@ public final class TCPPacketDeframer {
                 packets.append(packet)
             }
         }
-        return packets
+        if buffer.count > maxFrameLength + 4 {
+            buffer.removeAll(keepingCapacity: false)
+            return (packets, true)
+        }
+        return (packets, false)
     }
 
     public func reset() {

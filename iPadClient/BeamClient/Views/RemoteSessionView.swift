@@ -7,6 +7,7 @@ public struct RemoteSessionView: View {
     let host: SavedHost
     @ObservedObject var store: ClientSettingsStore
     @ObservedObject var session: ClientSession
+    var oneTimePairingKey: Data? = nil
     let onExit: () -> Void
 
     @State private var inputMode: InputControlMode = .directTouch
@@ -88,7 +89,7 @@ public struct RemoteSessionView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             inputMode = store.defaultInputMode
-            session.connect(host: host, settings: store)
+            session.connect(host: host, settings: store, oneTimePairingKey: oneTimePairingKey)
             store.markConnected(host.id)
         }
         .onDisappear {

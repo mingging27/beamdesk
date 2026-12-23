@@ -6,6 +6,7 @@ public struct HomeView: View {
     @StateObject private var session = ClientSession()
 
     @State private var activeHost: SavedHost? = nil
+    @State private var pendingOneTimePairingKey: Data? = nil
     @State private var editingHost: SavedHost? = nil
     @State private var showAddHost: Bool = false
     @State private var showQRQuickAdd: Bool = false
@@ -68,15 +69,17 @@ public struct HomeView: View {
             }
             .sheet(isPresented: $showQRQuickAdd) {
                 QRScannerView { payload in
-                    let saved = store.upsertFromPairingPayload(payload)
-                    activeHost = saved
+                    let result = store.upsertFromPairingPayload(payload)
+                    pendingOneTimePairingKey = result.oneTimePairingKey
+                    activeHost = result.host
                 }
             }
             .sheet(isPresented: $showSettings) {
                 ClientSettingsView(store: store)
             }
             .fullScreenCover(item: $activeHost) { host in
-                RemoteSessionView(host: host, store: store, session: session) {
+                RemoteSessionView(host: host, store: store, session: session, oneTimePairingKey: pendingOneTimePairingKey) {
+                    pendingOneTimePairingKey = nil
                     activeHost = nil
                 }
             }
@@ -166,8 +169,8 @@ public struct HomeView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if store.hasTrustedToken(for: host.id) {
-                    Label("신뢰됨", systemImage: "checkmark.seal.fill")
+                if store.hasRegisteredKey(for: host.id) {
+                    Label("등록됨", systemImage: "checkmark.seal.fill")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -189,6 +192,7 @@ public struct HomeView: View {
             }
 
             Button {
+                pendingOneTimePairingKey = nil
                 activeHost = host
             } label: {
                 Label("원격 접속", systemImage: "play.fill")

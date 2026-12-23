@@ -99,40 +99,57 @@ public struct NetworkSecurityView: View {
                         }
                     }
 
-                    Section("접근 제어 & 전원 관리") {
+                    Section("접근 제어 · 무입력 종료 · 전원 관리") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Toggle("새 기기 최초 접속 시 맥북에서 수동 승인 요청 (필수)", isOn: .constant(true))
-                                .disabled(true)
-                            Text("5단계 보안 개편이 완료될 때까지 새 기기 승인 팝업은 끌 수 없습니다.")
+                            Label("256비트 1회용 QR 키 + 맥북 승인 필수 (PIN 제거됨)", systemImage: "checkmark.shield.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.green)
+                            Text("인증 전 연결은 4KB · 5초로 제한되며, 기존 활성 연결을 끊거나 영상 주소를 바꿀 수 없습니다.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+
+                        Toggle("일정 시간 입력이 없으면 연결 자동 종료", isOn: $viewModel.idleDisconnectEnabled)
+                        if viewModel.idleDisconnectEnabled {
+                            Picker("무입력 자동 종료 시간", selection: $viewModel.idleDisconnectMinutes) {
+                                Text("10분").tag(10)
+                                Text("15분").tag(15)
+                                Text("30분 (기본)").tag(30)
+                                Text("60분").tag(60)
+                                Text("120분").tag(120)
+                            }
                         }
 
                         Toggle("호스트 실행 중 맥북 잠자기 방지", isOn: $viewModel.preventSleepWhileRunning)
                     }
 
-                    Section("신뢰된 iPad 기기 (\(viewModel.trustedDevices.count)대)") {
-                        if viewModel.trustedDevices.isEmpty {
-                            Text("아직 페어링된 iPad가 없습니다.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(viewModel.trustedDevices) { dev in
-                                HStack {
-                                    Image(systemName: "ipad.landscape")
-                                        .foregroundStyle(.blue)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(dev.name).font(.subheadline.weight(.semibold))
-                                        Text("최근 연결: \(dev.lastConnectedAt.formatted(date: .abbreviated, time: .shortened)) · ID \(dev.id.prefix(8))…")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("신뢰 해제", role: .destructive) {
-                                        viewModel.revokeTrustedDevice(dev)
-                                    }
-                                    .controlSize(.small)
+                    Section("등록된 iPad (최대 1대 · macOS Keychain 저장)") {
+                        if let dev = viewModel.registeredDevice {
+                            HStack {
+                                Image(systemName: "ipad.landscape")
+                                    .foregroundStyle(.blue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(dev.name).font(.subheadline.weight(.semibold))
+                                    Text("최근 연결: \(dev.lastConnectedAt.formatted(date: .abbreviated, time: .shortened)) · 지문 \(PairingPayload.shortFingerprint(for: dev.id))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                Button("등록 해제", role: .destructive) {
+                                    viewModel.revokeRegisteredDevice()
+                                }
+                                .controlSize(.small)
+                            }
+                        } else {
+                            HStack {
+                                Text("등록된 iPad가 없습니다. 대시보드에서 [페어링] 버튼을 눌러 QR로 등록하세요.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("페어링 시작") {
+                                    viewModel.startQRPairing()
+                                }
+                                .controlSize(.small)
                             }
                         }
                     }

@@ -54,6 +54,17 @@ public final class ClipboardMonitor {
         guard pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
 
+        // Step 5 (Spec 8.7): Exclude password-manager concealed / transient / auto-generated pasteboard items!
+        var typeIDs: [String] = (pasteboard.types ?? []).map(\.rawValue)
+        if let items = pasteboard.pasteboardItems {
+            for item in items {
+                typeIDs.append(contentsOf: item.types.map(\.rawValue))
+            }
+        }
+        if ClipboardPrivacyFilter.shouldExcludeFromSync(pasteboardTypeIdentifiers: typeIDs) {
+            return
+        }
+
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
         // Guard against excessively large clipboard blobs stalling the control channel (cap at 512 KB)
         guard text.utf8.count <= 512 * 1024 else { return }

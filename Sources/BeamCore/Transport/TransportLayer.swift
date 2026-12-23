@@ -87,6 +87,8 @@ public final class HostStreamGate: @unchecked Sendable {
 /// Separated connection-layer abstraction for the Host (TCP control + UDP media).
 /// Allows injecting real `NWListener` transport in production or a fake link simulator in tests.
 public protocol HostTransportLayer: AnyObject, Sendable {
+    var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)? { get set }
+    var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)? { get set }
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
@@ -96,6 +98,7 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     func stop()
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?)
     func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?)
+    func markControlAuthenticated(connectionID: ObjectIdentifier)
     func disconnectControl(connectionID: ObjectIdentifier?)
 }
 

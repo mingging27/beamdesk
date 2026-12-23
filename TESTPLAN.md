@@ -82,6 +82,19 @@
 
 ---
 
+## 5단계: 개인용 보안
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| S5-1 | 256비트 1회용 2분 QR 페어링 · 맥 승인 · 등록 해제 | **미확인** | ① 맥 대시보드에서 [페어링] 버튼 클릭 → 2분 카운트다운 QR 표시 확인 ② iPad로 스캔 → 맥 승인 팝업 수락 → QR 즉시 숨김 및 Keychain 저장 확인 ③ [등록 해제] 클릭 후 iPad 재접속 시도 | ① 2분 초과·재사용 QR 모두 거절 ② 승인 후 256비트 영구 키가 양쪽 Keychain에 저장되고 기존 등록 기기 키는 폐기됨 ③ 등록 해제된 iPad 재접속 즉시 거절 | 5단계 (`PairingSessionManager`, `HostAuthCoordinator`, `HostKeychainStore`, `SavedHost.swift`) |
+| S5-2 | iPad Touch ID / 암호 보호 및 10분 경과 재확인 | **미확인** | ① iPad 앱 완전 종료 후 재실행해 맥북 접속 ② 연결 중 Wi-Fi를 잠깐 껐다 켜 자동 재연결 유도 ③ 앱을 백그라운드에 10분 이상 둔 뒤 복귀해 접속 | ① 최초 실행 시 Touch ID/암호 확인 요구 ② 짧은 끊김 뒤 자동 재연결에는 묻지 않음 ③ 10분 이상 이탈 후 복귀 시 Touch ID/암호 재확인 요구 | 5단계 (`BiometricUnlockPolicy`, `KeychainStore`, `ClientSession.swift`) |
+| S5-3 | 클립보드 프라이버시 (iPad 수동 전송 · 맥 비밀번호 관리자 제외) | **미확인** | ① iPad에서 문장을 복사만 하고 버튼을 누르지 않음 → 맥 클립보드 미변경 확인 → 상단 클립보드 버튼 클릭 시에만 맥에 반영 확인 ② 맥 1Password/Apple 암호 앱에서 비밀번호 복사 → iPad 클립보드 미전송 확인 | ① iPad → 맥은 버튼 클릭 시에만 전송 ② 맥의 Concealed/Transient 항목은 iPad로 전송되지 않음 | 5단계 (`ClipboardPrivacyFilter`, `ClipboardMonitor.swift`, `ClientSession.swift`) |
+| S5-4 | 메뉴 막대 접속 표시 · 즉시 끊기 · 30분 무입력 자동 종료 | **미확인** | ① 접속 중 맥 메뉴 막대 "접속 중" 표시 및 클릭 후 [현재 연결 끊기] 동작 확인 ② 설정에서 무입력 종료 시간을 10분 등으로 설정해 무입력 시 자동 종료 및 끄기 동작 확인 | ① 메뉴 막대에 접속 상태가 즉시 표시되고 1클릭으로 종료됨 ② 설정 시간 동안 입력이 없으면 자동 연결 종료 | 5단계 (`BeamHostApp.swift`, `MenuBarStatusView.swift`, `IdleDisconnectTracker`, `HostServer.swift`) |
+| S5-5 | 다른 Wi-Fi 가짜 호스트 인증 실패 시 저장 키 유지 | **미확인** | 타 Wi-Fi(동일 사설 IP 대역)에서 집 Wi-Fi 먼저 시도 실패 또는 오응답 유도 후 Tailscale로 전환해 진짜 맥 접속 확인 | 인증 실패 시 저장된 Keychain 키가 삭제되지 않고 다음 경로(Tailscale)로 넘어가 진짜 맥에 정상 접속됨 | 5단계 (`ClientAuthCoordinator`, `ClientSession.swift`) |
+| S5-6 | macOS 잠금 화면 원격 해제 불가 확인 (기능 미구현 사유) | **불가 확인됨 (기능 제외)** | macOS 14+ 사용자 공간 `ScreenCaptureKit`은 잠금 화면(`loginwindow`) 캡처 불가, `CGEvent`는 잠금 화면 암호창의 `EnableSecureEventInput`에 의해 차단됨 | 요구사항(8.13)에 따라 "접속 종료 5분 뒤 맥 화면 잠금" 기능은 구현하지 않음(원격 재접속 불가 위험 방지) | 5단계 설계 결정 |
+
+---
+
 ## 8단계 시작 직전 보류 항목
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |

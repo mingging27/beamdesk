@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 
 public enum BeamCryptoError: Error, LocalizedError, Equatable {
     case invalidKeyLength
@@ -11,7 +12,7 @@ public enum BeamCryptoError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidKeyLength: return "암호화 키 형식이 올바르지 않습니다."
-        case .authenticationFailed: return "PIN 또는 기기 인증에 실패했습니다."
+        case .authenticationFailed: return "256비트 페어링 키 또는 등록 기기 인증에 실패했습니다."
         case .invalidCiphertext: return "손상된 암호화 패킷입니다."
         case .replayDetected: return "중복/재전송 공격 패킷이 차단되었습니다."
         case .decryptFailed: return "패킷 복호화에 실패했습니다."
@@ -26,41 +27,60 @@ public enum E2EEChannel: UInt32, Sendable {
     case clientToHostMedia   = 4
 }
 
-public struct ClientHelloPayload: Codable, Sendable {
+/// Identifies whether a handshake uses a 2-minute single-use QR pairing key or the persistent registered device key.
+public enum HandshakeAuthMode: UInt8, Codable, Equatable, Sendable {
+    case pairing = 1
+    case registered = 2
+}
+
+/// Unencrypted initial client handshake message (Step 5: carries ZERO plaintext iPad device name).
+public struct ClientHelloPayload: Codable, Equatable, Sendable {
     public let clientEphemeralPublicKey: Data
     public let clientDeviceID: String
-    public let clientDeviceName: String
     public let clientNonce: Data
+    public let authMode: HandshakeAuthMode
 
-    public init(clientEphemeralPublicKey: Data, clientDeviceID: String, clientDeviceName: String, clientNonce: Data) {
+    public init(
+        clientEphemeralPublicKey: Data,
+        clientDeviceID: String,
+        clientNonce: Data,
+        authMode: HandshakeAuthMode = .registered
+    ) {
         self.clientEphemeralPublicKey = clientEphemeralPublicKey
         self.clientDeviceID = clientDeviceID
-        self.clientDeviceName = clientDeviceName
         self.clientNonce = clientNonce
+        self.authMode = authMode
     }
 }
 
-public struct ServerHelloPayload: Codable, Sendable {
+/// Unencrypted initial server handshake message (Step 5: carries ZERO plaintext Mac host name).
+public struct ServerHelloPayload: Codable, Equatable, Sendable {
     public let serverEphemeralPublicKey: Data
     public let hostID: String
-    public let hostName: String
     public let serverNonce: Data
     public let serverAuthTag: Data
 
-    public init(serverEphemeralPublicKey: Data, hostID: String, hostName: String, serverNonce: Data, serverAuthTag: Data) {
+    public init(
+        serverEphemeralPublicKey: Data,
+        hostID: String,
+        serverNonce: Data,
+        serverAuthTag: Data
+    ) {
         self.serverEphemeralPublicKey = serverEphemeralPublicKey
         self.hostID = hostID
-        self.hostName = hostName
         self.serverNonce = serverNonce
         self.serverAuthTag = serverAuthTag
     }
 }
 
-public struct AuthConfirmPayload: Codable, Sendable {
+/// Final client mutual-auth confirmation (optionally carrying AES-256-GCM encrypted iPad device name so names are NEVER sent plaintext).
+public struct AuthConfirmPayload: Codable, Equatable, Sendable {
     public let clientAuthTag: Data
+    public let encryptedDeviceName: Data?
 
-    public init(clientAuthTag: Data) {
+    public init(clientAuthTag: Data, encryptedDeviceName: Data? = nil) {
         self.clientAuthTag = clientAuthTag
+        self.encryptedDeviceName = encryptedDeviceName
     }
 }
 
@@ -172,25 +192,25 @@ public final class E2EESession: @unchecked Sendable {
         let h2cControl = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: transcriptSalt,
-            sharedInfo: Data("BeamDesk-H2C-Control-v1".utf8),
+            sharedInfo: Data("BeamDesk-H2C-Control-v4".utf8),
             outputByteCount: 32
         )
         let c2hControl = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: transcriptSalt,
-            sharedInfo: Data("BeamDesk-C2H-Control-v1".utf8),
+            sharedInfo: Data("BeamDesk-C2H-Control-v4".utf8),
             outputByteCount: 32
         )
         let h2cMedia = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: transcriptSalt,
-            sharedInfo: Data("BeamDesk-H2C-Media-v1".utf8),
+            sharedInfo: Data("BeamDesk-H2C-Media-v4".utf8),
             outputByteCount: 32
         )
         let c2hMedia = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: transcriptSalt,
-            sharedInfo: Data("BeamDesk-C2H-Media-v1".utf8),
+            sharedInfo: Data("BeamDesk-C2H-Media-v4".utf8),
             outputByteCount: 32
         )
 
@@ -216,32 +236,70 @@ public final class E2EESession: @unchecked Sendable {
         }
     }
 
-    /// Computes mutual authentication HMAC proving knowledge of `authSecret` (Pairing PIN or Trusted Device Token).
+    /// Generates cryptographically secure random bytes using the OS CSPRNG (`SecRandomCopyBytes`).
+    public static func randomBytes(_ count: Int) -> Data {
+        guard count > 0 else { return Data() }
+        var bytes = [UInt8](repeating: 0, count: count)
+        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        precondition(status == errSecSuccess, "OS CSPRNG (SecRandomCopyBytes) failed with status \(status)")
+        return Data(bytes)
+    }
+
+    /// Generates a cryptographically secure non-zero 64-bit unsigned integer via `SecRandomCopyBytes`.
+    public static func randomNonZeroUInt64() -> UInt64 {
+        var value: UInt64 = 0
+        repeat {
+            let data = randomBytes(8)
+            value = data.readBigEndianUInt64(at: 0) ?? 0
+        } while value == 0
+        return value
+    }
+
+    /// Constant-time equality comparison for cryptographic tags/keys (prevents timing side-channels).
+    public static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        let lenDiff = a.count ^ b.count
+        let maxCount = max(a.count, b.count)
+        guard maxCount > 0 else { return lenDiff == 0 }
+        var diff: UInt8 = 0
+        let aBytes = Array(a)
+        let bBytes = Array(b)
+        for i in 0..<maxCount {
+            let x: UInt8 = i < aBytes.count ? aBytes[i] : 0
+            let y: UInt8 = i < bBytes.count ? bBytes[i] : 0
+            diff |= (x ^ y)
+        }
+        return lenDiff == 0 && diff == 0
+    }
+
+    /// Computes mutual authentication HMAC proving knowledge of the 256-bit `authKey` (QR pairing key or registered device key).
     public static func computeAuthTag(
         sharedSecret: SharedSecret,
-        authSecret: String,
+        authKey: Data,
         transcript: Data,
         label: String
     ) -> Data {
-        let authKey = sharedSecret.hkdfDerivedSymmetricKey(
+        let authDerived = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
-            salt: Data(authSecret.utf8),
-            sharedInfo: Data("BeamDesk-Auth-\(label)-v1".utf8),
+            salt: authKey,
+            sharedInfo: Data("BeamDesk-Auth-\(label)-v4".utf8),
             outputByteCount: 32
         )
-        let mac = HMAC<SHA256>.authenticationCode(for: transcript, using: authKey)
+        let mac = HMAC<SHA256>.authenticationCode(for: transcript, using: authDerived)
         return Data(mac)
     }
 
+    /// Binds both ephemeral X25519 public keys, fresh CSPRNG nonces, authMode, and opaque IDs into the handshake transcript.
     public static func buildTranscript(
         clientPubKey: Data,
         serverPubKey: Data,
         clientNonce: Data,
         serverNonce: Data,
         clientDeviceID: String,
-        hostID: String
+        hostID: String,
+        authMode: HandshakeAuthMode = .registered
     ) -> Data {
-        var data = Data()
+        var data = Data("BeamDesk-Transcript-v4".utf8)
+        data.append(authMode.rawValue)
         data.append(clientPubKey)
         data.append(serverPubKey)
         data.append(clientNonce)
@@ -251,12 +309,45 @@ public final class E2EESession: @unchecked Sendable {
         return Data(SHA256.hash(data: data))
     }
 
-    public static func randomBytes(_ count: Int) -> Data {
-        var bytes = [UInt8](repeating: 0, count: count)
-        for i in 0..<count {
-            bytes[i] = UInt8.random(in: 0...255)
+    /// Encrypts the client device's display name for `AuthConfirmPayload` so NO name is transmitted in plaintext before auth.
+    public static func sealHandshakeDeviceName(
+        _ name: String,
+        sharedSecret: SharedSecret,
+        authKey: Data,
+        transcript: Data
+    ) -> Data? {
+        let key = sharedSecret.hkdfDerivedSymmetricKey(
+            using: SHA256.self,
+            salt: authKey,
+            sharedInfo: Data("BeamDesk-HandshakeDeviceName-v4".utf8),
+            outputByteCount: 32
+        )
+        let nonceBytes = randomBytes(12)
+        guard let nonce = try? AES.GCM.Nonce(data: nonceBytes),
+              let box = try? AES.GCM.seal(Data(name.utf8), using: key, nonce: nonce) else {
+            return nil
         }
-        return Data(bytes)
+        return box.combined
+    }
+
+    /// Decrypts the client device's display name from `AuthConfirmPayload` after constant-time `clientAuthTag` verification.
+    public static func openHandshakeDeviceName(
+        _ combined: Data,
+        sharedSecret: SharedSecret,
+        authKey: Data,
+        transcript: Data
+    ) -> String? {
+        let key = sharedSecret.hkdfDerivedSymmetricKey(
+            using: SHA256.self,
+            salt: authKey,
+            sharedInfo: Data("BeamDesk-HandshakeDeviceName-v4".utf8),
+            outputByteCount: 32
+        )
+        guard let box = try? AES.GCM.SealedBox(combined: combined),
+              let plain = try? AES.GCM.open(box, using: key) else {
+            return nil
+        }
+        return String(data: plain, encoding: .utf8)
     }
 
     /// Encrypts a control payload: `[seq: 8B][ciphertext...][tag: 16B]`.
@@ -294,7 +385,7 @@ public final class E2EESession: @unchecked Sendable {
         return try seal(plaintext, key: txMediaKey, channel: txMediaChannel, seq: seq)
     }
 
-    /// Decrypts a media/input UDP datagram using the 64-packet sliding anti-replay window.
+    /// Decrypts a media/input UDP datagram using the 2048-packet sliding anti-replay window.
     public func decryptMedia(_ packet: Data) throws -> Data {
         guard packet.count >= 24, let seq = packet.readBigEndianUInt64(at: 0) else {
             throw BeamCryptoError.invalidCiphertext
@@ -338,4 +429,3 @@ public final class E2EESession: @unchecked Sendable {
         }
     }
 }
-

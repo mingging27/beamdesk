@@ -12,9 +12,7 @@ public struct AddHostSheet: View {
     @State private var directHost: String = ""
     @State private var tailscaleHost: String = ""
     @State private var portText: String = "\(BeamWire.defaultDirectPort)"
-    @State private var pin: String = ""
     @State private var connectionMode: ConnectionMode = .auto
-    @State private var showQRScanner: Bool = false
 
     public init(store: ClientSettingsStore, editingHost: SavedHost? = nil) {
         self.store = store
@@ -25,33 +23,17 @@ public struct AddHostSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Button {
-                        showQRScanner = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "qrcode.viewfinder")
-                                .font(.title2)
-                                .foregroundStyle(.blue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("맥북 QR 코드로 페어링")
-                                    .font(.headline)
-                                Text("집 Wi-Fi · Tailscale 주소와 페어링 정보를 자동 입력합니다")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.shield.fill")
+                            .foregroundStyle(.green)
+                        Text("보안을 위해 6자리 PIN은 제거되었습니다. 최초 등록은 홈 화면의 [QR 스캔]으로 맥북의 1회용 256비트 QR을 스캔해 진행하세요.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Section("맥북 기본 정보") {
                     TextField("이름 (예: 내 MacBook Air)", text: $name)
-                    SecureField("6자리 페어링 PIN", text: $pin)
-                        .keyboardType(.numberPad)
                     Picker("연결 방식", selection: $connectionMode) {
                         ForEach(ConnectionMode.allCases) { mode in
                             Text(mode.displayName).tag(mode)
@@ -72,7 +54,7 @@ public struct AddHostSheet: View {
                         .keyboardType(.numberPad)
                 }
             }
-            .navigationTitle(editingHost == nil ? "맥북 추가" : "맥북 설정 편집")
+            .navigationTitle(editingHost == nil ? "맥북 주소 추가" : "맥북 설정 편집")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -85,17 +67,6 @@ public struct AddHostSheet: View {
                 }
             }
             .onAppear(perform: populateInitialValues)
-            .sheet(isPresented: $showQRScanner) {
-                QRScannerView { payload in
-                    name = payload.hostName
-                    hostID = payload.hostID
-                    directHost = payload.directHost
-                    tailscaleHost = payload.tailscaleHost ?? ""
-                    portText = "\(payload.port)"
-                    pin = payload.pin
-                    connectionMode = .auto
-                }
-            }
         }
     }
 
@@ -107,7 +78,6 @@ public struct AddHostSheet: View {
         tailscaleHost = h.tailscaleHost
         portText = "\(h.port)"
         connectionMode = h.connectionMode
-        pin = KeychainStore.load(account: KeychainStore.pinKey(for: h.id)) ?? ""
     }
 
     private func saveHost() {
@@ -121,7 +91,7 @@ public struct AddHostSheet: View {
             connectionMode: connectionMode,
             lastConnectedAt: editingHost?.lastConnectedAt
         )
-        store.upsertHost(host, pin: pin.trimmingCharacters(in: .whitespaces))
+        store.upsertHost(host)
         dismiss()
     }
 }

@@ -76,9 +76,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private var udpListeners: [NWListener] = []
     private var tcpConnections: [ObjectIdentifier: NWConnection] = [:]
     private var tcpDeframers: [ObjectIdentifier: TCPPacketDeframer] = [:]
+    private var authenticatedTCPConnIDs: Set<ObjectIdentifier> = []
     private var udpConnections: [ObjectIdentifier: NWConnection] = [:]
     private var allowedByLocalIP: [String: TransportPathKind] = [:]
 
+    public var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)?
+    public var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
@@ -162,6 +165,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             udpListeners.removeAll()
             tcpConnections.removeAll()
             tcpDeframers.removeAll()
+            authenticatedTCPConnIDs.removeAll()
             udpConnections.removeAll()
             allowedByLocalIP.removeAll()
             return res
@@ -188,16 +192,24 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         conn?.send(content: packet.encode(), completion: .idempotent)
     }
 
+    public func markControlAuthenticated(connectionID: ObjectIdentifier) {
+        lock.withLock {
+            _ = authenticatedTCPConnIDs.insert(connectionID)
+        }
+    }
+
     public func disconnectControl(connectionID: ObjectIdentifier?) {
         let toCancel: [NWConnection] = lock.withLock {
             if let id = connectionID {
                 tcpDeframers.removeValue(forKey: id)
+                authenticatedTCPConnIDs.remove(id)
                 if let c = tcpConnections.removeValue(forKey: id) { return [c] }
                 return []
             } else {
                 let all = Array(tcpConnections.values)
                 tcpConnections.removeAll()
                 tcpDeframers.removeAll()
+                authenticatedTCPConnIDs.removeAll()
                 return all
             }
         }
@@ -227,7 +239,8 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     self.disconnectControl(connectionID: connID)
                     return
                 }
-                self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)] ← \(remoteDesc)", "INFO")
+                self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", "INFO")
+                self.onControlConnected?(connID, pathKind, remoteDesc)
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
 
             case let .failed(err):
@@ -242,13 +255,30 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     private func receiveTCPLoop(_ conn: NWConnection, connID: ObjectIdentifier, pathKind: TransportPathKind, remoteKey: String) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+        let isAuthedNow = lock.withLock { authenticatedTCPConnIDs.contains(connID) }
+        let readLimit = isAuthedNow ? 65_536 : (BeamWire.maxPreAuthTCPBytes + 1)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: readLimit) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
-                let packets: [OuterPacket] = self.lock.withLock {
-                    self.tcpDeframers[connID]?.append(data) ?? []
+                let isAuthed = self.lock.withLock { self.authenticatedTCPConnIDs.contains(connID) }
+                if !isAuthed {
+                    let allowed = self.onPreAuthBytesReceived?(connID, data.count) ?? (data.count <= BeamWire.maxPreAuthTCPBytes)
+                    if !allowed {
+                        self.onLog?("인증 전 수신 한도(4KB) 초과 연결 차단", "WARN")
+                        self.disconnectControl(connectionID: connID)
+                        return
+                    }
                 }
-                for pkt in packets {
+                let maxFrameLen = isAuthed ? BeamWire.maxTCPFrameSize : BeamWire.maxPreAuthTCPBytes
+                let result: (packets: [OuterPacket], exceededLimit: Bool) = self.lock.withLock {
+                    self.tcpDeframers[connID]?.appendChecked(data, maxFrameLength: maxFrameLen) ?? ([], false)
+                }
+                if result.exceededLimit {
+                    self.onLog?(isAuthed ? "비정상 크기 제어 프레임 차단" : "인증 전 프레임 크기(4KB) 초과 연결 차단", "WARN")
+                    self.disconnectControl(connectionID: connID)
+                    return
+                }
+                for pkt in result.packets {
                     self.onControlPacket?(pkt, pathKind, remoteKey, connID)
                 }
             }
@@ -264,6 +294,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         let existed: Bool = lock.withLock {
             let had = tcpConnections.removeValue(forKey: connID) != nil
             tcpDeframers.removeValue(forKey: connID)
+            authenticatedTCPConnIDs.remove(connID)
             return had
         }
         if existed {
