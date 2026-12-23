@@ -3,15 +3,27 @@ import CoreGraphics
 import AppKit
 import BeamCore
 
-/// Low-latency macOS CGEvent input injector supporting multi-monitor coordinate mapping,
-/// drag/scroll/modifiers, Korean Unicode text input, and macOS Space/Mission Control shortcuts.
+/// Low-latency macOS CGEvent input injector supporting:
+/// - Multi-monitor coordinate mapping & ordered drag/scroll/modifiers
+/// - Mac-side hardware key repeat with 0.3s keepalive dead-man cutoff (`MacKeyRepeatController`)
+/// - Complete pressed button/key tracking (`PressedInputTracker`) releasing all real mouse/key states on disconnect or backgrounding
+/// - Korean Hangul Unicode text input and macOS Space/Mission Control shortcuts
 public final class InputInjector: @unchecked Sendable {
     private let lock = NSLock()
+    private let repeatQueue = DispatchQueue(label: "com.beamdesk.host.input.repeat", qos: .userInteractive)
+    private let pressedTracker = PressedInputTracker()
+    private let repeatController = MacKeyRepeatController(
+        initialDelaySeconds: 0.40,
+        repeatIntervalSeconds: 0.035,
+        keepAliveTimeoutSeconds: 0.30
+    )
+
     private var activeDisplayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
     private var lastMouseSeq: UInt32 = 0
     private var isLeftDragging: Bool = false
     private var isRightDragging: Bool = false
     private var lastCursorPosition: CGPoint = .zero
+    private var repeatTimer: DispatchSourceTimer?
     private let eventSource: CGEventSource?
 
     public init() {
@@ -19,6 +31,10 @@ public final class InputInjector: @unchecked Sendable {
         if let loc = CGEvent(source: nil)?.location {
             self.lastCursorPosition = loc
         }
+    }
+
+    deinit {
+        releaseAllAndReset()
     }
 
     public func updateDisplay(displayID: UInt32) {
@@ -29,12 +45,42 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    public func resetSequence() {
-        lock.withLock {
+    /// Releases EVERY currently held mouse button and keyboard key via real `CGEvent`s, stops key repeat immediately,
+    /// and resets sequence state. Call on client disconnect, app backgrounding, or session reset.
+    public func releaseAllAndReset() {
+        stopRepeatTimer()
+        let repeatReleases = repeatController.releaseAll()
+        let trackerReleases = pressedTracker.drainReleaseEvents()
+        let currentPos = lock.withLock { () -> CGPoint in
             lastMouseSeq = 0
             isLeftDragging = false
             isRightDragging = false
+            return CGEvent(source: nil)?.location ?? lastCursorPosition
         }
+
+        var releasedKeyCodes: Set<UInt16> = []
+        for event in trackerReleases {
+            switch event {
+            case let .mouseUp(button, _, _):
+                postMouseUpEvent(button: button, at: currentPos)
+            case let .keyUp(code, mods):
+                if releasedKeyCodes.insert(code).inserted {
+                    postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
+                }
+            default:
+                break
+            }
+        }
+        for action in repeatReleases {
+            if case let .releaseKey(code, mods) = action, releasedKeyCodes.insert(code).inserted {
+                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
+            }
+        }
+    }
+
+    /// Backward-compatible alias ensuring every legacy reset call genuinely releases held buttons & keys.
+    public func resetSequence() {
+        releaseAllAndReset()
     }
 
     public func handle(_ event: InputEvent) {
@@ -50,9 +96,11 @@ public final class InputInjector: @unchecked Sendable {
         case let .scroll(dx, dy, isPrecise):
             handleScroll(dx: dx, dy: dy, isPrecise: isPrecise)
         case let .keyDown(macKeyCode, modifiers):
-            handleKey(macKeyCode: macKeyCode, modifiers: modifiers, isDown: true)
+            handleKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
         case let .keyUp(macKeyCode, modifiers):
-            handleKey(macKeyCode: macKeyCode, modifiers: modifiers, isDown: false)
+            handleKeyUp(macKeyCode: macKeyCode, modifiers: modifiers)
+        case let .keyHoldKeepAlive(macKeyCode, modifiers):
+            repeatController.onKeepAlive(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
         case let .unicodeText(text):
             handleUnicodeText(text)
         case let .magnify(delta):
@@ -145,6 +193,7 @@ public final class InputInjector: @unchecked Sendable {
             }
         }()
 
+        pressedTracker.recordMouseDown(button: button)
         lock.withLock {
             lastCursorPosition = point
             if button == 0 { isLeftDragging = true }
@@ -165,6 +214,17 @@ public final class InputInjector: @unchecked Sendable {
             point = mapNormalizedPoint(normX: normX, normY: normY)
         }
 
+        pressedTracker.recordMouseUp(button: button)
+        lock.withLock {
+            lastCursorPosition = point
+            if button == 0 { isLeftDragging = false }
+            if button == 1 { isRightDragging = false }
+        }
+
+        postMouseUpEvent(button: button, at: point)
+    }
+
+    private func postMouseUpEvent(button: UInt8, at point: CGPoint) {
         let (eventType, cgButton): (CGEventType, CGMouseButton) = {
             switch button {
             case 1: return (.rightMouseUp, .right)
@@ -172,13 +232,6 @@ public final class InputInjector: @unchecked Sendable {
             default: return (.leftMouseUp, .left)
             }
         }()
-
-        lock.withLock {
-            lastCursorPosition = point
-            if button == 0 { isLeftDragging = false }
-            if button == 1 { isRightDragging = false }
-        }
-
         if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: cgButton) {
             cgEvent.post(tap: .cghidEventTap)
         }
@@ -200,12 +253,70 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    private func handleKey(macKeyCode: UInt16, modifiers: UInt32, isDown: Bool) {
+    private func handleKeyDown(macKeyCode: UInt16, modifiers: UInt32) {
+        let now = ProcessInfo.processInfo.systemUptime
+        pressedTracker.recordKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
+        repeatController.onKeyDown(macKeyCode: macKeyCode, modifiers: modifiers, now: now)
+        ensureRepeatTimerRunning()
+        postKeyEvent(macKeyCode: macKeyCode, modifiers: modifiers, isDown: true, isAutoRepeat: false)
+    }
+
+    private func handleKeyUp(macKeyCode: UInt16, modifiers: UInt32) {
+        pressedTracker.recordKeyUp(macKeyCode: macKeyCode)
+        repeatController.onKeyUp(macKeyCode: macKeyCode)
+        if !repeatController.hasHeldKeys {
+            stopRepeatTimer()
+        }
+        postKeyEvent(macKeyCode: macKeyCode, modifiers: modifiers, isDown: false, isAutoRepeat: false)
+    }
+
+    private func postKeyEvent(macKeyCode: UInt16, modifiers: UInt32, isDown: Bool, isAutoRepeat: Bool) {
         guard let cgEvent = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(macKeyCode), keyDown: isDown) else {
             return
         }
         cgEvent.flags = cgEventFlags(from: BeamModifiers(rawValue: modifiers))
+        if isDown && isAutoRepeat {
+            cgEvent.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        }
         cgEvent.post(tap: .cghidEventTap)
+    }
+
+    private func ensureRepeatTimerRunning() {
+        lock.withLock {
+            guard repeatTimer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: repeatQueue)
+            timer.schedule(deadline: .now() + 0.015, repeating: 0.015, leeway: .milliseconds(2))
+            timer.setEventHandler { [weak self] in
+                self?.processRepeatTick()
+            }
+            repeatTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func stopRepeatTimer() {
+        let timer = lock.withLock { () -> DispatchSourceTimer? in
+            let prev = repeatTimer
+            repeatTimer = nil
+            return prev
+        }
+        timer?.cancel()
+    }
+
+    private func processRepeatTick() {
+        let actions = repeatController.tick(now: ProcessInfo.processInfo.systemUptime)
+        for action in actions {
+            switch action {
+            case let .repeatKeyDown(code, mods):
+                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: true, isAutoRepeat: true)
+            case let .releaseKey(code, mods):
+                pressedTracker.recordKeyUp(macKeyCode: code)
+                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
+            }
+        }
+        if !repeatController.hasHeldKeys {
+            stopRepeatTimer()
+        }
     }
 
     /// Injects arbitrary composed Unicode strings (e.g., Korean Hangul / Emoji typed from iPad on-screen keyboard).
@@ -230,7 +341,6 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     private func handleMagnify(delta: Float) {
-        // Map pinch zoom cleanly to Cmd + '=' or Cmd + '-'
         let keyCode: CGKeyCode = delta >= 0 ? 0x18 : 0x1B
         postKeyCombo(keyCode: keyCode, flags: .maskCommand)
     }

@@ -285,29 +285,47 @@ public struct RemoteSessionView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Virtual Modifier & Function Key Bar
+    // MARK: - Virtual Modifier & Coding Shortcut Bar (Spec Section 7)
 
     private var virtualModifierBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 keyTapButton("Esc", code: KeyCodeMap.macKeyEscape)
                 keyTapButton("Tab", code: KeyCodeMap.macKeyTab)
-
-                Divider().frame(height: 22)
-
-                modifierToggle("⌘ Cmd", flag: .command)
-                modifierToggle("⌥ Opt", flag: .option)
-                modifierToggle("⌃ Ctrl", flag: .control)
-                modifierToggle("⇧ Shift", flag: .shift)
-
-                Divider().frame(height: 22)
-
+                shortcutButton("⇧Tab") { sendCombo(KeyCodeMap.macKeyTab, mods: .shift) }
                 shortcutButton("한/영") { session.sendInput(.systemShortcut(.switchInputSource)) }
+
+                Divider().frame(height: 22)
+
+                modifierToggle("⌘", flag: .command)
+                modifierToggle("⌥", flag: .option)
+                modifierToggle("⌃", flag: .control)
+                modifierToggle("⇧", flag: .shift)
+
+                Divider().frame(height: 22)
+
+                // OS-intercepted & essential VS Code coding shortcuts (Spec Section 7)
+                shortcutButton("⌘W") { sendCombo(KeyCodeMap.macKeyW, mods: .command) }
+                shortcutButton("⌘P") { sendCombo(KeyCodeMap.macKeyP, mods: .command) }
+                shortcutButton("⌘⇧P") { sendCombo(KeyCodeMap.macKeyP, mods: [.command, .shift]) }
+                shortcutButton("⌘S") { sendCombo(KeyCodeMap.macKeyS, mods: .command) }
+                shortcutButton("⌘F") { sendCombo(KeyCodeMap.macKeyF, mods: .command) }
+                shortcutButton("⌘⇧F") { sendCombo(KeyCodeMap.macKeyF, mods: [.command, .shift]) }
+                shortcutButton("⌘/") { sendCombo(KeyCodeMap.macKeySlash, mods: .command) }
+                shortcutButton("⌘D") { sendCombo(KeyCodeMap.macKeyD, mods: .command) }
+                shortcutButton("⌘B") { sendCombo(KeyCodeMap.macKeyB, mods: .command) }
+                shortcutButton("⌘Z") { sendCombo(KeyCodeMap.macKeyZ, mods: .command) }
+                shortcutButton("⌘⇧Z") { sendCombo(KeyCodeMap.macKeyZ, mods: [.command, .shift]) }
+                shortcutButton("⌃`") { sendCombo(KeyCodeMap.macKeyGrave, mods: .control) }
+
+                Divider().frame(height: 22)
+
+                shortcutButton("⌥←") { sendCombo(KeyCodeMap.macKeyLeftArrow, mods: .option) }
+                shortcutButton("⌥→") { sendCombo(KeyCodeMap.macKeyRightArrow, mods: .option) }
+                shortcutButton("⌘←") { sendCombo(KeyCodeMap.macKeyLeftArrow, mods: .command) }
+                shortcutButton("⌘→") { sendCombo(KeyCodeMap.macKeyRightArrow, mods: .command) }
                 shortcutButton("⌘C") { sendCombo(KeyCodeMap.macKeyC, mods: .command) }
                 shortcutButton("⌘V") { sendCombo(KeyCodeMap.macKeyV, mods: .command) }
-                shortcutButton("⌘Z") { sendCombo(KeyCodeMap.macKeyZ, mods: .command) }
-                shortcutButton("Spotlight") { session.sendInput(.systemShortcut(.spotlight)) }
-                shortcutButton("Mission") { session.sendInput(.systemShortcut(.missionControl)) }
 
                 Divider().frame(height: 22)
 

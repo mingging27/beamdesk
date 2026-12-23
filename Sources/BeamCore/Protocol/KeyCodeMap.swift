@@ -35,6 +35,26 @@ public enum KeyCodeMap {
     public static let macKeyQ: UInt16 = 0x0C
     public static let macKeyW: UInt16 = 0x0D
     public static let macKeyT: UInt16 = 0x11
+    public static let macKeyP: UInt16 = 0x23
+    public static let macKeyS: UInt16 = 0x01
+    public static let macKeyF: UInt16 = 0x03
+    public static let macKeyD: UInt16 = 0x02
+    public static let macKeyB: UInt16 = 0x0B
+    public static let macKeySlash: UInt16 = 0x2C
+    public static let macKeyGrave: UInt16 = 0x32
+
+    /// macOS virtual key codes for pure modifier keys (tracked & released, never auto-repeated).
+    public static let modifierKeyCodes: Set<UInt16> = [
+        0x36, // Right Command
+        0x37, // Left Command
+        0x38, // Left Shift
+        0x39, // Caps Lock
+        0x3A, // Left Option
+        0x3B, // Left Control
+        0x3C, // Right Shift
+        0x3D, // Right Option
+        0x3E  // Right Control
+    ]
 
     /// Converts USB HID usage code (`UIKeyboardHIDUsage.rawValue`) -> macOS `CGKeyCode`.
     public static func macKeyCode(fromHIDUsage hid: Int) -> UInt16? {

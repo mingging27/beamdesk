@@ -64,6 +64,20 @@
 
 ---
 
+## 4단계: 조작감
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| S4-1 | 즉시 싱글탭 클릭 및 통합 더블/트리플클릭 | **미확인** | 직접 터치·가상 트랙패드·외장 마우스/트랙패드 각각에서 싱글탭, 빠른 더블탭(단어 선택), 빠른 트리플탭(줄 선택) 수행 및 HUD `클릭→표시` 확인 | 첫 탭이 더블탭 대기(~300ms) 없이 즉시 클릭으로 전달되고, 0.32초 이내 근거리 재탭 시 `clickCount 2/3`으로 단어/줄 선택 정상 동작 | 4단계 (`MultiClickResolver`, `RemoteInputView.swift`) |
+| S4-2 | 로컬 핀치 줌 & 2손가락 화면 이동 즉시 반응 | **미확인** | VS Code 화면을 두 손가락으로 확대(1x~4x)·이동·축소 반복 (네트워크 지연 중에도 확인) | 네트워크 왕복을 기다리지 않고 iPad GPU에서 즉시 부드럽게 확대/이동되며, 확대 상태에서도 클릭·드래그 좌표가 정확히 매핑됨 | 4단계 (`RemoteInputView.swift` `handlePinch`/`handleTwoFingerScroll`, `MetalVideoView.swift`) |
+| S4-3 | 드래그 시작점 정확성 및 순서 보장 | **미확인** | VS Code 코드 줄의 특정 글자 위에서 손가락/트랙패드로 드래그해 텍스트 선택 10회 반복 | 드래그 시작점이 손가락이 처음 닿은 글자에서 밀리지 않으며, 누름·이동·뗌 순서가 꼬이지 않고 정확히 선택됨 | 4단계 (`DragStartAnchor`, `InputRoutePolicy`, `ClientSession.swift`, `RemoteInputView.swift`) |
+| S4-4 | 연결 끊김·백그라운드 전환 시 눌린 버튼/키 해제 | **미확인** | ① 드래그 중 또는 키를 누른 상태에서 iPad 홈 화면으로 나가기(백그라운드) ② 키를 누른 채 강제 연결 해제 | 맥에서 마우스 버튼이나 키가 눌린 채 남지 않고 즉시 해제되며, 키 반복도 즉시 멈춤 | 4단계 (`PressedInputTracker`, `MacKeyRepeatController`, `InputInjector.swift`, `HostServer.swift`, `ClientSession.swift`) |
+| S4-5 | iPad 화면 키보드 한글 입력 자모 분리 방지 | **미확인** | iPad 화면 키보드(두벌식)로 VS Code/터미널에 `"안녕하세요 한글 주석 테스트"` 및 Enter·Backspace 입력 | 자모 분리(`ㅇㅏㄴㄴㅕㅇ`)나 마지막 글자 누락 없이 정상 조합되어 입력되고 Enter 전 마지막 음절도 누락 없음 | 4단계 (`SoftKeyboardIMEProcessor`, `RemoteInputView.swift`) |
+| S4-6 | 외장 키보드 키 반복 및 0.3초 무신호 자동 정지 | **미확인** | 외장 키보드에서 방향키(←/→/↑/↓), Backspace, 일반 글자를 2초간 누르고 있다가 뗌. 입력 중 의도적으로 연결/포커스 전환(`pressesCancelled`) 유도 | macOS와 유사하게 0.4초 후 부드럽게 반복되며, 키를 떼거나 취소/끊김 시 0.3초 이내 반복이 즉시 멈추고 키가 풀림 | 4단계 (`MacKeyRepeatController`, `InputInjector.swift`, `RemoteInputView.swift` `0.1s` keepalive & `pressesCancelled`) |
+| S4-7 | 코딩 단축키 18종 전달 및 특수키 바 버튼 동작 | **미확인** | 외장 키보드로 `⌘P, ⌘⇧P, ⌘S, ⌘W, ⌘F, ⌘⇧F, ⌘/, ⌘D, ⌘B, ⌘Z, ⌘⇧Z, ⌃\`, ⌥방향키, ⌘방향키, Esc, Tab, ⇧Tab, 한/영` 실행 및 특수키 바 버튼 동작 확인 | iPadOS 우선권 허용 단축키가 맥 VS Code에 전달되며, iPadOS가 가로채는 `한/영`(Globe/CapsLock/⌃Space)·`⌘W`(멀티윈도우 상황 등)는 특수키 바 버튼으로 확실히 실행됨 | 4단계 (`CodingShortcutCatalog`, `RemoteInputView.swift` `keyCommands`, `RemoteSessionView.swift` `virtualModifierBar`) |
+
+---
+
 ## 8단계 시작 직전 보류 항목
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |

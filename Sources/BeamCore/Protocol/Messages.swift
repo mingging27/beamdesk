@@ -196,6 +196,8 @@ public enum InputEvent: Equatable, Sendable {
     case unicodeText(String)
     case magnify(delta: Float)
     case systemShortcut(SystemShortcutAction)
+    /// 0.1s heartbeat sent by iPad while a hardware key is held so Mac repeats safely with a 0.3s dead-man cutoff.
+    case keyHoldKeepAlive(macKeyCode: UInt16, modifiers: UInt32)
 
     private enum Tag: UInt8 {
         case mouseMove = 1
@@ -208,6 +210,7 @@ public enum InputEvent: Equatable, Sendable {
         case unicodeText = 8
         case magnify = 9
         case systemShortcut = 10
+        case keyHoldKeepAlive = 11
     }
 
     public var isMeasurableClickOrKey: Bool {
@@ -267,6 +270,10 @@ public enum InputEvent: Equatable, Sendable {
         case let .systemShortcut(action):
             out.append(Tag.systemShortcut.rawValue)
             out.append(action.rawValue)
+        case let .keyHoldKeepAlive(macKeyCode, modifiers):
+            out.append(Tag.keyHoldKeepAlive.rawValue)
+            out.appendBigEndian(macKeyCode)
+            out.appendBigEndian(modifiers)
         }
         return out
     }
@@ -330,6 +337,11 @@ public enum InputEvent: Equatable, Sendable {
             let s = data.startIndex
             guard let action = SystemShortcutAction(rawValue: data[s + 1]) else { return nil }
             return .systemShortcut(action)
+        case .keyHoldKeepAlive:
+            guard data.count >= 7,
+                  let code = data.readBigEndianUInt16(at: 1),
+                  let mods = data.readBigEndianUInt32(at: 3) else { return nil }
+            return .keyHoldKeepAlive(macKeyCode: code, modifiers: mods)
         }
     }
 }
@@ -389,6 +401,7 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         lossSampleCount1s: Int = 0
     )
     case clipboardUpdate(text: String, originID: String)
+    case releaseAllInputs
     case disconnect(reason: String)
 
     public func encodeInner() throws -> Data {

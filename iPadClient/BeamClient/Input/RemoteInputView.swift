@@ -3,10 +3,11 @@ import UIKit
 import BeamCore
 
 /// Multi-modal iPadOS input surface supporting:
-/// 1. Direct Touch (tap, double-tap, long-press right-click, drag, 2-finger tap/scroll, pinch zoom, 3-finger Space swipe)
-/// 2. Virtual Trackpad Mode (relative cursor with acceleration curve)
-/// 3. External Magic Keyboard & Mouse/Trackpad (UIHover, indirect scroll, primary/secondary click, hardware keyDown/keyUp)
-/// 4. On-screen iOS Keyboard with full Korean Hangul IME support
+/// 1. Direct Touch (instant 0ms-wait tap + multi-click, exact touch-down drag anchor, 2-finger right-click/scroll, local GPU pinch zoom & pan, 3-finger Space swipe)
+/// 2. Virtual Trackpad Mode (relative cursor with unified multi-click rule)
+/// 3. External Magic Keyboard & Mouse/Trackpad (UIHover, indirect click/drag with unified multi-click & touch-down anchor,
+///    hardware keyDown/keyUp/pressesCancelled, 0.1s keyHoldKeepAlive for Mac-side key repeat, coding shortcut priority)
+/// 4. On-screen iOS Keyboard with incremental Korean Hangul IME processor (no jamo splitting)
 public struct RemoteInputView: UIViewRepresentable {
     @ObservedObject var session: ClientSession
     let inputMode: InputControlMode
@@ -57,6 +58,15 @@ public struct RemoteInputView: UIViewRepresentable {
     }
 }
 
+/// Hidden UITextField proxy that forwards coding `UIKeyCommand`s to `RemoteInputSurfaceView` even while soft keyboard is open.
+private final class BeamIMETextField: UITextField {
+    weak var shortcutDelegateView: RemoteInputSurfaceView?
+
+    override var keyCommands: [UIKeyCommand]? {
+        shortcutDelegateView?.codingPriorityKeyCommands
+    }
+}
+
 public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate {
     weak var session: ClientSession?
     var stickyModifiers: BeamModifiers = []
@@ -69,17 +79,35 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private var trackpadSensitivity: Double = 1.4
     private var hapticsEnabled: Bool = true
 
+    // Step 4 shared BeamCore interaction controllers
+    private let clickResolver = MultiClickResolver(maxIntervalSeconds: 0.32, maxDistancePoints: 32.0, maxClickCount: 3)
+    private let directDragAnchor = DragStartAnchor()
+    private let indirectDragAnchor = DragStartAnchor()
+    private let imeProcessor = SoftKeyboardIMEProcessor()
+
     private var lastPanLocation: CGPoint = .zero
     private var lastScrollLocation: CGPoint = .zero
     private var isDirectDragging: Bool = false
+    private var isIndirectDragging: Bool = false
     private var pinchBaseZoom: CGFloat = 1.0
     private var pinchBasePanNDC: CGPoint = .zero
+    private var pinchBaseLocation: CGPoint = .zero
+    private weak var pinchGestureRecognizer: UIPinchGestureRecognizer?
     private var lastSingleTouchDownTimestamp: TimeInterval? = nil
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
-    // Hidden UITextField proxy for full Korean Hangul & Emoji iPadOS soft keyboard IME composition
-    private let imeTextField = UITextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
-    private let imeSentinel = "\u{200B}" // Zero-width space sentinel so Backspace is always detectable
+    // Hardware external keyboard hold state -> 0.1s keepalive timer for Mac-side key repeat ([B]#5)
+    private var heldHardwareKeys: [UInt16: BeamModifiers] = [:]
+    private var keyKeepAliveTimer: Timer?
+    private var lastPressesBeganDispatch: (code: UInt16, mods: UInt32, at: TimeInterval)? = nil
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
+    // Hidden UITextField proxy for Korean Hangul & Emoji iPadOS soft keyboard IME composition
+    private let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+    private let imeSentinel = SoftKeyboardIMEProcessor.sentinel
+    private var isResettingIMEField = false
+
+    fileprivate lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -87,15 +115,30 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         isMultipleTouchEnabled = true
         setupIMEProxy()
         setupGestureRecognizers()
+        setupLifecycleObservers()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        keyKeepAliveTimer?.invalidate()
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     public override var canBecomeFirstResponder: Bool { true }
 
+    public override var keyCommands: [UIKeyCommand]? {
+        codingPriorityKeyCommands
+    }
+
     func configure(inputMode: InputControlMode, naturalScrolling: Bool, trackpadSensitivity: Double, hapticsEnabled: Bool) {
+        if self.inputMode != inputMode {
+            clickResolver.reset()
+        }
         self.inputMode = inputMode
         self.naturalScrolling = naturalScrolling
         self.trackpadSensitivity = trackpadSensitivity
@@ -110,6 +153,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             }
         } else {
             if imeTextField.isFirstResponder {
+                flushPendingIMEText()
                 imeTextField.resignFirstResponder()
                 becomeFirstResponder()
             }
@@ -117,6 +161,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     }
 
     private func setupIMEProxy() {
+        imeTextField.shortcutDelegateView = self
         imeTextField.alpha = 0.01
         imeTextField.autocorrectionType = .no
         imeTextField.autocapitalizationType = .none
@@ -131,50 +176,138 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     }
 
     private func resetIMESentinel() {
+        isResettingIMEField = true
         imeTextField.text = imeSentinel
+        imeProcessor.reset()
+        isResettingIMEField = false
+    }
+
+    private func setupLifecycleObservers() {
+        let resignObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.releaseAllLocalAndRemoteInputs()
+        }
+        let bgObs = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.releaseAllLocalAndRemoteInputs()
+        }
+        lifecycleObservers = [resignObs, bgObs]
+    }
+
+    private func releaseAllLocalAndRemoteInputs() {
+        keyKeepAliveTimer?.invalidate()
+        keyKeepAliveTimer = nil
+        heldHardwareKeys.removeAll()
+        isDirectDragging = false
+        isIndirectDragging = false
+        directDragAnchor.clear()
+        indirectDragAnchor.clear()
+        clickResolver.reset()
+        session?.releaseAllRemoteInputs()
+    }
+
+    // MARK: - Coding Shortcut Priority (Spec Section 7)
+
+    private func buildCodingKeyCommands() -> [UIKeyCommand] {
+        var commands: [UIKeyCommand] = []
+        for (idx, spec) in CodingShortcutCatalog.all.enumerated() {
+            let input: String
+            switch spec.uiKeyInput {
+            case "UIKeyInputLeftArrow": input = UIKeyCommand.inputLeftArrow
+            case "UIKeyInputRightArrow": input = UIKeyCommand.inputRightArrow
+            case "UIKeyInputUpArrow": input = UIKeyCommand.inputUpArrow
+            case "UIKeyInputDownArrow": input = UIKeyCommand.inputDownArrow
+            case "UIKeyInputEscape": input = UIKeyCommand.inputEscape
+            default: input = spec.uiKeyInput
+            }
+
+            let cmd = UIKeyCommand(
+                title: spec.label,
+                image: nil,
+                action: #selector(handleCodingKeyCommand(_:)),
+                input: input,
+                modifierFlags: uiModifierFlags(from: spec.modifiers),
+                propertyList: idx
+            )
+            cmd.wantsPriorityOverSystemBehavior = true
+            cmd.discoverabilityTitle = spec.label
+            commands.append(cmd)
+        }
+        return commands
+    }
+
+    @objc private func handleCodingKeyCommand(_ command: UIKeyCommand) {
+        guard let idx = command.propertyList as? Int,
+              idx >= 0 && idx < CodingShortcutCatalog.all.count else {
+            return
+        }
+        let spec = CodingShortcutCatalog.all[idx]
+        let now = ProcessInfo.processInfo.systemUptime
+        let combinedMods = spec.modifiers.union(stickyModifiers)
+
+        // Deduplicate if `pressesBegan` already delivered this exact keydown within 60ms
+        if let prev = lastPressesBeganDispatch,
+           prev.code == spec.macKeyCode,
+           prev.mods == combinedMods.rawValue,
+           (now - prev.at) < 0.06 {
+            return
+        }
+
+        if let sysAction = spec.systemShortcutFallback {
+            session?.sendInput(.systemShortcut(sysAction), occurredAt: now)
+        } else {
+            session?.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue), occurredAt: now)
+            session?.sendInput(.keyUp(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue))
+        }
+        if !stickyModifiers.isEmpty {
+            stickyModifiers = []
+            onModifiersConsumed?()
+        }
     }
 
     // MARK: - Gesture Setup
 
     private func setupGestureRecognizers() {
-        // 1. Single-finger tap (Left Click)
+        // 1. Single-finger tap (IMMEDIATE Left Click — NO doubleTap require(toFail:) wait!)
+        // Multi-clicks (clickCount 2 / 3) are resolved instantaneously via `MultiClickResolver`.
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.numberOfTouchesRequired = 1
         singleTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.pencil.rawValue)]
 
-        // 2. Double-finger tap (Right Click)
+        // 2. Two-finger tap (Right Click)
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
 
-        // 3. Single-finger double tap (Double Click)
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.numberOfTouchesRequired = 1
-        singleTap.require(toFail: doubleTap)
-
-        // 4. Long press (Right Click in Direct Touch)
+        // 3. Long press (Right Click in Direct Touch)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
 
-        // 5. 1-finger pan (Drag in Direct Touch, Cursor move in Trackpad mode)
+        // 4. 1-finger pan (Drag in Direct Touch using initial touch-down anchor; Cursor move in Trackpad mode)
         let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
         oneFingerPan.minimumNumberOfTouches = 1
         oneFingerPan.maximumNumberOfTouches = 1
         oneFingerPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.pencil.rawValue)]
 
-        // 6. 2-finger pan (Smooth Trackpad Scroll)
+        // 5. 2-finger pan (Local Viewport Pan when zoomed; Smooth Trackpad Scroll otherwise)
         let twoFingerScroll = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
         twoFingerScroll.minimumNumberOfTouches = 2
         twoFingerScroll.maximumNumberOfTouches = 2
         twoFingerScroll.delegate = self
 
-        // 7. Pinch (Viewport GPU Zoom 1x..4x)
+        // 6. Pinch (Immediate Local GPU Viewport Zoom 1x..4x + Focal Pan — Zero Network Wait)
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.delegate = self
+        self.pinchGestureRecognizer = pinch
 
-        // 8. 3-finger swipes (macOS Space Switch / Mission Control)
+        // 7. 3-finger swipes (macOS Space Switch / Mission Control)
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
         swipeLeft.numberOfTouchesRequired = 3
         swipeLeft.direction = .left
@@ -187,7 +320,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         swipeUp.numberOfTouchesRequired = 3
         swipeUp.direction = .up
 
-        // 9. Hardware Magic Keyboard / Bluetooth Mouse Hover + Indirect Click + Hardware Scroll
+        // 8. Hardware Magic Keyboard / Bluetooth Mouse Hover + Indirect Click (unified MultiClickResolver) + Drag + Scroll
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
         let indirectPrimaryClick = UITapGestureRecognizer(target: self, action: #selector(handleIndirectPrimaryClick(_:)))
@@ -205,27 +338,33 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         hardwareScroll.allowedScrollTypesMask = [.continuous, .discrete]
         hardwareScroll.maximumNumberOfTouches = 0
 
-        [singleTap, twoFingerTap, doubleTap, longPress, oneFingerPan, twoFingerScroll, pinch,
+        [singleTap, twoFingerTap, longPress, oneFingerPan, twoFingerScroll, pinch,
          swipeLeft, swipeRight, swipeUp, hover, indirectPrimaryClick, indirectSecondaryClick,
          indirectDrag, hardwareScroll].forEach { addGestureRecognizer($0) }
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Allow pinch zoom and 2-finger pan cleanly without fighting
         return (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
             || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
     }
 
-    // MARK: - Touch Down Timestamps (UITouch.timestamp)
+    // MARK: - Touch Down Timestamps & Exact Drag Start Anchor ([B]#1)
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         let activeCount = event?.allTouches?.filter { $0.phase == .began || $0.phase == .moved || $0.phase == .stationary }.count ?? touches.count
-        if let earliest = touches.map(\.timestamp).min() {
-            if activeCount >= 2 {
-                lastTwoFingerTouchDownTimestamp = earliest
+
+        if let firstTouch = touches.min(by: { $0.timestamp < $1.timestamp }) {
+            let loc = firstTouch.location(in: self)
+            if firstTouch.type == .indirectPointer {
+                lastSingleTouchDownTimestamp = firstTouch.timestamp
+                indirectDragAnchor.recordTouchDown(x: Double(loc.x), y: Double(loc.y), timestamp: firstTouch.timestamp)
+            } else if activeCount >= 2 {
+                lastTwoFingerTouchDownTimestamp = firstTouch.timestamp
+                directDragAnchor.clear()
             } else {
-                lastSingleTouchDownTimestamp = earliest
+                lastSingleTouchDownTimestamp = firstTouch.timestamp
+                directDragAnchor.recordTouchDown(x: Double(loc.x), y: Double(loc.y), timestamp: firstTouch.timestamp)
             }
         }
     }
@@ -235,42 +374,50 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
         if !imeTextField.isFirstResponder { becomeFirstResponder() }
         guard let session else { return }
+        let loc = gr.location(in: self)
         let touchDownAt = lastSingleTouchDownTimestamp
         lastSingleTouchDownTimestamp = nil
-        if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
-        }
-        triggerHaptic(.light)
-    }
+        directDragAnchor.clear()
 
-    @objc private func handleDoubleTap(_ gr: UITapGestureRecognizer) {
-        guard let session else { return }
-        let touchDownAt = lastSingleTouchDownTimestamp
-        lastSingleTouchDownTimestamp = nil
+        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
+        let clickCount = clickResolver.registerClick(
+            button: 0,
+            x: Double(loc.x),
+            y: Double(loc.y),
+            isRelativeMode: inputMode == .trackpad,
+            at: now
+        )
+
         if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 2), occurredAt: touchDownAt)
+            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: clickCount), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 2), occurredAt: touchDownAt)
+        } else if let pt = normalizedPoint(for: loc) {
+            // Send mouseDown + mouseUp strictly on ordered TCP (mouseDown already positions cursor at pt)
+            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
         }
-        triggerHaptic(.medium)
+        triggerHaptic(clickCount >= 2 ? .medium : .light)
     }
 
     @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
         guard let session else { return }
+        let loc = gr.location(in: self)
         let touchDownAt = lastTwoFingerTouchDownTimestamp ?? lastSingleTouchDownTimestamp
         lastTwoFingerTouchDownTimestamp = nil
+        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
+        let clickCount = clickResolver.registerClick(
+            button: 1,
+            x: Double(loc.x),
+            y: Double(loc.y),
+            isRelativeMode: inputMode == .trackpad,
+            at: now
+        )
+
         if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
+            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: clickCount), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 1, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
+        } else if let pt = normalizedPoint(for: loc) {
+            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
         }
         triggerHaptic(.medium)
@@ -278,6 +425,8 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
         guard gr.state == .began, let session else { return }
+        clickResolver.reset()
+        directDragAnchor.clear()
         if inputMode == .trackpad {
             session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: 1))
             session.sendInput(.mouseUp(button: 1, x: -1, y: -1))
@@ -296,11 +445,12 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             switch gr.state {
             case .began:
                 lastPanLocation = loc
+                directDragAnchor.clear()
             case .changed:
                 let dx = loc.x - lastPanLocation.x
                 let dy = loc.y - lastPanLocation.y
                 lastPanLocation = loc
-                // Smooth pointer acceleration curve (macOS-like feel)
+                clickResolver.noteRelativePointerMove(dx: Double(dx), dy: Double(dy))
                 let speed = hypot(dx, dy)
                 let accel = min(2.4, 1.0 + speed * 0.035) * trackpadSensitivity
                 session.sendInput(.mouseMoveDelta(
@@ -312,19 +462,32 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
                 break
             }
         } else {
-            guard let pt = normalizedPoint(for: loc) else { return }
+            guard let curPt = normalizedPoint(for: loc) else { return }
             switch gr.state {
             case .began:
                 isDirectDragging = true
-                let touchDownAt = lastSingleTouchDownTimestamp
+                clickResolver.reset()
+                let fallbackTs = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
                 lastSingleTouchDownTimestamp = nil
-                session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
+                // [B]#1: Start drag at EXACT initial finger touch-down position, NOT post-threshold pan recognition point!
+                let anchor = directDragAnchor.consumeOrFallback(
+                    currentX: Double(loc.x),
+                    currentY: Double(loc.y),
+                    fallbackTimestamp: fallbackTs
+                )
+                let anchorPt = normalizedPoint(for: CGPoint(x: anchor.x, y: anchor.y)) ?? curPt
+                session.sendInput(.mouseDown(button: 0, x: Float(anchorPt.x), y: Float(anchorPt.y), clickCount: 1), occurredAt: anchor.timestamp)
+                // Immediately follow with current position over the SAME ordered TCP stream if finger already moved
+                if hypot(curPt.x - anchorPt.x, curPt.y - anchorPt.y) > 0.0005 {
+                    session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
+                }
             case .changed:
-                session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
+                guard isDirectDragging else { return }
+                session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
             case .ended, .cancelled, .failed:
                 if isDirectDragging {
                     isDirectDragging = false
-                    session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
+                    session.sendInput(.mouseUp(button: 0, x: Float(curPt.x), y: Float(curPt.y)))
                 }
             default:
                 break
@@ -334,6 +497,12 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
         guard let session else { return }
+        // While actively pinching, let `handlePinch` drive both local zoom AND local pan smoothly without fighting
+        if let pinch = pinchGestureRecognizer, pinch.state == .began || pinch.state == .changed {
+            lastScrollLocation = gr.location(in: self)
+            return
+        }
+
         let loc = gr.location(in: self)
         switch gr.state {
         case .began:
@@ -343,7 +512,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             let dy = loc.y - lastScrollLocation.y
             lastScrollLocation = loc
 
-            // If zoomed in (> 1.05x), let 2-finger drag smoothly pan the zoomed viewport!
+            // Local viewport pan when zoomed in (> 1.05x) — ZERO network wait!
             let current = session.transformState.currentZoomAndPan()
             if current.zoom > 1.05 {
                 let nextPan = CGPoint(
@@ -368,14 +537,31 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
         guard let session else { return }
+        let loc = gr.location(in: self)
         switch gr.state {
         case .began:
             let cur = session.transformState.currentZoomAndPan()
             pinchBaseZoom = cur.zoom
             pinchBasePanNDC = cur.panNDC
+            pinchBaseLocation = loc
         case .changed:
+            // Pure local GPU zoom + simultaneous 2-finger focal pan with ZERO network wait!
             let nextZoom = max(1.0, min(4.0, pinchBaseZoom * gr.scale))
-            let nextPan = nextZoom <= 1.02 ? .zero : pinchBasePanNDC
+            let ratio = nextZoom / max(0.01, pinchBaseZoom)
+            let baseNDCX = (pinchBaseLocation.x / max(1, bounds.width)) * 2.0 - 1.0
+            let baseNDCY = 1.0 - (pinchBaseLocation.y / max(1, bounds.height)) * 2.0
+            let curNDCX = (loc.x / max(1, bounds.width)) * 2.0 - 1.0
+            let curNDCY = 1.0 - (loc.y / max(1, bounds.height)) * 2.0
+
+            let nextPan: CGPoint
+            if nextZoom <= 1.02 {
+                nextPan = .zero
+            } else {
+                nextPan = CGPoint(
+                    x: curNDCX - (baseNDCX - pinchBasePanNDC.x) * ratio,
+                    y: curNDCY - (baseNDCY - pinchBasePanNDC.y) * ratio
+                )
+            }
             session.transformState.setZoomAndPan(zoom: nextZoom, panNDC: nextPan)
             session.metalRenderer?.requestRedraw()
             onZoomChanged?(nextZoom)
@@ -399,7 +585,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         triggerHaptic(.medium)
     }
 
-    // MARK: - Hardware Magic Keyboard Trackpad / Mouse Handlers
+    // MARK: - Hardware Magic Keyboard Trackpad / Mouse Handlers (Unified MultiClickResolver + Anchor)
 
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
         guard let session, gr.state == .began || gr.state == .changed else { return }
@@ -409,32 +595,61 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     @objc private func handleIndirectPrimaryClick(_ gr: UITapGestureRecognizer) {
         if !imeTextField.isFirstResponder { becomeFirstResponder() }
-        guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
+        guard let session else { return }
+        let loc = gr.location(in: self)
+        guard let pt = normalizedPoint(for: loc) else { return }
         let touchDownAt = lastSingleTouchDownTimestamp
         lastSingleTouchDownTimestamp = nil
-        session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
+        indirectDragAnchor.clear()
+
+        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
+        let clickCount = clickResolver.registerClick(button: 0, x: Double(loc.x), y: Double(loc.y), isRelativeMode: false, at: now)
+        session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
         session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
     }
 
     @objc private func handleIndirectSecondaryClick(_ gr: UITapGestureRecognizer) {
-        guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
+        guard let session else { return }
+        let loc = gr.location(in: self)
+        guard let pt = normalizedPoint(for: loc) else { return }
         let touchDownAt = lastSingleTouchDownTimestamp
         lastSingleTouchDownTimestamp = nil
-        session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
+        indirectDragAnchor.clear()
+
+        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
+        let clickCount = clickResolver.registerClick(button: 1, x: Double(loc.x), y: Double(loc.y), isRelativeMode: false, at: now)
+        session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
         session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
     }
 
     @objc private func handleIndirectDrag(_ gr: UIPanGestureRecognizer) {
-        guard let session, let pt = normalizedPoint(for: gr.location(in: self)) else { return }
+        guard let session else { return }
+        let loc = gr.location(in: self)
+        guard let curPt = normalizedPoint(for: loc) else { return }
         switch gr.state {
         case .began:
-            let touchDownAt = lastSingleTouchDownTimestamp
+            isIndirectDragging = true
+            clickResolver.reset()
+            let fallbackTs = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
             lastSingleTouchDownTimestamp = nil
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: 1), occurredAt: touchDownAt)
+            let anchor = indirectDragAnchor.consumeOrFallback(
+                currentX: Double(loc.x),
+                currentY: Double(loc.y),
+                fallbackTimestamp: fallbackTs
+            )
+            let anchorPt = normalizedPoint(for: CGPoint(x: anchor.x, y: anchor.y)) ?? curPt
+            session.sendInput(.mouseDown(button: 0, x: Float(anchorPt.x), y: Float(anchorPt.y), clickCount: 1), occurredAt: anchor.timestamp)
+            if hypot(curPt.x - anchorPt.x, curPt.y - anchorPt.y) > 0.0005 {
+                session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
+            }
         case .changed:
-            session.sendInput(.mouseMove(x: Float(pt.x), y: Float(pt.y), seq: session.nextMouseSequence()))
-        case .ended, .cancelled:
-            session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
+            guard isIndirectDragging else { return }
+            session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
+        case .ended, .cancelled, .failed:
+            if isIndirectDragging {
+                isIndirectDragging = false
+                session.sendInput(.mouseUp(button: 0, x: Float(curPt.x), y: Float(curPt.y)))
+            }
         default:
             break
         }
@@ -452,15 +667,19 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         ))
     }
 
-    // MARK: - Hardware External Keyboard (Magic Keyboard)
+    // MARK: - Hardware External Keyboard (0.1s Keepalive for Mac Repeat + pressesCancelled)
 
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var handled = false
+        let now = ProcessInfo.processInfo.systemUptime
         for press in presses {
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
                 let mods = mapModifiers(key.modifierFlags).union(stickyModifiers)
+                heldHardwareKeys[macCode] = mods
+                lastPressesBeganDispatch = (macCode, mods.rawValue, now)
                 session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: event?.timestamp)
+                ensureKeyKeepAliveTimerRunning()
                 handled = true
             }
         }
@@ -470,11 +689,24 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     }
 
     public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !handleHardwarePressRelease(presses) {
+            super.pressesEnded(presses, with: event)
+        }
+    }
+
+    /// [B]#4: Treat `pressesCancelled` identically to `pressesEnded` so keys never remain stuck down on Mac.
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !handleHardwarePressRelease(presses) {
+            super.pressesCancelled(presses, with: event)
+        }
+    }
+
+    private func handleHardwarePressRelease(_ presses: Set<UIPress>) -> Bool {
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let mods = mapModifiers(key.modifierFlags).union(stickyModifiers)
+                let mods = heldHardwareKeys.removeValue(forKey: macCode) ?? mapModifiers(key.modifierFlags).union(stickyModifiers)
                 session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
                 if !stickyModifiers.isEmpty {
                     stickyModifiers = []
@@ -483,48 +715,87 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
                 handled = true
             }
         }
-        if !handled {
-            super.pressesEnded(presses, with: event)
+        if heldHardwareKeys.isEmpty {
+            keyKeepAliveTimer?.invalidate()
+            keyKeepAliveTimer = nil
+        }
+        return handled
+    }
+
+    /// [B]#5: Send 0.1s `keyHoldKeepAlive` heartbeats while any hardware key is held so Mac generates smooth repeat
+    /// and auto-releases within 0.3s if signal is lost.
+    private func ensureKeyKeepAliveTimerRunning() {
+        guard keyKeepAliveTimer == nil else { return }
+        keyKeepAliveTimer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.heldHardwareKeys.isEmpty {
+                self.keyKeepAliveTimer?.invalidate()
+                self.keyKeepAliveTimer = nil
+                return
+            }
+            for (code, mods) in self.heldHardwareKeys {
+                self.session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
+            }
         }
     }
 
-    // MARK: - Soft Keyboard / Korean Hangul IME Proxy
+    // MARK: - Soft Keyboard / Korean Hangul IME Proxy (Diff + Committed Prefix)
 
     @objc private func imeEditingChanged() {
-        // Wait until Korean Hangul IME finishes active marked composition before flushing characters
-        if imeTextField.markedTextRange != nil {
-            return
-        }
-        let current = imeTextField.text ?? ""
-        if current.isEmpty {
-            // Sentinel was deleted -> user pressed Backspace!
-            session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-            session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-            resetIMESentinel()
-            return
+        guard !isResettingIMEField else { return }
+        let fullText = imeTextField.text ?? ""
+        let markedStartOffset: Int? = imeTextField.markedTextRange.map { range in
+            imeTextField.offset(from: imeTextField.beginningOfDocument, to: range.start)
         }
 
-        let cleaned = current.replacingOccurrences(of: imeSentinel, with: "")
-        if !cleaned.isEmpty {
-            if !stickyModifiers.isEmpty, cleaned.count == 1, let asciiKey = asciiToMacKeyCode(cleaned.lowercased()) {
+        let action = imeProcessor.processUpdate(fullText: fullText, markedStartUTF16Offset: markedStartOffset)
+        applyIMEAction(action)
+    }
+
+    private func flushPendingIMEText() {
+        let fullText = imeTextField.text ?? ""
+        imeTextField.unmarkText()
+        let action = imeProcessor.flushAllPending(fullText: fullText)
+        applyIMEAction(action)
+    }
+
+    private func applyIMEAction(_ action: SoftKeyboardIMEProcessor.Action) {
+        if action.backspaceCount > 0 {
+            for _ in 0..<action.backspaceCount {
+                session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
+                session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
+            }
+        }
+
+        if !action.textToCommit.isEmpty {
+            if !stickyModifiers.isEmpty, action.textToCommit.count == 1,
+               let asciiKey = asciiToMacKeyCode(action.textToCommit.lowercased()) {
                 session?.sendInput(.keyDown(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
                 session?.sendInput(.keyUp(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
                 stickyModifiers = []
                 onModifiersConsumed?()
             } else {
-                session?.sendInput(.unicodeText(cleaned))
+                session?.sendInput(.unicodeText(action.textToCommit))
             }
-            resetIMESentinel()
+        }
+
+        if action.shouldResetFieldToSentinel {
+            isResettingIMEField = true
+            imeTextField.text = imeSentinel
+            isResettingIMEField = false
         }
     }
 
     public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        // Flush any uncommitted marked Korean syllable BEFORE sending Return so the final syllable isn't lost!
+        flushPendingIMEText()
         session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
         session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
         return false
     }
 
     public func textFieldDidEndEditing(_ textField: UITextField) {
+        flushPendingIMEText()
         onSoftKeyboardDismissed?()
     }
 
@@ -549,6 +820,16 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         return mods
     }
 
+    private func uiModifierFlags(from mods: BeamModifiers) -> UIKeyModifierFlags {
+        var flags: UIKeyModifierFlags = []
+        if mods.contains(.shift) { flags.insert(.shift) }
+        if mods.contains(.control) { flags.insert(.control) }
+        if mods.contains(.option) { flags.insert(.alternate) }
+        if mods.contains(.command) { flags.insert(.command) }
+        if mods.contains(.capsLock) { flags.insert(.alphaShift) }
+        return flags
+    }
+
     private func asciiToMacKeyCode(_ char: String) -> UInt16? {
         let map: [String: UInt16] = [
             "a": 0x00, "s": 0x01, "d": 0x02, "f": 0x03, "h": 0x04, "g": 0x05, "z": 0x06,
@@ -557,7 +838,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             "6": 0x16, "5": 0x17, "=": 0x18, "9": 0x19, "7": 0x1A, "-": 0x1B, "8": 0x1C,
             "0": 0x1D, "]": 0x1E, "o": 0x1F, "u": 0x20, "[": 0x21, "i": 0x22, "p": 0x23,
             "l": 0x25, "j": 0x26, "'": 0x27, "k": 0x28, ";": 0x29, ",": 0x2B, "/": 0x2C,
-            "n": 0x2D, "m": 0x2E, ".": 0x2F, " ": 0x31
+            "n": 0x2D, "m": 0x2E, ".": 0x2F, "`": 0x32, " ": 0x31
         ]
         return map[char]
     }

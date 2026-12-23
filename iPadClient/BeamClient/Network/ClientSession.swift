@@ -54,6 +54,7 @@ public final class ClientSession: ObservableObject {
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
     private nonisolated let hot = ClientHotPathState()
+    private nonisolated let inputRoutePolicy = InputRoutePolicy()
 
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.beamdesk.ipad.pathmonitor", qos: .utility)
@@ -157,6 +158,7 @@ public final class ClientSession: ObservableObject {
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
         }
+        inputRoutePolicy.reset()
 
         videoDecoder.reset()
         metalRenderer?.reset()
@@ -176,14 +178,7 @@ public final class ClientSession: ObservableObject {
     // MARK: - Controls & Input Sending
 
     public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
-        let isFastUDP: Bool = {
-            switch event {
-            case .mouseMove, .mouseMoveDelta, .scroll:
-                return true
-            default:
-                return false
-            }
-        }()
+        let route = inputRoutePolicy.route(for: event)
 
         let inputID: UInt32
         if event.isMeasurableClickOrKey {
@@ -197,11 +192,19 @@ public final class ClientSession: ObservableObject {
         }
 
         let inner = TrackedInputPacket(inputID: inputID, event: event).encodeInner()
-        if isFastUDP {
+        switch route {
+        case .fastUDP:
             sendEncryptedUDP(inner)
-        } else {
+        case .orderedTCP:
             sendEncryptedControl(inner)
         }
+    }
+
+    /// Instructs Mac to release every held mouse button and keyboard key immediately (e.g. when app goes to background).
+    public func releaseAllRemoteInputs() {
+        inputRoutePolicy.reset()
+        guard state == .connected else { return }
+        sendControlMessage(.releaseAllInputs)
     }
 
     public func nextMouseSequence() -> UInt32 {
@@ -901,7 +904,21 @@ public final class ClientSession: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in self?.syncClipboardIfChanged() }
         }
-        notificationObservers = [o1, o2]
+        let o3 = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.releaseAllRemoteInputs() }
+        }
+        let o4 = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.releaseAllRemoteInputs() }
+        }
+        notificationObservers = [o1, o2, o3, o4]
     }
 
     private func syncClipboardIfChanged() {

@@ -406,7 +406,7 @@ public final class HostServer: @unchecked Sendable {
                 )
                 self.sharpener.reset()
                 self.latestFrameAnnouncer.reset()
-                self.inputInjector.resetSequence()
+                self.inputInjector.releaseAllAndReset()
                 self.inputCaptureTracker.reset()
                 self.telemetry = StreamTelemetry()
                 self.telemetry.pathKind = pending.pathKind
@@ -612,6 +612,9 @@ public final class HostServer: @unchecked Sendable {
             if enabled {
                 delegate?.hostServerDidReceiveRemoteClipboard(text, originID: originID)
             }
+
+        case .releaseAllInputs:
+            inputInjector.releaseAllAndReset()
 
         case let .disconnect(reason):
             Task { [weak self] in
@@ -980,6 +983,8 @@ public final class HostServer: @unchecked Sendable {
         if let tcpID {
             transport.disconnectControl(connectionID: tcpID)
         }
+        // Release ALL held mouse buttons and keyboard keys on Mac immediately on disconnect!
+        inputInjector.releaseAllAndReset()
         await captureEngine.stop()
         if hadClient {
             delegate?.hostServerClientDisconnected(reason: reason)
