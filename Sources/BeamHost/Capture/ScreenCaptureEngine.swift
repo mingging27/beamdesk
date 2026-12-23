@@ -24,8 +24,10 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
 
     private var stream: SCStream?
     private var activeConfig: StreamConfig = StreamConfig()
+    private var activeOutputDimensions: (width: Int, height: Int) = (1920, 1080)
     private var inputCaptureTracker: InputCaptureTracker?
     private var flowController: InFlightFrameController?
+    private var sharpener: StaticScreenSharpener?
     private var onVideoFrame: VideoEncoder.EncodedFrameHandler?
     private var onAudioPacket: AudioEncoder.EncodedAudioHandler?
     private var onFrameCaptured: FrameCapturedHook?
@@ -34,6 +36,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     // Accessed exclusively on `videoQueue`
     private var pendingSlot: PendingCaptureSlot?
     private var lastCapturedBuffer: (pixelBuffer: CVPixelBuffer, pts: CMTime)?
+    private var lastKeyframeReencodeAt: TimeInterval = 0
+    private var lastLiveCaptureAt: TimeInterval = 0
 
     public override init() {
         super.init()
@@ -72,8 +76,10 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     public func start(
         config: StreamConfig,
         clientPixelSize: (width: Int, height: Int),
+        overrideMaxLongEdge: Int? = nil,
         inputCaptureTracker: InputCaptureTracker,
         flowController: InFlightFrameController,
+        sharpener: StaticScreenSharpener? = nil,
         onVideoFrame: @escaping VideoEncoder.EncodedFrameHandler,
         onAudioPacket: @escaping AudioEncoder.EncodedAudioHandler,
         onFrameCaptured: @escaping FrameCapturedHook,
@@ -87,6 +93,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         self.activeConfig = clampedConfig
         self.inputCaptureTracker = inputCaptureTracker
         self.flowController = flowController
+        self.sharpener = sharpener
         self.onVideoFrame = onVideoFrame
         self.onAudioPacket = onAudioPacket
         self.onFrameCaptured = onFrameCaptured
@@ -106,8 +113,10 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         let (outW, outH) = computeOutputDimensions(
             for: targetDisplay,
             preset: clampedConfig.resolutionPreset,
-            clientPixelSize: clientPixelSize
+            clientPixelSize: clientPixelSize,
+            overrideMaxLongEdge: overrideMaxLongEdge
         )
+        self.activeOutputDimensions = (outW, outH)
 
         try videoEncoder.configure(
             width: outW,
@@ -153,8 +162,93 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         videoEncoder.updateBitrate(kbps: kbps)
     }
 
+    public func updateFPS(_ newFPS: Int) {
+        let clamped = max(15, min(60, newFPS))
+        activeConfig.fps = clamped
+        videoEncoder.updateFPS(clamped)
+        flowController?.updateTargetFPS(clamped)
+        if let activeStream = stream {
+            let updatedSC = makeSCConfiguration(
+                width: activeOutputDimensions.width,
+                height: activeOutputDimensions.height,
+                config: activeConfig
+            )
+            Task {
+                try? await activeStream.updateConfiguration(updatedSC)
+            }
+        }
+    }
+
+    /// Requests a keyframe. If the screen is currently static (no recent live capture),
+    /// immediately re-encodes the retained last pixelBuffer as a keyframe with a strictly newer PTS without waiting for SCKit.
     public func requestKeyframe() {
         videoEncoder.requestKeyframe()
+        videoQueue.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard (now - self.lastKeyframeReencodeAt) >= 0.15 else { return }
+            guard (now - self.lastLiveCaptureAt) >= 0.04 else { return }
+
+            if let slot = self.pendingSlot {
+                self.pendingSlot = nil
+                self.lastKeyframeReencodeAt = now
+                self.encodeSlotOnVideoQueue(
+                    pixelBuffer: slot.pixelBuffer,
+                    pts: slot.pts,
+                    ackedInputID: slot.ackedInputID,
+                    capturedInputIDs: slot.capturedInputIDs,
+                    fromPendingSlot: true,
+                    isRecoveryKeyframe: false,
+                    forceKeyframeOverride: true,
+                    now: now
+                )
+            } else if let last = self.lastCapturedBuffer {
+                self.lastKeyframeReencodeAt = now
+                self.encodeSlotOnVideoQueue(
+                    pixelBuffer: last.pixelBuffer,
+                    pts: last.pts,
+                    ackedInputID: 0,
+                    capturedInputIDs: [],
+                    fromPendingSlot: false,
+                    isRecoveryKeyframe: false,
+                    forceKeyframeOverride: true,
+                    now: now
+                )
+            }
+        }
+    }
+
+    /// Encodes one small progressive high-quality P-frame pass (<= 0.1s bandwidth budget) for static-screen sharpening.
+    /// Does not cancel any in-flight frame; skips cleanly if live motion arrived in the meantime.
+    public func emitSharpeningPass(_ pass: StaticScreenSharpener.SharpenPass) {
+        videoQueue.async { [weak self] in
+            guard let self,
+                  self.pendingSlot == nil,
+                  let flow = self.flowController,
+                  flow.inFlightCount == 0,
+                  let last = self.lastCapturedBuffer else {
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard (now - self.lastLiveCaptureAt) >= 0.18 else { return }
+
+            self.videoEncoder.applySharpeningBudget(
+                bitrateKbps: pass.targetBitrateKbps,
+                maxFrameBytes: pass.maxFrameBytes
+            )
+            self.encodeSlotOnVideoQueue(
+                pixelBuffer: last.pixelBuffer,
+                pts: last.pts,
+                ackedInputID: 0,
+                capturedInputIDs: [],
+                fromPendingSlot: false,
+                isRecoveryKeyframe: false,
+                forceKeyframeOverride: false,
+                estimatedWireBytesOverride: pass.maxFrameBytes,
+                now: now
+            )
+            self.videoEncoder.restoreNormalBitrate()
+        }
     }
 
     /// Triggered immediately when a UDP `FrameAckPacket` frees an in-flight slot so the waiting latest frame
@@ -210,7 +304,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     private func computeOutputDimensions(
         for display: SCDisplay,
         preset: ResolutionPreset,
-        clientPixelSize: (width: Int, height: Int)
+        clientPixelSize: (width: Int, height: Int),
+        overrideMaxLongEdge: Int? = nil
     ) -> (Int, Int) {
         let scale: Double = {
             if let mode = CGDisplayCopyDisplayMode(display.displayID) {
@@ -225,16 +320,18 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         let nativeH = Int((Double(display.height) * scale).rounded())
 
         if preset == .codingFit {
+            let capEdge = overrideMaxLongEdge.map { max(CodingQualityController.codingMinLongEdge, min(CodingResolutionCalculator.iPadAir4MaxLongEdge, $0)) }
+                ?? CodingResolutionCalculator.iPadAir4MaxLongEdge
             return CodingResolutionCalculator.compute(
                 macPixelWidth: nativeW,
                 macPixelHeight: nativeH,
                 clientPixelWidth: clientPixelSize.width,
                 clientPixelHeight: clientPixelSize.height,
-                maxLongEdge: CodingResolutionCalculator.iPadAir4MaxLongEdge
+                maxLongEdge: capEdge
             )
         }
 
-        let maxEdge = Double(preset.maxLongEdge ?? 3840)
+        let maxEdge = Double(overrideMaxLongEdge ?? preset.maxLongEdge ?? 3840)
         let longest = Double(max(nativeW, nativeH))
         let ratio = longest > maxEdge ? (maxEdge / longest) : 1.0
         let finalW = max(640, (Int((Double(nativeW) * ratio).rounded()) / 2) * 2)
@@ -276,7 +373,9 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let now = ProcessInfo.processInfo.systemUptime
 
+            lastLiveCaptureAt = now
             lastCapturedBuffer = (pixelBuffer: pixelBuffer, pts: pts)
+            sharpener?.onScreenChanged(now: now)
 
             let captured = inputCaptureTracker?.onFrameCaptured(at: now)
             let newCapturedIDs = captured?.resolution.capturedInputIDs ?? []
@@ -344,15 +443,17 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         capturedInputIDs: [UInt32],
         fromPendingSlot: Bool,
         isRecoveryKeyframe: Bool,
+        forceKeyframeOverride: Bool = false,
+        estimatedWireBytesOverride: Int? = nil,
         now: TimeInterval
     ) {
         let flow = self.flowController
-        let estimatedBytes = max(1_200, (activeConfig.targetBitrateKbps * 1_000 / 8) / max(1, activeConfig.fps))
+        let estimatedBytes = estimatedWireBytesOverride ?? max(1_200, (activeConfig.targetBitrateKbps * 1_000 / 8) / max(1, activeConfig.fps))
         let frameID = videoEncoder.encode(
             pixelBuffer: pixelBuffer,
             presentationTimeStamp: pts,
             ackedInputID: ackedInputID,
-            forceKeyframe: isRecoveryKeyframe,
+            forceKeyframe: isRecoveryKeyframe || forceKeyframeOverride,
             beforeSubmit: { assignedID in
                 flow?.didSubmitFrame(
                     frameID: assignedID,

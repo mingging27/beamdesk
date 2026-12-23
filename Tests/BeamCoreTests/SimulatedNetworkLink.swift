@@ -35,6 +35,10 @@ public final class SimulatedPipe<Packet> {
     public var oneWayLatencySeconds: TimeInterval
     public var lossRate: Double
     public var blackoutActive: Bool = false
+    /// When set to a future time `> now`, holds all arriving packets until that time and delivers them in a tight burst
+    /// (simulating cellular hotspot 0.4s–1.4s radio pauses followed by burst delivery within tens of milliseconds).
+    public var stallReleaseAt: TimeInterval = 0
+    public var stallBurstSpreadSeconds: TimeInterval = 0.025
 
     private var rng: DeterministicRNG
     private var serializerBusyUntil: TimeInterval = 0
@@ -69,7 +73,13 @@ public final class SimulatedPipe<Packet> {
             return
         }
 
-        let deliverAt = txEnd + oneWayLatencySeconds
+        var deliverAt = txEnd + oneWayLatencySeconds
+        if stallReleaseAt > now && deliverAt < stallReleaseAt {
+            // Packet freezes during the radio stall and arrives in a tight burst right when the stall releases
+            let stalledCount = queue.filter { $0.deliverAt >= stallReleaseAt }.count
+            let burstOffset = min(stallBurstSpreadSeconds, Double(stalledCount) * 0.001)
+            deliverAt = stallReleaseAt + burstOffset
+        }
         queue.append(InFlightPacket(packet: packet, sizeBytes: bytes, sentAt: now, deliverAt: deliverAt))
     }
 

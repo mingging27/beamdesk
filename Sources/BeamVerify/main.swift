@@ -22,8 +22,8 @@ do {
     let cfg = StreamConfig()
     check(cfg.fps == 60 && cfg.targetBitrateKbps == 12_000 && !cfg.audioEnabled && cfg.resolutionPreset == .codingFit,
           "Coding default profile (60fps, 12Mbps, audio OFF, codingFit)")
-    check(OuterPacketType(rawValue: 0x20) == nil && OuterPacketType(rawValue: 0x23) == nil && BeamWire.protocolVersion == 2,
-          "Relay & hole-punch packet types removed, protocolVersion == 2")
+    check(OuterPacketType(rawValue: 0x20) == nil && OuterPacketType(rawValue: 0x23) == nil && BeamWire.protocolVersion >= 3,
+          "Relay & hole-punch packet types removed, protocolVersion >= 3")
 }
 
 // 2. Coding resolution calculation (iPad Air 4: 2360x1640)

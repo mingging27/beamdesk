@@ -173,6 +173,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     public struct AckResult: Equatable, Sendable {
         public let accepted: Bool
         public let measuredRTTMs: Double?
+        public let ackedFrameSentAt: TimeInterval?
         public let measuredThroughputBytesPerSec: Double?
         public let shouldDrainPendingSlot: Bool
         public let inFlightCount: Int
@@ -184,6 +185,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         public init(
             accepted: Bool,
             measuredRTTMs: Double?,
+            ackedFrameSentAt: TimeInterval? = nil,
             measuredThroughputBytesPerSec: Double?,
             shouldDrainPendingSlot: Bool,
             inFlightCount: Int,
@@ -194,6 +196,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         ) {
             self.accepted = accepted
             self.measuredRTTMs = measuredRTTMs
+            self.ackedFrameSentAt = ackedFrameSentAt
             self.measuredThroughputBytesPerSec = measuredThroughputBytesPerSec
             self.shouldDrainPendingSlot = shouldDrainPendingSlot
             self.inFlightCount = inFlightCount
@@ -233,6 +236,7 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     private var hasPendingFrame: Bool = false
     private var lastAckReceivedAt: TimeInterval? = nil
+    private var stallEndedAt: TimeInterval = -.infinity
     private var lastRecoveryKeyframeAt: TimeInterval? = nil
     private var isInAckStallRecovery: Bool = false
 
@@ -272,6 +276,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             lastKnownFrameBytes = 0
             hasPendingFrame = false
             lastAckReceivedAt = nil
+            stallEndedAt = -.infinity
             lastRecoveryKeyframeAt = nil
             isInAckStallRecovery = false
         }
@@ -440,7 +445,13 @@ public final class InFlightFrameController: @unchecked Sendable {
             let ackedEntries = unackedFrames.filter { $0.key <= ack.latestProcessedFrameID }
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
 
+            // Detect radio/network stall release (>= 250ms silent gap while frames were in flight)
+            if let prevAck = lastAckReceivedAt, (now - prevAck) >= 0.25, !ackedEntries.isEmpty {
+                stallEndedAt = now
+            }
+
             var measuredRTT: Double? = nil
+            var ackedSentAt: TimeInterval? = nil
             let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
 
             if isCleanDelivery {
@@ -449,28 +460,34 @@ public final class InFlightFrameController: @unchecked Sendable {
                 }
 
                 if let ackedTarget = ackedEntries[ack.latestProcessedFrameID] {
+                    ackedSentAt = ackedTarget.sentAt
                     let rttMs = max(0.0, (now - ackedTarget.sentAt) * 1_000.0)
                     measuredRTT = rttMs
-                    rttSamples.append((time: now, rttMs: rttMs))
-                    if rttSamples.count > 1024 {
-                        rttSamples.removeFirst(rttSamples.count - 1024)
-                    }
 
-                    // Measure recent delivery throughput when frames were genuinely flowing (not idle/app-limited)
-                    if !ackedTarget.wasAppLimited && deliveredBytesTotal > ackedTarget.deliveredBytesAtSend {
-                        let deliveredDelta = Double(deliveredBytesTotal - ackedTarget.deliveredBytesAtSend)
-                        let dt = now - ackedTarget.deliveredTimeAtSend
-                        if dt >= 0.004 && deliveredDelta > 0 {
-                            let sampleBps = deliveredDelta / dt
-                            if let prev = measuredThroughputBps {
-                                // React rapidly when bandwidth drops, ramp smoothly when bandwidth recovers
-                                if sampleBps < prev {
-                                    measuredThroughputBps = prev * 0.35 + sampleBps * 0.65
+                    // Exclude packets caught inside a radio stall burst from RTT/throughput estimators
+                    // so burst-after-stall never inflates baseRTT or poisons measured bandwidth!
+                    let caughtInStall = ackedTarget.sentAt <= stallEndedAt
+                    if !caughtInStall {
+                        rttSamples.append((time: now, rttMs: rttMs))
+                        if rttSamples.count > 1024 {
+                            rttSamples.removeFirst(rttSamples.count - 1024)
+                        }
+
+                        // Measure recent delivery throughput when frames were genuinely flowing (not idle/app-limited)
+                        if !ackedTarget.wasAppLimited && deliveredBytesTotal > ackedTarget.deliveredBytesAtSend {
+                            let deliveredDelta = Double(deliveredBytesTotal - ackedTarget.deliveredBytesAtSend)
+                            let dt = now - ackedTarget.deliveredTimeAtSend
+                            if dt >= 0.004 && deliveredDelta > 0 {
+                                let sampleBps = deliveredDelta / dt
+                                if let prev = measuredThroughputBps {
+                                    if sampleBps < prev {
+                                        measuredThroughputBps = prev * 0.35 + sampleBps * 0.65
+                                    } else {
+                                        measuredThroughputBps = prev * 0.70 + sampleBps * 0.30
+                                    }
                                 } else {
-                                    measuredThroughputBps = prev * 0.70 + sampleBps * 0.30
+                                    measuredThroughputBps = sampleBps
                                 }
-                            } else {
-                                measuredThroughputBps = sampleBps
                             }
                         }
                     }
@@ -492,6 +509,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             return AckResult(
                 accepted: true,
                 measuredRTTMs: measuredRTT,
+                ackedFrameSentAt: ackedSentAt,
                 measuredThroughputBytesPerSec: measuredThroughputBps,
                 shouldDrainPendingSlot: shouldDrain,
                 inFlightCount: unackedFrames.count,
@@ -717,6 +735,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
     public let maxPendingFrames: Int
     private var queue: [Entry] = []
     private var drainScheduled: Bool = false
+    private var awaitingKeyframe: Bool = false
 
     public init(maxPendingFrames: Int = 3) {
         self.maxPendingFrames = max(1, maxPendingFrames)
@@ -726,6 +745,10 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         lock.withLock { queue.count }
     }
 
+    public var isAwaitingKeyframe: Bool {
+        lock.withLock { awaitingKeyframe }
+    }
+
     public func enqueue(
         frameID: UInt32,
         hostTimestampUs: UInt64,
@@ -733,6 +756,20 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         item: Item
     ) -> EnqueueOutcome {
         lock.withLock {
+            // After queue flush or decode error, suppress P-frames until a fresh keyframe arrives
+            if awaitingKeyframe {
+                if isKeyframe {
+                    awaitingKeyframe = false
+                } else {
+                    return EnqueueOutcome(
+                        flushedFrameIDs: [frameID],
+                        shouldRequestKeyframe: true,
+                        shouldScheduleDrain: false,
+                        queueDepth: queue.count
+                    )
+                }
+            }
+
             queue.append(Entry(frameID: frameID, hostTimestampUs: hostTimestampUs, isKeyframe: isKeyframe, item: item))
             if queue.count > maxPendingFrames {
                 // Keep the most recent keyframe and all frames after it if doing so reduces queue to <= maxPendingFrames
@@ -751,6 +788,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
 
                 let flushed = queue.map(\.frameID)
                 queue.removeAll(keepingCapacity: true)
+                awaitingKeyframe = true
                 return EnqueueOutcome(
                     flushedFrameIDs: flushed,
                     shouldRequestKeyframe: true,
@@ -769,6 +807,26 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         }
     }
 
+    /// Called when hardware decoder fails on a frame.
+    /// Drops any queued P-frames before the next keyframe; if no keyframe is queued, gates out future P-frames until a keyframe arrives.
+    @discardableResult
+    public func markDecodeError() -> (droppedFrameIDs: [UInt32], shouldRequestKeyframe: Bool) {
+        lock.withLock {
+            if let keyIdx = queue.lastIndex(where: { $0.isKeyframe }) {
+                let dropped = queue[0..<keyIdx].map(\.frameID)
+                if keyIdx > 0 {
+                    queue.removeFirst(keyIdx)
+                }
+                awaitingKeyframe = false
+                return (dropped, false)
+            }
+            let dropped = queue.map(\.frameID)
+            queue.removeAll(keepingCapacity: true)
+            awaitingKeyframe = true
+            return (dropped, true)
+        }
+    }
+
     /// Pops the next queued frame for decoding, or marks drain idle when empty.
     public func popNext() -> Entry? {
         lock.withLock {
@@ -780,13 +838,14 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         }
     }
 
-    /// Clears all pending items (e.g. on disconnect or decode error) and returns flushed frame IDs.
+    /// Clears all pending items (e.g. on disconnect) and returns flushed frame IDs.
     @discardableResult
     public func clear() -> [UInt32] {
         lock.withLock {
             let ids = queue.map(\.frameID)
             queue.removeAll(keepingCapacity: false)
             drainScheduled = false
+            awaitingKeyframe = false
             return ids
         }
     }
@@ -919,5 +978,139 @@ public enum TouchTimestampResolver {
             return now
         }
         return ts
+    }
+}
+
+/// Compact 5-byte UDP notification carrying the host's latest sent `frameID` (`InnerPayloadType.latestFrameNotice = 0x37`)
+/// so iPad detects last-frame loss even when the screen becomes completely static.
+public struct LatestFrameNoticePacket: Sendable, Equatable {
+    public static let encodedSize = 5
+    public let latestFrameID: UInt32
+
+    public init(latestFrameID: UInt32) {
+        self.latestFrameID = latestFrameID
+    }
+
+    public func encodeInner() -> Data {
+        var out = Data(capacity: Self.encodedSize)
+        out.append(InnerPayloadType.latestFrameNotice.rawValue)
+        out.appendBigEndian(latestFrameID)
+        return out
+    }
+
+    public static func decodeInner(_ data: Data) -> LatestFrameNoticePacket? {
+        guard data.count >= Self.encodedSize,
+              data[data.startIndex] == InnerPayloadType.latestFrameNotice.rawValue,
+              let fid = data.readBigEndianUInt32(at: 1) else {
+            return nil
+        }
+        return LatestFrameNoticePacket(latestFrameID: fid)
+    }
+
+    public static func decodeBody(_ body: Data) -> LatestFrameNoticePacket? {
+        guard body.count >= Self.encodedSize - 1,
+              let fid = body.readBigEndianUInt32(at: 0) else {
+            return nil
+        }
+        return LatestFrameNoticePacket(latestFrameID: fid)
+    }
+}
+
+/// Schedules host-side `LatestFrameNoticePacket` announcements after the most recent sent frame:
+/// short-interval probes (+60ms, +160ms, +320ms), then every 0.5s while static.
+public final class LatestFrameAnnouncer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let burstOffsets: [TimeInterval] = [0.06, 0.16, 0.32]
+    private let steadyInterval: TimeInterval = 0.50
+
+    private var latestFrameID: UInt32 = 0
+    private var lastFrameSentAt: TimeInterval? = nil
+    private var burstIndexSent: Int = 0
+    private var lastNoticeSentAt: TimeInterval? = nil
+
+    public init() {}
+
+    public func reset() {
+        lock.withLock {
+            latestFrameID = 0
+            lastFrameSentAt = nil
+            burstIndexSent = 0
+            lastNoticeSentAt = nil
+        }
+    }
+
+    public func noteFrameSent(frameID: UInt32, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard frameID != 0 else { return }
+        lock.withLock {
+            if frameID >= latestFrameID {
+                latestFrameID = frameID
+            }
+            lastFrameSentAt = now
+            burstIndexSent = 0
+            lastNoticeSentAt = nil
+        }
+    }
+
+    /// Returns a `LatestFrameNoticePacket` if a short-burst or 0.5s periodic announcement is due at `now`.
+    public func nextNoticeIfDue(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> LatestFrameNoticePacket? {
+        lock.withLock {
+            guard latestFrameID != 0, let sentAt = lastFrameSentAt else { return nil }
+            let elapsedSinceFrame = now - sentAt
+
+            if burstIndexSent < burstOffsets.count {
+                if elapsedSinceFrame >= burstOffsets[burstIndexSent] {
+                    burstIndexSent += 1
+                    lastNoticeSentAt = now
+                    return LatestFrameNoticePacket(latestFrameID: latestFrameID)
+                }
+                return nil
+            }
+
+            let lastNotice = lastNoticeSentAt ?? sentAt
+            if (now - lastNotice) >= steadyInterval {
+                lastNoticeSentAt = now
+                return LatestFrameNoticePacket(latestFrameID: latestFrameID)
+            }
+            return nil
+        }
+    }
+}
+
+/// Micro-batch packet pacer so large keyframes (150KB–300KB+) are spread smoothly across the link
+/// rather than dumped in one socket-overflowing burst.
+public enum PacketPacer {
+    /// Computes per-shard send time offsets (seconds from frame submit).
+    /// Small P-frames (`<= maxBurstPackets`) are sent immediately (`0.0` offset).
+    public static func planSendOffsets(
+        shardSizes: [Int],
+        isKeyframe: Bool,
+        bandwidthBytesPerSec: Double,
+        maxBurstPackets: Int = 6
+    ) -> [TimeInterval] {
+        guard !shardSizes.isEmpty else { return [] }
+        let burst = max(1, maxBurstPackets)
+        if !isKeyframe && shardSizes.count <= burst {
+            return [TimeInterval](repeating: 0, count: shardSizes.count)
+        }
+
+        // Pace slightly above estimated bandwidth (1.15x) so we don't starve the link while eliminating router TX burst drops
+        let effectiveRate = max(250_000.0, bandwidthBytesPerSec * 1.15)
+        var offsets = [TimeInterval](repeating: 0, count: shardSizes.count)
+        var currentOffset: TimeInterval = 0
+        var batchBytes = 0
+        var batchCount = 0
+
+        for idx in 0..<shardSizes.count {
+            offsets[idx] = currentOffset
+            batchBytes += max(1, shardSizes[idx])
+            batchCount += 1
+
+            if batchCount >= burst && idx + 1 < shardSizes.count {
+                currentOffset += Double(batchBytes) / effectiveRate
+                batchBytes = 0
+                batchCount = 0
+            }
+        }
+        return offsets
     }
 }

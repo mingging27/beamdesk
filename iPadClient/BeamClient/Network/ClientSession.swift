@@ -577,9 +577,9 @@ public final class ClientSession: ObservableObject {
                 return hot.reassembler.ingest(shard, now: now)
             }
 
-            if let maxDropped = result.droppedFrameIDs.max() {
+            if let maxAbandoned = result.allAbandonedFrameIDs.max() {
                 sendCumulativeUDPFrameAck(
-                    frameID: maxDropped,
+                    frameID: maxAbandoned,
                     hostTimestampUs: 0,
                     flags: [.abandoned],
                     decodeQueueDepth: videoDecoder.pendingQueueDepth
@@ -590,6 +590,24 @@ public final class ClientSession: ObservableObject {
                 videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
             }
             if result.shouldRequestKeyframe {
+                requestKeyframeThrottled(now: now)
+            }
+
+        case .latestFrameNotice:
+            let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
+            guard let notice = LatestFrameNoticePacket.decodeBody(body) else { return }
+            let res = hot.lock.withLock {
+                hot.reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now)
+            }
+            if let maxDropped = res.allAbandonedFrameIDs.max() {
+                sendCumulativeUDPFrameAck(
+                    frameID: maxDropped,
+                    hostTimestampUs: 0,
+                    flags: [.abandoned],
+                    decodeQueueDepth: videoDecoder.pendingQueueDepth
+                )
+            }
+            if res.shouldRequestKeyframe {
                 requestKeyframeThrottled(now: now)
             }
 
@@ -627,6 +645,11 @@ public final class ClientSession: ObservableObject {
 
         videoDecoder.setAbortHandler { [weak self] abandonedIDs, hostTs, flags, shouldReqKey in
             guard let self else { return }
+            if shouldReqKey {
+                self.hot.lock.withLock {
+                    self.hot.reassembler.markAwaitingKeyframe()
+                }
+            }
             if let maxID = abandonedIDs.max() {
                 self.sendCumulativeUDPFrameAck(
                     frameID: maxID,
@@ -736,15 +759,34 @@ public final class ClientSession: ObservableObject {
             }
         }
 
-        // Periodically re-send the latest cumulative UDP ACK every 0.1s so a lost final ACK recovers quickly
+        // Periodically re-send the latest cumulative UDP ACK every 0.1s & poll stalled partial frames
         ackRetransmitTimer?.cancel()
         let retransmit = DispatchSource.makeTimerSource(queue: ackRetransmitQueue)
         retransmit.schedule(deadline: .now() + 0.1, repeating: 0.1)
         retransmit.setEventHandler { [weak self] in
             self?.retransmitLatestUDPFrameAckIfNeeded()
+            self?.pollStalledReassemblyFrames()
         }
         retransmit.resume()
         ackRetransmitTimer = retransmit
+    }
+
+    nonisolated private func pollStalledReassemblyFrames() {
+        let verified = hot.lock.withLock { hot.udpPathVerified }
+        guard verified else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let res = hot.lock.withLock { hot.reassembler.pollStalledFrames(now: now) }
+        if let maxDropped = res.allAbandonedFrameIDs.max() {
+            sendCumulativeUDPFrameAck(
+                frameID: maxDropped,
+                hostTimestampUs: 0,
+                flags: [.abandoned],
+                decodeQueueDepth: videoDecoder.pendingQueueDepth
+            )
+        }
+        if res.shouldRequestKeyframe {
+            requestKeyframeThrottled(now: now)
+        }
     }
 
     nonisolated private func retransmitLatestUDPFrameAckIfNeeded() {
@@ -761,12 +803,13 @@ public final class ClientSession: ObservableObject {
         let elapsed = max(0.1, now.timeIntervalSince(lastStatsDate))
         lastStatsDate = now
 
+        let nowUptime = ProcessInfo.processInfo.systemUptime
         let (frames, bytes, lossRate, fecCount) = hot.lock.withLock { () -> (Int, Int, Double, Int) in
             let f = hot.framesPresentedWindow
             let b = hot.bytesReceivedWindow
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
-            return (f, b, hot.reassembler.estimatedLossRate, hot.reassembler.totalFECRecoveries)
+            return (f, b, hot.reassembler.recentLossRate(now: nowUptime), hot.reassembler.totalFECRecoveries)
         }
         let presentedID = hot.ackAccumulator.latestProcessedFrameID
 

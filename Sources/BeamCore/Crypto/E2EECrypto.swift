@@ -64,10 +64,14 @@ public struct AuthConfirmPayload: Codable, Sendable {
     }
 }
 
-/// Sliding 64-packet anti-replay window for unordered UDP media datagrams.
+/// Sliding 2048-packet anti-replay window for unordered UDP media datagrams
+/// (accommodates 300KB+ paced keyframes and hotspot burst reordering without false drops).
 public struct ReplayWindow: Sendable {
+    public static let windowSize: UInt64 = 2048
+    private static let wordCount: Int = 32 // 32 * 64 = 2048 bits
+
     private var maxSeq: UInt64 = 0
-    private var bitmap: UInt64 = 0
+    private var words = [UInt64](repeating: 0, count: ReplayWindow.wordCount)
     private var initialized = false
 
     public init() {}
@@ -77,29 +81,58 @@ public struct ReplayWindow: Sendable {
         if !initialized {
             initialized = true
             maxSeq = seq
-            bitmap = 1
+            clearAllWords()
+            setBit(seq)
             return true
         }
         if seq > maxSeq {
             let shift = seq - maxSeq
-            if shift >= 64 {
-                bitmap = 1
+            if shift >= Self.windowSize {
+                clearAllWords()
             } else {
-                bitmap = (bitmap << shift) | 1
+                var s = maxSeq &+ 1
+                while s <= seq {
+                    clearBit(s)
+                    s &+= 1
+                }
             }
             maxSeq = seq
+            setBit(seq)
             return true
         }
         let diff = maxSeq - seq
-        if diff >= 64 {
+        if diff >= Self.windowSize {
             return false
         }
-        let mask: UInt64 = 1 << diff
-        if (bitmap & mask) != 0 {
+        if isBitSet(seq) {
             return false
         }
-        bitmap |= mask
+        setBit(seq)
         return true
+    }
+
+    private mutating func clearAllWords() {
+        for i in 0..<Self.wordCount {
+            words[i] = 0
+        }
+    }
+
+    private func isBitSet(_ seq: UInt64) -> Bool {
+        let idx = Int((seq >> 6) & 31)
+        let mask: UInt64 = 1 << (seq & 63)
+        return (words[idx] & mask) != 0
+    }
+
+    private mutating func setBit(_ seq: UInt64) {
+        let idx = Int((seq >> 6) & 31)
+        let mask: UInt64 = 1 << (seq & 63)
+        words[idx] |= mask
+    }
+
+    private mutating func clearBit(_ seq: UInt64) {
+        let idx = Int((seq >> 6) & 31)
+        let mask: UInt64 = 1 << (seq & 63)
+        words[idx] &= ~mask
     }
 }
 

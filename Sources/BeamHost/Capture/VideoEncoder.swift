@@ -60,11 +60,10 @@ public final class VideoEncoder: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
             ]
 
+            // Prefer Hardware Accelerated HEVC/H264 without EnableLowLatencyRateControl:
+            // empirical testing on Apple Silicon showed EnableLowLatencyRateControl drops >50% of budgeted static-screen P-frames
+            // under 0.1s DataRateLimits, whereas RealTime + AllowFrameReordering=false + MaxFrameDelayCount=1 keeps 1-frame latency with 0 drops.
             let candidateSpecs: [[CFString: Any]?] = [
-                [
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
-                    kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
-                ],
                 [
                     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
                 ],
@@ -130,6 +129,37 @@ public final class VideoEncoder: @unchecked Sendable {
             self.bitrateKbps = clamped
             if let session {
                 applyBitrateLocked(session: session, kbps: clamped)
+            }
+        }
+    }
+
+    public func updateFPS(_ newFPS: Int) {
+        lock.withLock {
+            let clamped = max(15, min(60, newFPS))
+            self.fps = clamped
+            if let session {
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: clamped as CFNumber)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (clamped * 2) as CFNumber)
+            }
+        }
+    }
+
+    /// Temporarily caps a progressive static-screen sharpening P-frame to `<= 0.1s` of link bandwidth (`maxFrameBytes`).
+    public func applySharpeningBudget(bitrateKbps: Int, maxFrameBytes: Int) {
+        lock.withLock {
+            guard let session else { return }
+            let clampedKbps = max(1_200, min(40_000, bitrateKbps))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (clampedKbps * 1_000) as CFNumber)
+            let limits: [NSNumber] = [NSNumber(value: max(4_000, maxFrameBytes)), NSNumber(value: 0.10)]
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
+        }
+    }
+
+    /// Restores normal stream bitrate and 1s DataRateLimits after a sharpening pass completes or is preempted.
+    public func restoreNormalBitrate() {
+        lock.withLock {
+            if let session {
+                applyBitrateLocked(session: session, kbps: self.bitrateKbps)
             }
         }
     }

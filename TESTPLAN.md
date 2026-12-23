@@ -41,6 +41,22 @@
 | S2-6 | 손가락 터치 시각(`UITouch.timestamp`) 기준 측정 확인 | **미확인** | 2단계 앱(아직 더블탭 대기 제거 전)에서 싱글탭 10회 수행 후 HUD `클릭→표시`와 240fps 슬로모션 비교 | 싱글탭에 더블탭 판정 대기(~250~350ms)가 포함된 실제 체감 지연이 HUD에 그대로 반영됨 (4단계에서 더블탭 대기 제거 후 감소 확인 예정) | 2단계 (`RemoteInputView.swift` `touchesBegan`, `TouchTimestampResolver`) |
 | S2-7 | TCP 캡처 결과가 UDP 화면보다 늦게 와도 미표시 대기 잔류 없음 | **미확인** | 연속 클릭(1초에 3~5회 빠르게 클릭)을 20회 이상 수행한 뒤 손을 떼고 HUD의 `미표시 클릭 대기` 확인 | 마지막 화면 표시 직후 `미표시 클릭 대기`가 `0ms (0건)`으로 깨끗이 복귀 | 2단계 (`LatencyMetrics.swift` `presentedHistory` & `resolvedInputIDs`) |
 | S2-8 | Metal 렌더러 초기화 실패 시 원인 표시 | **미확인** | 정상 기기에서는 발생하지 않아야 하며, 테스트 빌드에서 셰이더 로드 실패를 유도하거나 시뮬레이터/미지원 환경 확인 | 검은 화면으로 멈추지 않고 `화면 렌더러(Metal) 초기화 실패` 오버레이와 구체적 오류 원인 표시 | 2단계 (`MetalVideoView.swift` `MetalRendererError`, `RemoteSessionView.swift`) |
+| S2.1-1 | 접속 중 설정 변경 시 화면 끊김 없음 | **미확인** | 집 Wi-Fi에서 10초 이상 스트리밍(600프레임 이상) → iPad 화질/설정 메뉴에서 FPS 또는 해상도 변경 | 설정 변경 직후 새 프레임이 버려지지 않고 즉시 표시되며, 이전 설정 프레임의 늦은 회신이 새 전송을 막지 않음 | 2.1단계 (`VideoEncoder.swift` `MonotonicFrameSequence`, `HostServer.swift` `onPipelineReconfigured`) |
+| S2.1-2 | 5초 이상 정지 후 조작 재개 시 오판 없음 | **미확인** | 화면을 5초 이상 완전히 정지시킨 뒤 빠르게 스크롤 시작 | 첫 회신이 수백 ms 늦어도 불필요한 회신 끊김 경고/키프레임 폭주 없이 정상 전송 | 2.1단계 (`InFlightFrameController.shouldSendRecoveryKeyframe`) |
+| S2.1-3 | 0.1초 누적 회신 재전송 및 바이트 한도 안정성 | **미확인** | 대역폭 제한/약신호 환경에서 연속 스크롤·정지 반복 | 전송 중 바이트가 과도하게 쌓이지 않으며, 마지막 회신 유실 시에도 1초를 기다리지 않고 즉시 회복 | 2.1단계 (`InFlightFrameController` p10 RTT/바이트 한도, `ClientSession.swift` 0.1초 ACK 재전송) |
+
+---
+
+## 3단계: 손실 복구와 화질 조절
+
+| ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
+|---|---|---|---|---|---|
+| S3-1 | 마지막 프레임 손실 후 정지 화면 1초 내 복구 | **미확인** | 약신호/간헐적 손실 구간에서 VS Code 텍스트 입력·스크롤 직후 화면을 멈추고 맥과 iPad 화면 비교 | 마지막 변화가 누락된 채 멈춰 있지 않고 1초 안에 키프레임 재인코딩으로 최신 화면과 일치 | 3단계 (`LatestFrameAnnouncer`, `FrameReassembler.reconcileLatestHostFrame`, `ScreenCaptureEngine.requestKeyframe`) |
+| S3-2 | 느린 망(5Mbps 이하)에서 큰 키프레임(150KB~300KB) 완성 | **미확인** | 핫스팟/저대역폭 상태에서 고밀도 VS Code 화면으로 전환하거나 수동 키프레임 요청 실행 | 조립 0.12초 제한이나 64패킷 재전송 창에 막혀 화면이 멈추지 않고 키프레임이 안정적으로 완성·표시됨 | 3단계 (`FrameReassembler` 마지막 조각 무응답 기준, `ReplayWindow` 2048, `VideoShardPacket.groupIndex` UInt16, `PacketPacer`) |
+| S3-3 | 참조 손실·디코딩 오류 후 깨진 화면(초록/모자이크) 방지 | **미확인** | 패킷 손실이 발생하는 이동/핫스팟 환경에서 화면 전환 반복 | 참조 프레임을 잃거나 디코딩 오류가 나면 키프레임 도착 전까지 깨진 P-프레임을 그리지 않고 직전 정상 화면을 유지한 뒤 깔끔하게 복구 | 3단계 (`FrameReassembler.awaitingKeyframe`, `DecodeQueueGate.markDecodeError`, `VideoDecoder.swift`) |
+| S3-4 | 코딩 화질 조절 순서(FPS→비트레이트→해상도) 및 1920 하한 | **미확인** | 대역폭이 좁아지는 핫스팟/원거리 Wi-Fi에서 장시간 VS Code 작업 중 HUD의 FPS·비트레이트·해상도 변화 관찰 | 혼잡 시 FPS가 먼저 낮아지고, 그다음 비트레이트, 마지막으로 해상도가 내려가되 긴 변이 1920px 아래로 내려가지 않음(14px 코드·한글 주석 가독성 유지) | 3단계 (`CodingQualityController`, `HostServer.swift`, `ScreenCaptureEngine.swift`) |
+| S3-5 | 정지 화면 0.5초 내 선명화 및 새 입력 우선 처리 | **미확인** | 핫스팟/저비트레이트에서 VS Code를 빠르게 스크롤하다가 멈춤 → 0.5초 내 글자 선명도 확인. 멈춘 직후(0.2~0.3초 사이) 바로 클릭·타이핑 입력 시 반응 지연 확인 | 멈춤 후 0.5초 안에 작은 14px 글자·한글 주석이 선명해지며, 선명화 도중 새 입력이 들어와도 클릭/타이핑 반응이 밀리지 않음 | 3단계 (`StaticScreenSharpener`, `VideoEncoder.applySharpeningBudget`, `ScreenCaptureEngine.emitSharpeningPass`) |
+| S3-6 | 멈춤 뒤 몰림(핫스팟 초기 구간) 비혼잡 판정 및 회복 | **미확인** | 폰 핫스팟 + Tailscale 초기 10초(0.3~1.4초 멈춤 후 몰림 발생 구간)를 지나 30초 이상 유지하며 HUD 화질 변화 관찰 | 초기 멈춤-몰림 구간 때문에 최저 화질로 추락하거나 재연결되지 않고, 멈춤 해제 직후 최신 화면이 빠르게 표시되며 안정화 후 30초 내 화질 회복 | 3단계 (`InFlightFrameController` & `CodingQualityController` `stallEndedAt` 제외, 1초 슬라이딩 손실률) |
 
 ---
 

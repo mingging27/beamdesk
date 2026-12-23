@@ -102,8 +102,10 @@ public final class VideoDecoder: @unchecked Sendable {
     }
 
     private func notifyDecodeError(frameID: UInt32, hostTimestampUs: UInt64) {
+        let (droppedQueued, needKey) = queueGate.markDecodeError()
+        let allAbandoned = ([frameID] + droppedQueued).sorted()
         let abortHandler = handlerLock.withLock { self.onDecodeAborted }
-        abortHandler?([frameID], hostTimestampUs, [.abandoned, .decodeError], true)
+        abortHandler?(allAbandoned, hostTimestampUs, [.abandoned, .decodeError], needKey || true)
     }
 
     private func decodeLocked(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
@@ -222,9 +224,11 @@ public final class VideoDecoder: @unchecked Sendable {
             sampleBuffer: sampleBuffer,
             flags: [._1xRealTimePlayback],
             infoFlagsOut: &infoFlags
-        ) { status, _, imageBuffer, _, _ in
+        ) { [weak self] status, _, imageBuffer, _, _ in
             guard status == noErr, let pixelBuffer = imageBuffer else {
-                abortHandler?([frameID], hostTsUs, [.abandoned, .decodeError], true)
+                let extraDropped = self?.queueGate.markDecodeError().droppedFrameIDs ?? []
+                let allAbandoned = ([frameID] + extraDropped).sorted()
+                abortHandler?(allAbandoned, hostTsUs, [.abandoned, .decodeError], true)
                 return
             }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000.0

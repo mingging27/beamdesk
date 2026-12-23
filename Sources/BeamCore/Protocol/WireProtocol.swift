@@ -4,7 +4,7 @@ import Foundation
 public enum BeamWire {
     public static let magic0: UInt8 = 0x42 // 'B'
     public static let magic1: UInt8 = 0x4D // 'M'
-    public static let protocolVersion: UInt8 = 2
+    public static let protocolVersion: UInt8 = 3
     public static let defaultDirectPort: UInt16 = 47920
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
     public static let maxUDPPayloadSize: Int = 1140 // Safe below LTE/5G/Tailscale 1280 MTU
@@ -30,6 +30,7 @@ public enum InnerPayloadType: UInt8, Sendable {
     case udpPathProbe = 0x34
     case udpPathAck = 0x35
     case frameAck = 0x36
+    case latestFrameNotice = 0x37
 }
 
 public struct OuterPacket: Sendable, Equatable {
