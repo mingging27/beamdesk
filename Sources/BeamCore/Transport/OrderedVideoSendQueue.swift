@@ -49,6 +49,7 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
     private var headIndex: Int = 0
     private var tailSendTime: TimeInterval = 0
     private var activeKeyframeCount: Int = 0
+    private var pendingKeyframeReservations: Int = 0
 
     public init() {}
 
@@ -58,6 +59,7 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
             headIndex = 0
             tailSendTime = 0
             activeKeyframeCount = 0
+            pendingKeyframeReservations = 0
         }
     }
 
@@ -65,11 +67,25 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
         lock.withLock { queue.count - headIndex }
     }
 
-    /// True while any keyframe still has unsent shards in the ordered transmit queue.
+    /// Synchronously marks an encoded keyframe as pending enqueue BEFORE dispatching asynchronously to `mediaSendQueue`,
+    /// closing the race window where a newly captured P-frame could otherwise sneak in before `enqueueFrame`.
+    public func reservePendingKeyframe() {
+        lock.withLock {
+            pendingKeyframeReservations += 1
+        }
+    }
+
+    public func releasePendingKeyframe() {
+        lock.withLock {
+            pendingKeyframeReservations = max(0, pendingKeyframeReservations - 1)
+        }
+    }
+
+    /// True while any keyframe is reserved for enqueue OR still has unsent shards in the ordered transmit queue.
     public func isSendingKeyframe(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.withLock {
             _ = now
-            return activeKeyframeCount > 0
+            return (activeKeyframeCount + pendingKeyframeReservations) > 0
         }
     }
 

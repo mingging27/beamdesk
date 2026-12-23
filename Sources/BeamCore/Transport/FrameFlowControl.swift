@@ -230,6 +230,8 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var unackedFrames: [UInt32: UnackedFrame] = [:]
     /// Frames currently submitted to VideoToolbox whose encoded output has not yet been emitted.
     private var pendingEncodeCount: Int = 0
+    /// Monotonic generation bumped on every pipeline reconfigure/reset so stale encoder callbacks cannot mutate new counts.
+    private var activePipelineGeneration: UInt64 = 0
     private var highestAckedFrameID: UInt32 = 0
     private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
     private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
@@ -240,6 +242,8 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     private var hasPendingFrame: Bool = false
     private var lastAckReceivedAt: TimeInterval? = nil
+    private var consecutiveQueuedAcks: Int = 0
+    private var lastQueueingObservedAt: TimeInterval = -.infinity
     private var stallEndedAt: TimeInterval = -.infinity
     private var lastRecoveryKeyframeAt: TimeInterval? = nil
     private var isInAckStallRecovery: Bool = false
@@ -274,6 +278,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock {
             unackedFrames.removeAll()
             pendingEncodeCount = 0
+            activePipelineGeneration &+= 1
             highestAckedFrameID = 0
             rttSamples.removeAll()
             throughputWindow10s.removeAll()
@@ -283,21 +288,32 @@ public final class InFlightFrameController: @unchecked Sendable {
             lastKnownFrameBytes = 0
             hasPendingFrame = false
             lastAckReceivedAt = nil
+            consecutiveQueuedAcks = 0
+            lastQueueingObservedAt = -.infinity
             stallEndedAt = -.infinity
             lastRecoveryKeyframeAt = nil
             isInAckStallRecovery = false
         }
     }
 
-    /// Mid-session pipeline reconfigure (same client session, monotonic frameIDs continue without resetting `highestAckedFrameID`).
-    public func onPipelineReconfigured(targetFPS: Int) {
+    /// Mid-session pipeline reconfigure (call AFTER the old encoder has been invalidated so no old frames enter).
+    /// Bumps `activePipelineGeneration` so any late callback from a prior generation is ignored, while preserving
+    /// monotonic `highestAckedFrameID`, in-flight wire frames, and RTT/throughput estimators.
+    @discardableResult
+    public func onPipelineReconfigured(targetFPS: Int) -> UInt64 {
         lock.withLock {
             self.targetFPS = max(1, min(60, targetFPS))
+            self.activePipelineGeneration &+= 1
             self.pendingEncodeCount = 0
             self.hasPendingFrame = false
             self.isInAckStallRecovery = false
             self.lastRecoveryKeyframeAt = nil
+            return self.activePipelineGeneration
         }
+    }
+
+    public var currentPipelineGeneration: UInt64 {
+        lock.withLock { activePipelineGeneration }
     }
 
     public func updateTargetFPS(_ fps: Int) {
@@ -346,22 +362,24 @@ public final class InFlightFrameController: @unchecked Sendable {
             if isCongested {
                 return measuredThroughputBps ?? fallbackBps
             }
-            let peak10s = throughputWindow10s.map(\.bytesPerSec).max()
-            if let peak = peak10s {
-                return max(peak, measuredThroughputBps ?? 0)
-            }
-            return measuredThroughputBps ?? fallbackBps
+            let peak10s = throughputWindow10s.map(\.bytesPerSec).max() ?? 0
+            let recent = measuredThroughputBps ?? 0
+            // When NOT congested, never pace slower than the quality controller's active bitrate
+            // merely because recent 10s consisted of small app-limited P-frames.
+            return max(fallbackBps, max(peak10s, recent))
         }
     }
 
-    /// Target maximum keyframe size (`<= 0.5s` of current bandwidth); remaining sharpness is filled in by progressive sharpening.
+    /// Target maximum keyframe size (`<= 0.5s` of current bandwidth, targeting `~0.20s` capped at 150 KB
+    /// so mid-stream recovery keyframes never stall > 500ms; remaining sharpness is filled in by progressive sharpening).
     public func keyframeBudgetBytes(
         isCongested: Bool,
         fallbackKbps: Int,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Int {
         let bw = pacingBandwidthBytesPerSec(isCongested: isCongested, fallbackKbps: fallbackKbps, now: now)
-        return max(16_000, Int((bw * 0.50).rounded()))
+        let target = Int((bw * 0.20).rounded())
+        return max(16_000, min(150_000, target))
     }
 
     /// Fraction of captures in the last 1 second that were deferred to the waiting slot due to transmit gating (`[0.0, 1.0]`).
@@ -375,18 +393,28 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Records a frame entering the asynchronous encoder before a wire `frameID` is assigned in output order.
-    public func didBeginEncoding(fromPendingSlot: Bool = false) {
+    /// Ignores submissions from a stale pipeline generation (`generation != currentPipelineGeneration`).
+    @discardableResult
+    public func didBeginEncoding(fromPendingSlot: Bool = false, generation: UInt64? = nil) -> Bool {
         lock.withLock {
+            if let gen = generation, gen != activePipelineGeneration {
+                return false
+            }
             pendingEncodeCount += 1
             if fromPendingSlot {
                 hasPendingFrame = false
             }
+            return true
         }
     }
 
     /// Releases a pending-encode slot when the encoder drops/fails a frame without producing output (zero `frameID` gap).
-    public func didDropBeforeOutput() {
+    /// Ignores callbacks from a stale pipeline generation.
+    public func didDropBeforeOutput(generation: UInt64? = nil) {
         lock.withLock {
+            if let gen = generation, gen != activePipelineGeneration {
+                return
+            }
             pendingEncodeCount = max(0, pendingEncodeCount - 1)
         }
     }
@@ -419,7 +447,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     public func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            return currentByteLimitLocked()
+            return currentByteLimitLocked(now: now)
         }
     }
 
@@ -431,7 +459,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         guard !isSendingKeyframe else { return false }
         return lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            return canSendMoreLocked()
+            return canSendMoreLocked(now: now)
         }
     }
 
@@ -445,11 +473,13 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
             pruneCaptureDecisionsLocked(now: now)
-            let decision: CaptureDecision
             if isSendingKeyframe {
+                // Deferrals caused solely by ordered keyframe transmission are excluded from `deferredCaptureRatio1s`
                 hasPendingFrame = true
-                decision = .deferToWaitingSlot
-            } else if canSendMoreLocked() {
+                return .deferToWaitingSlot
+            }
+            let decision: CaptureDecision
+            if canSendMoreLocked(now: now) {
                 decision = .encodeImmediately
             } else {
                 hasPendingFrame = true
@@ -462,16 +492,22 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Records that a frame was produced/submitted and will be transmitted over UDP.
     /// Pass `fromPendingEncode: true` when transitioning a frame that was counted via `didBeginEncoding()`.
+    /// If `generation` is provided and does not match `currentPipelineGeneration`, the stale callback is ignored cleanly.
+    @discardableResult
     public func didSubmitFrame(
         frameID: UInt32,
         wireBytes: Int = 0,
         fromPendingSlot: Bool = false,
         fromPendingEncode: Bool = false,
         isRecoveryKeyframe: Bool = false,
+        generation: UInt64? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) {
-        guard frameID != 0 else { return }
-        lock.withLock {
+    ) -> Bool {
+        guard frameID != 0 else { return false }
+        return lock.withLock {
+            if let gen = generation, gen != activePipelineGeneration {
+                return false
+            }
             if fromPendingEncode {
                 pendingEncodeCount = max(0, pendingEncodeCount - 1)
             }
@@ -497,6 +533,7 @@ public final class InFlightFrameController: @unchecked Sendable {
                 lastRecoveryKeyframeAt = now
                 isInAckStallRecovery = true
             }
+            return true
         }
     }
 
@@ -537,7 +574,7 @@ public final class InFlightFrameController: @unchecked Sendable {
                     inFlightCount: unackedFrames.count,
                     inFlightBytes: currentInFlightBytesLocked(),
                     inFlightLimit: currentLimitLocked(),
-                    inFlightByteLimit: currentByteLimitLocked(),
+                    inFlightByteLimit: currentByteLimitLocked(now: now),
                     recoveredFromAckStall: false
                 )
             }
@@ -574,9 +611,22 @@ public final class InFlightFrameController: @unchecked Sendable {
                     // so burst-after-stall never inflates baseRTT or poisons measured bandwidth!
                     let caughtInStall = ackedTarget.sentAt <= stallEndedAt
                     if !caughtInStall {
+                        let baseBeforeSample = currentBaseRTTLocked()
                         rttSamples.append((time: now, rttMs: rttMs))
                         if rttSamples.count > 1024 {
                             rttSamples.removeFirst(rttSamples.count - 1024)
+                        }
+                        let queueDelay = rttMs - baseBeforeSample
+                        if queueDelay >= 15.0 {
+                            consecutiveQueuedAcks += 1
+                            if consecutiveQueuedAcks >= 2 {
+                                lastQueueingObservedAt = now
+                            }
+                        } else if queueDelay >= 8.0 && (now - lastQueueingObservedAt) <= 1.0 {
+                            // Keep byte cap engaged while link remains slightly queued under active gating
+                            lastQueueingObservedAt = now
+                        } else {
+                            consecutiveQueuedAcks = 0
                         }
 
                         // Measure recent delivery throughput when frames were genuinely flowing (not idle/app-limited)
@@ -613,8 +663,8 @@ public final class InFlightFrameController: @unchecked Sendable {
             unackedFrames = unackedFrames.filter { $0.key > ack.latestProcessedFrameID }
 
             let limit = currentLimitLocked()
-            let byteLimit = currentByteLimitLocked()
-            let shouldDrain = hasPendingFrame && canSendMoreLocked()
+            let byteLimit = currentByteLimitLocked(now: now)
+            let shouldDrain = hasPendingFrame && canSendMoreLocked(now: now)
 
             return AckResult(
                 accepted: true,
@@ -642,7 +692,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         guard !isSendingKeyframe else { return false }
         return lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            let isBlocked = !unackedFrames.isEmpty && (!canSendMoreLocked() || isInAckStallRecovery)
+            let isBlocked = !unackedFrames.isEmpty && (!canSendMoreLocked(now: now) || isInAckStallRecovery)
             guard isBlocked else { return false }
 
             let oldestUnackedSentAt = unackedFrames.values.map(\.sentAt).min()
@@ -684,7 +734,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    private func canSendMoreLocked() -> Bool {
+    private func canSendMoreLocked(now: TimeInterval) -> Bool {
         if isInAckStallRecovery { return false }
         let totalInFlight = unackedFrames.count + pendingEncodeCount
         if totalInFlight < Self.alwaysAllowedMinFrames {
@@ -693,7 +743,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         guard totalInFlight < currentLimitLocked() else {
             return false
         }
-        if let byteLimit = currentByteLimitLocked() {
+        if let byteLimit = currentByteLimitLocked(now: now) {
             let nextBytes = max(0, lastKnownFrameBytes)
             return (currentInFlightBytesLocked() + nextBytes) <= byteLimit
         }
@@ -743,8 +793,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         Self.computeInFlightLimit(baseRTTMs: currentBaseRTTLocked(), targetFPS: targetFPS)
     }
 
-    private func currentByteLimitLocked() -> Int? {
+    private func currentByteLimitLocked(now: TimeInterval) -> Int? {
         guard let bps = measuredThroughputBps, bps > 0 else { return nil }
+        // Only bind the throughput-based byte cap when actual link queueing (>= 15ms over base RTT)
+        // has been observed recently; when the link is completely unqueued (app-limited small P-frames),
+        // enforcing a tiny delivery-rate byte budget would self-strangle an idle high-bandwidth pipe!
+        guard (now - lastQueueingObservedAt) <= 1.0 else { return nil }
         let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, currentBaseRTTLocked())) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))
@@ -1388,10 +1442,20 @@ public final class PipelineRestartCoalescer: @unchecked Sendable {
         }
     }
 
-    public func reset() {
+    /// Cancels any queued follow-up restart WITHOUT clearing `isRunning` so an actively executing restart
+    /// can NEVER overlap with a newly started restart (`isRunning` is cleared ONLY when `finishPassAndShouldRepeat()` exits).
+    public func cancelPending() {
         lock.withLock {
-            isRunning = false
             hasPending = false
         }
+    }
+
+    /// Safe alias for `cancelPending()` — never clears `isRunning` while a pass is still executing.
+    public func reset() {
+        cancelPending()
+    }
+
+    public var isCurrentlyRunning: Bool {
+        lock.withLock { isRunning }
     }
 }

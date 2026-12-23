@@ -662,12 +662,14 @@ public final class HostServer: @unchecked Sendable {
 
     private func performCapturePipelineStart() async {
         guard streamGate.canSendVideoOverUDP else { return }
-        let (baseCfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
+        let (baseCfg, clientPx, startSessionGen) = stateLock.withLock {
+            (self.streamConfig, self.clientPixelSize, self.sessionGeneration)
+        }
         // Always use CodingQualityController's CURRENT fps, bitrate, FEC, and resolution override across restarts!
         let (effectiveCfg, longEdgeOverride) = qualityController.effectiveConfig(from: baseCfg)
 
-        // Preserve monotonic highestAckedFrameID and RTT/throughput across mid-session reconfigurations
-        flowController.onPipelineReconfigured(targetFPS: effectiveCfg.fps)
+        // NOTE ([A]#2): `flowController.onPipelineReconfigured` now runs INSIDE `captureEngine.start(...)`
+        // strictly AFTER `await stop()` invalidates the old encoder so no stale frames can leak `pendingEncodeCount`.
         do {
             let started = try await captureEngine.start(
                 config: effectiveCfg,
@@ -708,6 +710,17 @@ public final class HostServer: @unchecked Sendable {
                     self?.delegate?.hostServerDidLog("화면 캡처 오류: \(err.localizedDescription)", level: "ERROR")
                 }
             )
+
+            // [A]#3: If the client disconnected or a new session superseded this one WHILE capture was starting,
+            // stop capture IMMEDIATELY instead of leaving an orphaned stream running!
+            let stillActiveSession = stateLock.withLock {
+                self.sessionGeneration == startSessionGen && self.streamGate.canSendVideoOverUDP
+            }
+            guard stillActiveSession else {
+                await captureEngine.stop()
+                return
+            }
+
             inputInjector.updateDisplay(displayID: started.displayID)
             stateLock.withLock {
                 self.isStreaming = true
@@ -725,14 +738,24 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func transmitVideoFrameOverUDP(_ frame: EncodedVideoFrame, encodeMs: Double) {
+        if frame.isKeyframe {
+            orderedSendQueue.reservePendingKeyframe()
+        }
         mediaSendQueue.async { [weak self] in
-            guard let self, self.streamGate.canSendVideoOverUDP else { return }
+            guard let self else { return }
+            defer {
+                if frame.isKeyframe {
+                    self.orderedSendQueue.releasePendingKeyframe()
+                }
+            }
+            guard self.streamGate.canSendVideoOverUDP else { return }
             let (session, fecEnabled, fecGroup, udpID) = self.stateLock.withLock {
                 (self.e2eeSession, self.qualityController.fecEnabled, self.currentFECGroupSize, self.activeUDPConnID)
             }
             guard let session, udpID != nil else { return }
 
-            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled, fecGroupSize: fecGroup)
+            let effectiveFECGroup = frame.isKeyframe ? min(4, fecGroup) : fecGroup
+            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled, fecGroupSize: effectiveFECGroup)
             var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
             prepared.reserveCapacity(shards.count)
             var bytesSent = 0
@@ -975,7 +998,8 @@ public final class HostServer: @unchecked Sendable {
             flowController.reset()
             sharpener.reset()
             latestFrameAnnouncer.reset()
-            restartCoalescer.reset()
+            // [A]#3: Cancel queued follow-up only; NEVER clear `isRunning` while an active restart pass is executing!
+            restartCoalescer.cancelPending()
             streamGate.reset()
             inputCaptureTracker.reset()
             return (wasConnected, prevTCP)

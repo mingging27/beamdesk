@@ -368,8 +368,9 @@ public final class CodingQualityController: @unchecked Sendable {
                 guard !inPostStallGrace,
                       deferredCaptureRatio1s >= 0.30,
                       let measuredKbps = lastMeasuredThroughputKbps,
+                      let base = baseRTTMs,
                       let min1s = minRTT1s,
-                      min1s > 75.0,
+                      (min1s - base) >= 10.0,
                       rttWindow1s.count >= 4,
                       windowSpan1s >= 0.45 else {
                     sustainedDeficitStartAt = nil

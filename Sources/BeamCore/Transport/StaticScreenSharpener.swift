@@ -93,8 +93,9 @@ public final class StaticScreenSharpener: @unchecked Sendable {
                 return false
             }()
 
-            if isTinyChange && !needsSharpening && completedPasses >= maxPasses {
-                // Screen is already sharp; ignore tiny cursor blink without restarting full-screen sharpening
+            if isTinyChange {
+                // Tiny update (e.g. blinking text cursor < 0.5% screen area):
+                // Never reset in-progress sharpening passes AND never restart completed sharpening.
                 return
             }
 

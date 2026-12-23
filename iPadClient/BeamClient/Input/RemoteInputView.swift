@@ -20,7 +20,7 @@ public struct RemoteInputView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> RemoteInputSurfaceView {
         let view = RemoteInputSurfaceView()
-        view.session = session
+        view.attach(to: session)
         view.configure(
             inputMode: inputMode,
             naturalScrolling: naturalScrolling,
@@ -46,7 +46,7 @@ public struct RemoteInputView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: RemoteInputSurfaceView, context: Context) {
-        uiView.session = session
+        uiView.attach(to: session)
         uiView.configure(
             inputMode: inputMode,
             naturalScrolling: naturalScrolling,
@@ -96,16 +96,16 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private var lastSingleTouchDownTimestamp: TimeInterval? = nil
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
-    // Hardware external keyboard hold state -> 0.1s keepalive timer for Mac-side key repeat ([B]#5)
-    private var heldHardwareKeys: [UInt16: BeamModifiers] = [:]
+    // Hardware external keyboard hold & shortcut deduplication ([A]#8, [A]#9, [B]#5)
+    private let shortcutDeduplicator = KeyboardShortcutDeduplicator()
     private var keyKeepAliveTimer: Timer?
-    private var lastPressesBeganDispatch: (code: UInt16, mods: UInt32, at: TimeInterval)? = nil
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     // Hidden UITextField proxy for Korean Hangul & Emoji iPadOS soft keyboard IME composition
     private let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
     private let imeSentinel = SoftKeyboardIMEProcessor.sentinel
     private var isResettingIMEField = false
+    private var isApplyingIMEAction = false
 
     fileprivate lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
 
@@ -133,6 +133,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
 
     public override var keyCommands: [UIKeyCommand]? {
         codingPriorityKeyCommands
+    }
+
+    func attach(to session: ClientSession) {
+        self.session = session
+        session.onBeforeNonTextInput = { [weak self] in
+            self?.commitAndResetSoftKeyboardIME()
+        }
     }
 
     func configure(inputMode: InputControlMode, naturalScrolling: Bool, trackpadSensitivity: Double, hapticsEnabled: Bool) {
@@ -203,7 +210,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private func releaseAllLocalAndRemoteInputs() {
         keyKeepAliveTimer?.invalidate()
         keyKeepAliveTimer = nil
-        heldHardwareKeys.removeAll()
+        shortcutDeduplicator.reset()
         isDirectDragging = false
         isIndirectDragging = false
         directDragAnchor.clear()
@@ -249,21 +256,26 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         }
         let spec = CodingShortcutCatalog.all[idx]
         let now = ProcessInfo.processInfo.systemUptime
-        let combinedMods = spec.modifiers.union(stickyModifiers)
+        let combinedMods = KeyboardShortcutDeduplicator.normalizedModifiers(spec.modifiers.union(stickyModifiers))
 
-        // Deduplicate if `pressesBegan` already delivered this exact keydown within 60ms
-        if let prev = lastPressesBeganDispatch,
-           prev.code == spec.macKeyCode,
-           prev.mods == combinedMods.rawValue,
-           (now - prev.at) < 0.06 {
+        // [A]#8: Deduplicate strictly against currently held keys (no 60ms timer, ignores repeat UIKeyCommands, ignores Caps Lock)
+        guard shortcutDeduplicator.onUIKeyCommand(macKeyCode: spec.macKeyCode, modifiers: combinedMods) else {
             return
         }
 
         if let sysAction = spec.systemShortcutFallback {
             session?.sendInput(.systemShortcut(sysAction), occurredAt: now)
+            _ = shortcutDeduplicator.finishCommandDispatchTurn()
         } else {
             session?.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue), occurredAt: now)
-            session?.sendInput(.keyUp(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue))
+            // If `pressesBegan` does not claim this press within the current event turn (OS-only UIKeyCommand),
+            // emit matching `.keyUp` on the next runloop turn so subsequent presses work cleanly.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for released in self.shortcutDeduplicator.finishCommandDispatchTurn() {
+                    self.session?.sendInput(.keyUp(macKeyCode: released.macKeyCode, modifiers: released.modifiers.rawValue))
+                }
+            }
         }
         if !stickyModifiers.isEmpty {
             stickyModifiers = []
@@ -667,18 +679,17 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         ))
     }
 
-    // MARK: - Hardware External Keyboard (0.1s Keepalive for Mac Repeat + pressesCancelled)
+    // MARK: - Hardware External Keyboard (0.1s Keepalive in .common RunLoop + Held-Key Deduplication + pressesCancelled)
 
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var handled = false
-        let now = ProcessInfo.processInfo.systemUptime
         for press in presses {
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let mods = mapModifiers(key.modifierFlags).union(stickyModifiers)
-                heldHardwareKeys[macCode] = mods
-                lastPressesBeganDispatch = (macCode, mods.rawValue, now)
-                session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: event?.timestamp)
+                let mods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
+                if shortcutDeduplicator.onPressesBegan(macKeyCode: macCode, modifiers: mods) {
+                    session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: event?.timestamp)
+                }
                 ensureKeyKeepAliveTimerRunning()
                 handled = true
             }
@@ -706,8 +717,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         for press in presses {
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let mods = heldHardwareKeys.removeValue(forKey: macCode) ?? mapModifiers(key.modifierFlags).union(stickyModifiers)
-                session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
+                let fallbackMods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
+                if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode, fallbackModifiers: fallbackMods) {
+                    session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
+                }
                 if !stickyModifiers.isEmpty {
                     stickyModifiers = []
                     onModifiersConsumed?()
@@ -715,31 +728,48 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
                 handled = true
             }
         }
-        if heldHardwareKeys.isEmpty {
+        if shortcutDeduplicator.heldKeys.isEmpty {
             keyKeepAliveTimer?.invalidate()
             keyKeepAliveTimer = nil
         }
         return handled
     }
 
-    /// [B]#5: Send 0.1s `keyHoldKeepAlive` heartbeats while any hardware key is held so Mac generates smooth repeat
-    /// and auto-releases within 0.3s if signal is lost.
+    /// [B]#5 & [A]#9: Send 0.1s `keyHoldKeepAlive` heartbeats on `.common` RunLoop mode so scrolling/tracking never stalls keepalive.
     private func ensureKeyKeepAliveTimerRunning() {
         guard keyKeepAliveTimer == nil else { return }
-        keyKeepAliveTimer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.heldHardwareKeys.isEmpty {
+            let held = self.shortcutDeduplicator.heldKeys
+            if held.isEmpty {
                 self.keyKeepAliveTimer?.invalidate()
                 self.keyKeepAliveTimer = nil
                 return
             }
-            for (code, mods) in self.heldHardwareKeys {
+            for (code, mods) in held {
                 self.session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        keyKeepAliveTimer = timer
     }
 
-    // MARK: - Soft Keyboard / Korean Hangul IME Proxy (Diff + Committed Prefix)
+    // MARK: - Soft Keyboard / Korean Hangul IME Proxy (Diff + Committed Prefix + Pre-Action Commit)
+
+    /// [A]#4: Commits any pending Korean syllable and resets both the hidden field and `SoftKeyboardIMEProcessor`
+    /// BEFORE clicks, drags, arrow keys, shortcuts, or virtual bar buttons so subsequent Hangul input never emits Backspaces.
+    private func commitAndResetSoftKeyboardIME() {
+        guard !isApplyingIMEAction else { return }
+        let currentText = imeTextField.text ?? ""
+        let hasPending = (currentText != imeSentinel) || (imeTextField.markedTextRange != nil) || imeProcessor.hasPendingCommittedBuffer
+        guard hasPending else { return }
+
+        isApplyingIMEAction = true
+        defer { isApplyingIMEAction = false }
+        imeTextField.unmarkText()
+        let action = imeProcessor.commitAndReset(fullText: imeTextField.text ?? currentText)
+        applyIMEAction(action)
+    }
 
     @objc private func imeEditingChanged() {
         guard !isResettingIMEField else { return }
@@ -748,15 +778,14 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
             imeTextField.offset(from: imeTextField.beginningOfDocument, to: range.start)
         }
 
+        isApplyingIMEAction = true
+        defer { isApplyingIMEAction = false }
         let action = imeProcessor.processUpdate(fullText: fullText, markedStartUTF16Offset: markedStartOffset)
         applyIMEAction(action)
     }
 
     private func flushPendingIMEText() {
-        let fullText = imeTextField.text ?? ""
-        imeTextField.unmarkText()
-        let action = imeProcessor.flushAllPending(fullText: fullText)
-        applyIMEAction(action)
+        commitAndResetSoftKeyboardIME()
     }
 
     private func applyIMEAction(_ action: SoftKeyboardIMEProcessor.Action) {

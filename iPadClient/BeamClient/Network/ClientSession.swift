@@ -48,6 +48,9 @@ public final class ClientSession: ObservableObject {
 
     public nonisolated let transformState = ViewportTransformState()
     public let metalRenderer: MetalVideoRenderer?
+    /// Synchronous hook invoked before non-text input (click, drag, arrow, shortcut, virtual bar)
+    /// so `RemoteInputSurfaceView` commits and resets any active Korean soft-keyboard IME buffer first ([A]#4).
+    public var onBeforeNonTextInput: (() -> Void)?
 
     private nonisolated let transport: any ClientTransportLayer
     private nonisolated let videoDecoder = VideoDecoder()
@@ -178,6 +181,12 @@ public final class ClientSession: ObservableObject {
     // MARK: - Controls & Input Sending
 
     public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
+        switch event {
+        case .mouseDown, .keyDown, .systemShortcut:
+            onBeforeNonTextInput?()
+        default:
+            break
+        }
         let route = inputRoutePolicy.route(for: event)
 
         let inputID: UInt32
