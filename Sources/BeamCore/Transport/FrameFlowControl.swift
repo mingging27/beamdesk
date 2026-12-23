@@ -16,6 +16,8 @@ public struct FrameAckFlags: OptionSet, Sendable, Equatable {
     public static let decodeError = FrameAckFlags(rawValue: 1 << 2)
     /// Frame was superseded by a newer frame in the coalescing draw gate before drawing.
     public static let superseded = FrameAckFlags(rawValue: 1 << 3)
+    /// Periodic 0.1s retransmission of the latest cumulative ACK (recovers lost final ACK quickly without skewing RTT/throughput).
+    public static let retransmit = FrameAckFlags(rawValue: 1 << 4)
 }
 
 /// Compact 15-byte cumulative UDP acknowledgement sent per processed/abandoned frame (`InnerPayloadType.frameAck = 0x36`).
@@ -82,14 +84,86 @@ public struct FrameAckPacket: Sendable, Equatable {
     }
 }
 
-/// Host-side pre-encode in-flight frame limiter with injectable time for deterministic simulation tests.
+/// Process-lifetime strictly monotonic frame ID sequence.
+/// Never resets across mid-session encoder reconfigurations so iPad's `FrameReassembler` and `ClientAckAccumulator`
+/// never drop newly configured frames or let stale pre-reconfigure ACKs block new frames.
+public final class MonotonicFrameSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counter: UInt32 = 0
+
+    public init(startingAt initial: UInt32 = 0) {
+        self.counter = initial
+    }
+
+    public var current: UInt32 {
+        lock.withLock { counter }
+    }
+
+    public func next() -> UInt32 {
+        lock.withLock {
+            counter &+= 1
+            if counter == 0 { counter = 1 }
+            return counter
+        }
+    }
+}
+
+/// Ensures strictly increasing presentation timestamps (microseconds) even when re-encoding a buffered/static pixelBuffer.
+public final class MonotonicPTSAdjuster: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastPTSUs: Int64?
+    private var lastWallTime: TimeInterval?
+
+    public init() {}
+
+    public func reset() {
+        lock.withLock {
+            lastPTSUs = nil
+            lastWallTime = nil
+        }
+    }
+
+    /// Returns a PTS strictly greater than the previously encoded PTS.
+    /// When `candidatePTSUs` is older than or equal to `lastPTSUs` (e.g. re-encoding a stored buffer),
+    /// advances by the actual elapsed wall time (minimum 1,000 us = 1 ms) so VideoToolbox rate control sees real cadence.
+    public func nextPTSUs(
+        candidatePTSUs: Int64,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Int64 {
+        lock.withLock {
+            let result: Int64
+            if let prev = lastPTSUs {
+                if candidatePTSUs > prev {
+                    result = candidatePTSUs
+                } else {
+                    let elapsedUs: Int64
+                    if let prevWall = lastWallTime, now > prevWall {
+                        elapsedUs = max(1_000, Int64((now - prevWall) * 1_000_000.0))
+                    } else {
+                        elapsedUs = 1_000
+                    }
+                    result = prev + elapsedUs
+                }
+            } else {
+                result = candidatePTSUs
+            }
+            lastPTSUs = result
+            lastWallTime = now
+            return result
+        }
+    }
+}
+
+/// Host-side pre-encode in-flight frame & byte limiter with injectable time for deterministic simulation tests.
 /// - Counts in-flight frames strictly via an explicit unacknowledged frame map (NEVER `sentID - ackedID`).
-/// - Clears completely on session reset / reconnect so stale counters can never stall a new session.
-/// - Dynamic window: `ceil(clampedMedianRTT / frameInterval) + 2` where median RTT is over the last 10s and capped at 200ms.
+/// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)**
+///   of RTT samples in the last 10s, capped at 200ms (preventing self-induced queueing delay from inflating the window).
+/// - Additional byte-in-flight cap: `measuredThroughputBytesPerSec * (baseRTT + 60ms)`, while ALWAYS allowing at least 2 frames.
 /// - Pre-encode gate: when at/above limit, caller does NOT encode and overwrites a single waiting slot;
-///   already-encoded frames are never dropped (preserving codec reference chains).
+///   already-encoded frames are never dropped.
 /// - On ACK arrival, immediately signals draining the waiting slot so the final static scene is always sent.
-/// - On ACK blackout, permits low-frequency recovery keyframes to probe link recovery.
+/// - On ACK blackout, measures timeout from `max(lastAckReceivedAt, oldestUnackedSentAt)` so a long static screen
+///   followed by new motion is never falsely treated as an ACK stall.
 public final class InFlightFrameController: @unchecked Sendable {
     public enum CaptureDecision: Equatable, Sendable {
         case encodeImmediately
@@ -99,30 +173,49 @@ public final class InFlightFrameController: @unchecked Sendable {
     public struct AckResult: Equatable, Sendable {
         public let accepted: Bool
         public let measuredRTTMs: Double?
+        public let measuredThroughputBytesPerSec: Double?
         public let shouldDrainPendingSlot: Bool
         public let inFlightCount: Int
+        public let inFlightBytes: Int
         public let inFlightLimit: Int
+        public let inFlightByteLimit: Int?
         public let recoveredFromAckStall: Bool
 
         public init(
             accepted: Bool,
             measuredRTTMs: Double?,
+            measuredThroughputBytesPerSec: Double?,
             shouldDrainPendingSlot: Bool,
             inFlightCount: Int,
+            inFlightBytes: Int,
             inFlightLimit: Int,
+            inFlightByteLimit: Int?,
             recoveredFromAckStall: Bool
         ) {
             self.accepted = accepted
             self.measuredRTTMs = measuredRTTMs
+            self.measuredThroughputBytesPerSec = measuredThroughputBytesPerSec
             self.shouldDrainPendingSlot = shouldDrainPendingSlot
             self.inFlightCount = inFlightCount
+            self.inFlightBytes = inFlightBytes
             self.inFlightLimit = inFlightLimit
+            self.inFlightByteLimit = inFlightByteLimit
             self.recoveredFromAckStall = recoveredFromAckStall
         }
     }
 
+    private struct UnackedFrame {
+        let sentAt: TimeInterval
+        var wireBytes: Int
+        let deliveredBytesAtSend: UInt64
+        let deliveredTimeAtSend: TimeInterval
+        let wasAppLimited: Bool
+    }
+
     public static let maxEffectiveRTTMs: Double = 200.0
     public static let rttWindowSeconds: TimeInterval = 10.0
+    public static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
+    public static let alwaysAllowedMinFrames: Int = 2
 
     private let lock = NSLock()
     private var targetFPS: Int
@@ -130,13 +223,16 @@ public final class InFlightFrameController: @unchecked Sendable {
     private let ackStallTimeoutSeconds: TimeInterval
     private let recoveryKeyframeIntervalSeconds: TimeInterval
 
-    /// Explicit map of unacknowledged `frameID -> submittedAt` (never computed by subtracting frame IDs).
-    private var unackedFrames: [UInt32: TimeInterval] = [:]
+    /// Explicit map of unacknowledged `frameID -> UnackedFrame` (never computed by subtracting frame IDs).
+    private var unackedFrames: [UInt32: UnackedFrame] = [:]
     private var highestAckedFrameID: UInt32 = 0
     private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
+    private var deliveredBytesTotal: UInt64 = 0
+    private var measuredThroughputBps: Double? = nil
+    private var lastKnownFrameBytes: Int = 0
+
     private var hasPendingFrame: Bool = false
     private var lastAckReceivedAt: TimeInterval? = nil
-    private var firstUnackedSentAt: TimeInterval? = nil
     private var lastRecoveryKeyframeAt: TimeInterval? = nil
     private var isInAckStallRecovery: Bool = false
 
@@ -152,24 +248,42 @@ public final class InFlightFrameController: @unchecked Sendable {
         self.recoveryKeyframeIntervalSeconds = max(0.25, recoveryKeyframeIntervalSeconds)
     }
 
-    /// Computes `ceil(clampedRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
-    public static func computeInFlightLimit(medianRTTMs: Double, targetFPS: Int) -> Int {
+    /// Computes `ceil(clampedBaseRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
+    public static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
         let fps = max(1, min(60, targetFPS))
-        let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, medianRTTMs))
+        let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, baseRTTMs))
         let framesInRTT = (clampedRTT * Double(fps)) / 1_000.0
-        return max(2, Int(ceil(framesInRTT)) + 2)
+        return max(Self.alwaysAllowedMinFrames, Int(ceil(framesInRTT)) + 2)
     }
 
+    /// Backward-compatible alias calling `computeInFlightLimit(baseRTTMs:targetFPS:)`.
+    public static func computeInFlightLimit(medianRTTMs: Double, targetFPS: Int) -> Int {
+        computeInFlightLimit(baseRTTMs: medianRTTMs, targetFPS: targetFPS)
+    }
+
+    /// Full session reset — call ONLY when a client session connects or disconnects (NOT on mid-session config updates).
     public func reset() {
         lock.withLock {
             unackedFrames.removeAll()
             highestAckedFrameID = 0
             rttSamples.removeAll()
+            deliveredBytesTotal = 0
+            measuredThroughputBps = nil
+            lastKnownFrameBytes = 0
             hasPendingFrame = false
             lastAckReceivedAt = nil
-            firstUnackedSentAt = nil
             lastRecoveryKeyframeAt = nil
             isInAckStallRecovery = false
+        }
+    }
+
+    /// Mid-session pipeline reconfigure (same client session, monotonic frameIDs continue without resetting `highestAckedFrameID`).
+    public func onPipelineReconfigured(targetFPS: Int) {
+        lock.withLock {
+            self.targetFPS = max(1, min(60, targetFPS))
+            self.hasPendingFrame = false
+            self.isInAckStallRecovery = false
+            self.lastRecoveryKeyframeAt = nil
         }
     }
 
@@ -183,6 +297,10 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock { unackedFrames.count }
     }
 
+    public var inFlightBytes: Int {
+        lock.withLock { currentInFlightBytesLocked() }
+    }
+
     public var pendingFrameWaiting: Bool {
         lock.withLock { hasPendingFrame }
     }
@@ -191,10 +309,25 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock { isInAckStallRecovery }
     }
 
+    public var measuredThroughputBytesPerSec: Double? {
+        lock.withLock { measuredThroughputBps }
+    }
+
+    /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT.
+    public func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        lock.withLock {
+            pruneOldRTTSamplesLocked(now: now)
+            return currentBaseRTTLocked()
+        }
+    }
+
+    /// Median (p50) RTT over the last 10 seconds (diagnostic/telemetry helper).
     public func medianRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            return currentMedianRTTLocked()
+            guard !rttSamples.isEmpty else { return defaultInitialRTTMs }
+            let sorted = rttSamples.map(\.rttMs).sorted()
+            return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.50)
         }
     }
 
@@ -205,13 +338,19 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
+    public func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
+        lock.withLock {
+            pruneOldRTTSamplesLocked(now: now)
+            return currentByteLimitLocked()
+        }
+    }
+
     /// Called BEFORE encoding each captured screen frame.
-    /// If at/above the in-flight limit, returns `.deferToWaitingSlot` so the caller overwrites the single waiting slot instead of encoding.
+    /// Always permits up to 2 frames; above 2 frames enforces both frame-count limit and byte-in-flight budget.
     public func onCaptureArrival(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> CaptureDecision {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            let limit = currentLimitLocked()
-            if unackedFrames.count < limit && !isInAckStallRecovery {
+            if canSendMoreLocked() {
                 return .encodeImmediately
             }
             hasPendingFrame = true
@@ -220,19 +359,31 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Records that a frame was submitted to VideoToolbox and will be transmitted over UDP.
-    /// Must be called for every encoded frame (already-encoded frames are never dropped).
+    /// Pass `wireBytes` when known (or update immediately upon UDP transmit via `updateFrameWireBytes`).
     public func didSubmitFrame(
         frameID: UInt32,
+        wireBytes: Int = 0,
         fromPendingSlot: Bool = false,
         isRecoveryKeyframe: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         guard frameID != 0 else { return }
         lock.withLock {
-            if unackedFrames.isEmpty {
-                firstUnackedSentAt = now
+            let effectiveBytes = wireBytes > 0 ? wireBytes : lastKnownFrameBytes
+            if wireBytes > 0 {
+                lastKnownFrameBytes = wireBytes
             }
-            unackedFrames[frameID] = now
+            let frameInterval = 1.0 / Double(max(1, targetFPS))
+            let wasIdle = unackedFrames.isEmpty && (lastAckReceivedAt == nil || (now - lastAckReceivedAt!) > frameInterval * 2.5)
+            let deliveredTimeAnchor = wasIdle ? now : (lastAckReceivedAt ?? now)
+
+            unackedFrames[frameID] = UnackedFrame(
+                sentAt: now,
+                wireBytes: effectiveBytes,
+                deliveredBytesAtSend: deliveredBytesTotal,
+                deliveredTimeAtSend: deliveredTimeAnchor,
+                wasAppLimited: wasIdle
+            )
             if fromPendingSlot {
                 hasPendingFrame = false
             }
@@ -243,12 +394,23 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
+    /// Updates exact encrypted UDP wire bytes once a submitted frame is serialized for transmission.
+    public func updateFrameWireBytes(frameID: UInt32, wireBytes: Int) {
+        guard frameID != 0, wireBytes > 0 else { return }
+        lock.withLock {
+            lastKnownFrameBytes = wireBytes
+            if var entry = unackedFrames[frameID] {
+                entry.wireBytes = wireBytes
+                unackedFrames[frameID] = entry
+            }
+        }
+    }
+
     /// Removes a frame from `unackedFrames` if VideoToolbox failed synchronously before producing output.
     public func cancelUnackedFrame(_ frameID: UInt32) {
         guard frameID != 0 else { return }
         lock.withLock {
-            unackedFrames.removeValue(forKey: frameID)
-            firstUnackedSentAt = unackedFrames.values.min()
+            _ = unackedFrames.removeValue(forKey: frameID)
         }
     }
 
@@ -264,22 +426,54 @@ public final class InFlightFrameController: @unchecked Sendable {
                 return AckResult(
                     accepted: false,
                     measuredRTTMs: nil,
+                    measuredThroughputBytesPerSec: measuredThroughputBps,
                     shouldDrainPendingSlot: false,
                     inFlightCount: unackedFrames.count,
+                    inFlightBytes: currentInFlightBytesLocked(),
                     inFlightLimit: currentLimitLocked(),
+                    inFlightByteLimit: currentByteLimitLocked(),
                     recoveredFromAckStall: false
                 )
             }
 
             let wasStalled = isInAckStallRecovery
+            let ackedEntries = unackedFrames.filter { $0.key <= ack.latestProcessedFrameID }
+            let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
+
             var measuredRTT: Double? = nil
-            if !ack.flags.contains(.abandoned),
-               let sentAt = unackedFrames[ack.latestProcessedFrameID] {
-                let rttMs = max(0.0, (now - sentAt) * 1_000.0)
-                measuredRTT = rttMs
-                rttSamples.append((time: now, rttMs: rttMs))
-                if rttSamples.count > 1024 {
-                    rttSamples.removeFirst(rttSamples.count - 1024)
+            let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
+
+            if isCleanDelivery {
+                if ackedBytes > 0 {
+                    deliveredBytesTotal &+= UInt64(ackedBytes)
+                }
+
+                if let ackedTarget = ackedEntries[ack.latestProcessedFrameID] {
+                    let rttMs = max(0.0, (now - ackedTarget.sentAt) * 1_000.0)
+                    measuredRTT = rttMs
+                    rttSamples.append((time: now, rttMs: rttMs))
+                    if rttSamples.count > 1024 {
+                        rttSamples.removeFirst(rttSamples.count - 1024)
+                    }
+
+                    // Measure recent delivery throughput when frames were genuinely flowing (not idle/app-limited)
+                    if !ackedTarget.wasAppLimited && deliveredBytesTotal > ackedTarget.deliveredBytesAtSend {
+                        let deliveredDelta = Double(deliveredBytesTotal - ackedTarget.deliveredBytesAtSend)
+                        let dt = now - ackedTarget.deliveredTimeAtSend
+                        if dt >= 0.004 && deliveredDelta > 0 {
+                            let sampleBps = deliveredDelta / dt
+                            if let prev = measuredThroughputBps {
+                                // React rapidly when bandwidth drops, ramp smoothly when bandwidth recovers
+                                if sampleBps < prev {
+                                    measuredThroughputBps = prev * 0.35 + sampleBps * 0.65
+                                } else {
+                                    measuredThroughputBps = prev * 0.70 + sampleBps * 0.30
+                                }
+                            } else {
+                                measuredThroughputBps = sampleBps
+                            }
+                        }
+                    }
                 }
             }
 
@@ -290,31 +484,47 @@ public final class InFlightFrameController: @unchecked Sendable {
 
             // Cumulative prune: every frame <= latestProcessedFrameID is now acknowledged
             unackedFrames = unackedFrames.filter { $0.key > ack.latestProcessedFrameID }
-            firstUnackedSentAt = unackedFrames.values.min()
 
             let limit = currentLimitLocked()
-            let shouldDrain = hasPendingFrame && (unackedFrames.count < limit)
+            let byteLimit = currentByteLimitLocked()
+            let shouldDrain = hasPendingFrame && canSendMoreLocked()
+
             return AckResult(
                 accepted: true,
                 measuredRTTMs: measuredRTT,
+                measuredThroughputBytesPerSec: measuredThroughputBps,
                 shouldDrainPendingSlot: shouldDrain,
                 inFlightCount: unackedFrames.count,
+                inFlightBytes: currentInFlightBytesLocked(),
                 inFlightLimit: limit,
+                inFlightByteLimit: byteLimit,
                 recoveredFromAckStall: wasStalled
             )
         }
     }
 
-    /// Periodic tick (e.g. every 250ms): when ACKs have stopped and sending is blocked,
-    /// permits a low-frequency recovery keyframe to probe whether the UDP path has recovered.
+    /// Periodic tick: when ACKs have stopped and sending is blocked, permits a low-frequency recovery keyframe.
+    /// Uses `max(lastAckReceivedAt, oldestUnackedSentAt)` as reference time so a long static screen followed by
+    /// new motion is never falsely treated as an ACK stall before `ackStallTimeoutSeconds` have elapsed on the new burst.
     public func shouldSendRecoveryKeyframe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            let limit = currentLimitLocked()
-            let isBlocked = (unackedFrames.count >= limit) || (isInAckStallRecovery && !unackedFrames.isEmpty)
+            let isBlocked = !unackedFrames.isEmpty && (!canSendMoreLocked() || isInAckStallRecovery)
             guard isBlocked else { return false }
 
-            let referenceTime = lastAckReceivedAt ?? firstUnackedSentAt ?? now
+            let oldestUnackedSentAt = unackedFrames.values.map(\.sentAt).min()
+            let referenceTime: TimeInterval
+            switch (lastAckReceivedAt, oldestUnackedSentAt) {
+            case let (ackT?, unackedT?):
+                referenceTime = max(ackT, unackedT)
+            case let (ackT?, nil):
+                referenceTime = ackT
+            case let (nil, unackedT?):
+                referenceTime = unackedT
+            case (nil, nil):
+                referenceTime = now
+            }
+
             guard (now - referenceTime) >= ackStallTimeoutSeconds else {
                 return false
             }
@@ -341,6 +551,25 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
+    private func canSendMoreLocked() -> Bool {
+        if isInAckStallRecovery { return false }
+        if unackedFrames.count < Self.alwaysAllowedMinFrames {
+            return true
+        }
+        guard unackedFrames.count < currentLimitLocked() else {
+            return false
+        }
+        if let byteLimit = currentByteLimitLocked() {
+            let nextBytes = max(0, lastKnownFrameBytes)
+            return (currentInFlightBytesLocked() + nextBytes) <= byteLimit
+        }
+        return true
+    }
+
+    private func currentInFlightBytesLocked() -> Int {
+        unackedFrames.values.reduce(0) { $0 + $1.wireBytes }
+    }
+
     private func pruneOldRTTSamplesLocked(now: TimeInterval) {
         let cutoff = now - Self.rttWindowSeconds
         if let firstValidIdx = rttSamples.firstIndex(where: { $0.time >= cutoff }) {
@@ -352,29 +581,32 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    private func currentMedianRTTLocked() -> Double {
+    private func currentBaseRTTLocked() -> Double {
         guard !rttSamples.isEmpty else { return defaultInitialRTTMs }
         let sorted = rttSamples.map(\.rttMs).sorted()
-        let mid = sorted.count / 2
-        if sorted.count % 2 == 1 {
-            return sorted[mid]
-        } else {
-            return (sorted[mid - 1] + sorted[mid]) * 0.5
-        }
+        return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
     }
 
     private func currentLimitLocked() -> Int {
-        Self.computeInFlightLimit(medianRTTMs: currentMedianRTTLocked(), targetFPS: targetFPS)
+        Self.computeInFlightLimit(baseRTTMs: currentBaseRTTLocked(), targetFPS: targetFPS)
+    }
+
+    private func currentByteLimitLocked() -> Int? {
+        guard let bps = measuredThroughputBps, bps > 0 else { return nil }
+        let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, currentBaseRTTLocked())) / 1_000.0
+        let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
+        return max(1, Int(budget.rounded()))
     }
 }
 
 /// Client-side cumulative ACK state tracker.
 /// Guarantees monotonically increasing `latestProcessedFrameID` across presentation, reassembly drops,
-/// decode queue flushes, decode errors, and superseded draw frames, while also tracking active local frames without ID subtraction.
+/// decode queue flushes, decode errors, and superseded draw frames, plus 0.1s retransmission of the latest ACK.
 public final class ClientAckAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var highestProcessedFrameID: UInt32 = 0
     private var activeFrameIDs: Set<UInt32> = []
+    private var lastAckPacket: FrameAckPacket? = nil
 
     public init() {}
 
@@ -382,6 +614,7 @@ public final class ClientAckAccumulator: @unchecked Sendable {
         lock.withLock {
             highestProcessedFrameID = 0
             activeFrameIDs.removeAll()
+            lastAckPacket = nil
         }
     }
 
@@ -415,10 +648,26 @@ public final class ClientAckAccumulator: @unchecked Sendable {
             activeFrameIDs = activeFrameIDs.filter { $0 > frameID }
             guard frameID > highestProcessedFrameID else { return nil }
             highestProcessedFrameID = frameID
-            return FrameAckPacket(
+            let pkt = FrameAckPacket(
                 latestProcessedFrameID: frameID,
                 echoedHostTimestampUs: hostTimestampUs,
                 flags: flags,
+                decodeQueueDepth: decodeQueueDepth
+            )
+            lastAckPacket = pkt
+            return pkt
+        }
+    }
+
+    /// Returns the most recent cumulative ACK tagged with `.retransmit` for periodic 0.1s re-sending,
+    /// so a lost final ACK recovers in 0.1s instead of waiting for the 1s host ACK-stall timer.
+    public func latestAckForRetransmit(decodeQueueDepth: UInt8 = 0) -> FrameAckPacket? {
+        lock.withLock {
+            guard let last = lastAckPacket, last.latestProcessedFrameID != 0 else { return nil }
+            return FrameAckPacket(
+                latestProcessedFrameID: last.latestProcessedFrameID,
+                echoedHostTimestampUs: last.echoedHostTimestampUs,
+                flags: last.flags.union(.retransmit),
                 decodeQueueDepth: decodeQueueDepth
             )
         }
@@ -426,17 +675,21 @@ public final class ClientAckAccumulator: @unchecked Sendable {
 }
 
 /// Bounded FIFO decode queue gate for iPad `VideoDecoder`.
-/// When pending frames exceed `maxPendingFrames` (3), flushes the queue and signals a keyframe request
-/// while returning all abandoned frame IDs so cumulative UDP ACK advances cleanly.
+/// When pending frames exceed `maxPendingFrames` (3):
+/// - If the queue contains a keyframe at index > 0, drops only frames before the most recent keyframe
+///   and keeps that keyframe plus all trailing frames (avoiding an unnecessary keyframe request).
+/// - Otherwise flushes the entire queue and signals a keyframe request.
 public final class DecodeQueueGate<Item>: @unchecked Sendable {
     public struct Entry {
         public let frameID: UInt32
         public let hostTimestampUs: UInt64
+        public let isKeyframe: Bool
         public let item: Item
 
-        public init(frameID: UInt32, hostTimestampUs: UInt64, item: Item) {
+        public init(frameID: UInt32, hostTimestampUs: UInt64, isKeyframe: Bool = false, item: Item) {
             self.frameID = frameID
             self.hostTimestampUs = hostTimestampUs
+            self.isKeyframe = isKeyframe
             self.item = item
         }
     }
@@ -473,10 +726,29 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         lock.withLock { queue.count }
     }
 
-    public func enqueue(frameID: UInt32, hostTimestampUs: UInt64, item: Item) -> EnqueueOutcome {
+    public func enqueue(
+        frameID: UInt32,
+        hostTimestampUs: UInt64,
+        isKeyframe: Bool = false,
+        item: Item
+    ) -> EnqueueOutcome {
         lock.withLock {
-            queue.append(Entry(frameID: frameID, hostTimestampUs: hostTimestampUs, item: item))
+            queue.append(Entry(frameID: frameID, hostTimestampUs: hostTimestampUs, isKeyframe: isKeyframe, item: item))
             if queue.count > maxPendingFrames {
+                // Keep the most recent keyframe and all frames after it if doing so reduces queue to <= maxPendingFrames
+                if let latestKeyIdx = queue.lastIndex(where: { $0.isKeyframe }), latestKeyIdx > 0 {
+                    let flushed = queue[0..<latestKeyIdx].map(\.frameID)
+                    queue.removeFirst(latestKeyIdx)
+                    let schedule = !drainScheduled
+                    drainScheduled = true
+                    return EnqueueOutcome(
+                        flushedFrameIDs: flushed,
+                        shouldRequestKeyframe: false,
+                        shouldScheduleDrain: schedule,
+                        queueDepth: queue.count
+                    )
+                }
+
                 let flushed = queue.map(\.frameID)
                 queue.removeAll(keepingCapacity: true)
                 return EnqueueOutcome(

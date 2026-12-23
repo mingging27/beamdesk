@@ -16,7 +16,9 @@ public final class VideoEncoder: @unchecked Sendable {
     private var height: Int32 = 1080
     private var fps: Int = 60
     private var bitrateKbps: Int = 12_000
-    private var frameCounter: UInt32 = 0
+    /// Strictly monotonic across the entire app lifetime (never reset on configure/reconfigure).
+    private let frameSequence = MonotonicFrameSequence()
+    private let ptsAdjuster = MonotonicPTSAdjuster()
     private var forceNextKeyframe: Bool = true
     private var onEncodedFrame: EncodedFrameHandler?
     private var submitTimesNs: [UInt32: UInt64] = [:]
@@ -46,7 +48,8 @@ public final class VideoEncoder: @unchecked Sendable {
             self.codec = codec
             self.bitrateKbps = max(800, bitrateKbps)
             self.onEncodedFrame = onEncodedFrame
-            self.frameCounter = 0
+            // NOTE: Never reset frameSequence here; mid-session settings changes must keep frameIDs increasing!
+            self.ptsAdjuster.reset()
             self.forceNextKeyframe = true
             self.submitTimesNs.removeAll()
 
@@ -151,9 +154,7 @@ public final class VideoEncoder: @unchecked Sendable {
         let (activeSession, frameID, shouldForceKey, activeCodec, w, h) = lock.withLock {
             () -> (VTCompressionSession?, UInt32, Bool, VideoCodec, UInt16, UInt16) in
             guard let s = self.session else { return (nil, 0, false, self.codec, 0, 0) }
-            self.frameCounter &+= 1
-            if self.frameCounter == 0 { self.frameCounter = 1 }
-            let id = self.frameCounter
+            let id = self.frameSequence.next()
             let force = self.forceNextKeyframe || forceKeyframe
             self.forceNextKeyframe = false
             self.submitTimesNs[id] = DispatchTime.now().uptimeNanoseconds
@@ -172,13 +173,23 @@ public final class VideoEncoder: @unchecked Sendable {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         }
 
+        // Guarantee strictly monotonic PTS even when re-encoding a buffered/stored pixelBuffer
+        let candidatePTSUs: Int64
+        if presentationTimeStamp.isNumeric && presentationTimeStamp.timescale > 0 {
+            candidatePTSUs = Int64((CMTimeGetSeconds(presentationTimeStamp) * 1_000_000.0).rounded())
+        } else {
+            candidatePTSUs = Int64(DispatchTime.now().uptimeNanoseconds / 1_000)
+        }
+        let safePTSUs = ptsAdjuster.nextPTSUs(candidatePTSUs: candidatePTSUs)
+        let monotonicPTS = CMTime(value: safePTSUs, timescale: 1_000_000)
+
         // Use monotonic host uptime in microseconds for NTP clock-offset transport measurement
         let timestampUs = DispatchTime.now().uptimeNanoseconds / 1_000
 
         let encodeStatus = VTCompressionSessionEncodeFrame(
             activeSession,
             imageBuffer: pixelBuffer,
-            presentationTimeStamp: presentationTimeStamp,
+            presentationTimeStamp: monotonicPTS,
             duration: CMTime(value: 1, timescale: CMTimeScale(max(1, fps))),
             frameProperties: frameProps,
             infoFlagsOut: nil

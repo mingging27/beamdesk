@@ -78,6 +78,8 @@ public final class ClientSession: ObservableObject {
     private var pingTimer: Timer?
     private var abrTimer: Timer?
     private var hudRefreshTimer: Timer?
+    private var ackRetransmitTimer: DispatchSourceTimer?
+    private let ackRetransmitQueue = DispatchQueue(label: "com.beamdesk.ipad.ackretransmit", qos: .userInteractive)
     private var udpVerifyTask: Task<Void, Never>?
     private var autoReconnectEnabled: Bool = true
     private var autoClipboardSyncEnabled: Bool = true
@@ -139,6 +141,7 @@ public final class ClientSession: ObservableObject {
         pingTimer?.invalidate(); pingTimer = nil
         abrTimer?.invalidate(); abrTimer = nil
         hudRefreshTimer?.invalidate(); hudRefreshTimer = nil
+        ackRetransmitTimer?.cancel(); ackRetransmitTimer = nil
         udpVerifyTask?.cancel(); udpVerifyTask = nil
 
         transport.disconnect()
@@ -732,6 +735,25 @@ public final class ClientSession: ObservableObject {
                 self?.refreshHUDSnapshot()
             }
         }
+
+        // Periodically re-send the latest cumulative UDP ACK every 0.1s so a lost final ACK recovers quickly
+        ackRetransmitTimer?.cancel()
+        let retransmit = DispatchSource.makeTimerSource(queue: ackRetransmitQueue)
+        retransmit.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        retransmit.setEventHandler { [weak self] in
+            self?.retransmitLatestUDPFrameAckIfNeeded()
+        }
+        retransmit.resume()
+        ackRetransmitTimer = retransmit
+    }
+
+    nonisolated private func retransmitLatestUDPFrameAckIfNeeded() {
+        let (session, verified) = hot.lock.withLock { (hot.e2eeSession, hot.udpPathVerified) }
+        guard verified, let session else { return }
+        let depth = UInt8(min(255, max(0, videoDecoder.pendingQueueDepth)))
+        guard let ack = hot.ackAccumulator.latestAckForRetransmit(decodeQueueDepth: depth) else { return }
+        guard let encrypted = try? session.encryptMedia(ack.encodeInner()) else { return }
+        transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 
     private func publishTelemetryAndABR() {

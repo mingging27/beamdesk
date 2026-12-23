@@ -72,12 +72,16 @@ public final class VideoDecoder: @unchecked Sendable {
 
     public func decode(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
         let item = PendingDecodeFrame(frame: frame, reassemblyMs: reassemblyMs, completedAt: completedAt)
-        let outcome = queueGate.enqueue(frameID: frame.frameID, hostTimestampUs: frame.timestampUs, item: item)
+        let outcome = queueGate.enqueue(
+            frameID: frame.frameID,
+            hostTimestampUs: frame.timestampUs,
+            isKeyframe: frame.isKeyframe,
+            item: item
+        )
 
         if !outcome.flushedFrameIDs.isEmpty {
             let abortHandler = handlerLock.withLock { self.onDecodeAborted }
             abortHandler?(outcome.flushedFrameIDs, frame.timestampUs, [.abandoned, .decodeQueueOverflow], outcome.shouldRequestKeyframe)
-            return
         }
 
         if outcome.shouldScheduleDrain {

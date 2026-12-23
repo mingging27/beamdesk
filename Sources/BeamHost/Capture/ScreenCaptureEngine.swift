@@ -163,7 +163,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         videoQueue.async { [weak self] in
             guard let self, let flow = self.flowController, let slot = self.pendingSlot else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            guard flow.inFlightCount < flow.currentLimit(now: now), !flow.inAckStallRecovery else { return }
+            guard flow.onCaptureArrival(now: now) == .encodeImmediately else { return }
             self.pendingSlot = nil
             self.encodeSlotOnVideoQueue(
                 pixelBuffer: slot.pixelBuffer,
@@ -347,6 +347,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         now: TimeInterval
     ) {
         let flow = self.flowController
+        let estimatedBytes = max(1_200, (activeConfig.targetBitrateKbps * 1_000 / 8) / max(1, activeConfig.fps))
         let frameID = videoEncoder.encode(
             pixelBuffer: pixelBuffer,
             presentationTimeStamp: pts,
@@ -355,6 +356,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             beforeSubmit: { assignedID in
                 flow?.didSubmitFrame(
                     frameID: assignedID,
+                    wireBytes: estimatedBytes,
                     fromPendingSlot: fromPendingSlot,
                     isRecoveryKeyframe: isRecoveryKeyframe,
                     now: now

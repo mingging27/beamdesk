@@ -576,8 +576,8 @@ public final class HostServer: @unchecked Sendable {
     private func startCapturePipeline() async {
         guard streamGate.canSendVideoOverUDP else { return }
         let (cfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
-        flowController.reset()
-        flowController.updateTargetFPS(cfg.fps)
+        // Preserve monotonic highestAckedFrameID and RTT/throughput across mid-session reconfigurations
+        flowController.onPipelineReconfigured(targetFPS: cfg.fps)
         do {
             let started = try await captureEngine.start(
                 config: cfg,
@@ -633,11 +633,12 @@ public final class HostServer: @unchecked Sendable {
                 let inner = shard.encodeInner()
                 guard let encrypted = try? session.encryptMedia(inner) else { continue }
                 let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
-                bytesSent += encrypted.count
+                bytesSent += outer.encode().count
                 // Video is strictly UDP-only!
                 self.transport.sendUDP(outer, to: udpID)
             }
 
+            self.flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: bytesSent)
             self.recordTelemetry(bytesSent: bytesSent, encodeMs: encodeMs, width: Int(frame.width), height: Int(frame.height))
         }
     }
