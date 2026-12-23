@@ -1,0 +1,40 @@
+import SwiftUI
+import AppKit
+
+final class BeamHostAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ensure full GUI app presence in Dock + foreground window even when launched via SwiftPM or Finder
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep running cleanly in the menu bar when main window is closed
+        return false
+    }
+}
+
+@main
+struct BeamHostApp: App {
+    @NSApplicationDelegateAdaptor(BeamHostAppDelegate.self) var appDelegate
+    @StateObject private var viewModel = HostViewModel()
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Scene {
+        Window("BeamDesk Host", id: "main") {
+            MainHostView(viewModel: viewModel)
+        }
+        .defaultSize(width: 960, height: 640)
+        .windowResizability(.contentMinSize)
+
+        MenuBarExtra {
+            MenuBarStatusView(viewModel: viewModel) {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        } label: {
+            Image(systemName: viewModel.connectedClientName != nil ? "bolt.horizontal.circle.fill" : "bolt.horizontal.circle")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}

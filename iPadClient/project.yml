@@ -1,0 +1,27 @@
+name: BeamClient
+options:
+  bundleIdPrefix: com.beamdesk
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  BeamDesk:
+    path: ..
+targets:
+  BeamClient:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: BeamClient
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.beamdesk.ipadclient
+        PRODUCT_NAME: BeamDesk
+        INFOPLIST_FILE: BeamClient/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.9"
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: BeamDesk
+        product: BeamCore

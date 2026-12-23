@@ -1,0 +1,37 @@
+# Build outputs & SwiftPM
+.build/
+.swiftpm/
+dist/
+DerivedData/
+*.xcarchive
+
+# Xcode user-specific state
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+
+# Certificates, private keys & provisioning profiles
+*.p12
+*.pfx
+*.cer
+*.crt
+*.der
+*.pem
+*.key
+*.keystore
+*.mobileprovision
+*.provisionprofile
+
+# Logs & diagnostics
+*.log
+logs/
+
+# Secrets & local env overrides
+.env
+.env.*
+secrets/
+
+# macOS clutter
+.DS_Store
+.AppleDouble
+.LSOverride
