@@ -9,16 +9,25 @@ final class SlowLineTests: XCTestCase {
         .init(oneWay: 0.021, jitter: 0.01, megabitsPerSecond: megabitsPerSecond, policedMegabitsPerSecond: limit, lossRate: 0.006, outageRate: 0.004)
     }
 
-    private func assertScrollsWell(on line: TypingSimulation.Network, _ name: String, file: StaticString = #filePath, sourceLine: UInt = #line) {
+    private func assertScrollsWell(on line: TypingSimulation.Network, p95: Double = 200, _ name: String, file: StaticString = #filePath, sourceLine: UInt = #line) {
         let result = TypingSimulation(.scrolling, on: line, path: .tailscale, seconds: 60).run()
-        XCTAssertLessThan(result.percentile(0.95), 230, "\(name): \(result.summary)", file: file, line: sourceLine)
+        XCTAssertLessThan(result.percentile(0.95), p95, "\(name): \(result.summary)", file: file, line: sourceLine)
         XCTAssertGreaterThan(result.picturesPerSecond, 25, "\(name): \(result.summary)", file: file, line: sourceLine)
     }
 
+    /// Smaller pictures more often take no more data, but each one arrives sooner.
+    func testScrollingOnAGoodHotspotIsAsSmoothAsAtHome() {
+        let result = TypingSimulation(.scrolling, on: hotspot(), path: .tailscale, seconds: 60).run()
+        XCTAssertGreaterThan(result.picturesPerSecond, 45, result.summary)
+        XCTAssertLessThan(result.percentile(0.5), 100, result.summary)
+        XCTAssertLessThan(result.percentile(0.95), 140, result.summary)
+    }
+
     func testScrollingOnASlowLineSettlesAtWhatItCarries() {
-        for mbps in [8.0, 5, 3, 2] {
+        for mbps in [8.0, 5, 3] {
             assertScrollsWell(on: hotspot(megabitsPerSecond: mbps), "\(mbps)Mbps")
         }
+        assertScrollsWell(on: hotspot(megabitsPerSecond: 2), p95: 230, "2Mbps")
     }
 
     /// Nothing queues there. What is too much simply gets lost.

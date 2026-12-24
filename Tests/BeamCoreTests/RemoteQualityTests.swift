@@ -56,15 +56,16 @@ final class RemoteQualityTests: XCTestCase {
     func testOutsideStartsCarefullyThenRisesToTheChosenLimit() {
         let config = StreamConfig(fps: 60, targetBitrateKbps: 12_000)
         let start = config.limited(to: .tailscale, isSettled: false)
-        XCTAssertEqual([start.fps, start.targetBitrateKbps], [15, 3_000])
+        XCTAssertEqual([start.fps, start.targetBitrateKbps], [30, 3_000])
         XCTAssertEqual(start.resolutionPreset, config.resolutionPreset, "밖에서도 글자 크기와 선명도는 그대로여야 합니다.")
 
         let steady = config.limited(to: .tailscale, isSettled: true)
-        XCTAssertEqual([steady.fps, steady.targetBitrateKbps], [30, 8_000])
+        XCTAssertEqual([steady.fps, steady.targetBitrateKbps], [60, 8_000])
 
-        var high = config
-        high.remoteQuality = .high
-        XCTAssertEqual(high.limited(to: .tailscale, isSettled: true).fps, 60)
+        var saver = config
+        saver.remoteQuality = .saver
+        let saving = saver.limited(to: .tailscale, isSettled: true)
+        XCTAssertEqual([saving.fps, saving.targetBitrateKbps], [30, 4_000])
     }
 
     func testOutsideNeverExceedsTheNormalSettings() {
@@ -154,14 +155,14 @@ final class RemoteQualityTests: XCTestCase {
 
     func testThePipelineRaisesQualityOnceWhenTheConnectionIsSteady() {
         let (pipeline, decisions) = started(path: .tailscale)
-        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 15)
+        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 30)
         XCTAssertEqual(pipeline.effectiveConfig.config.targetBitrateKbps, 3_000)
         for tick in 0...150 {
             pipeline.linkPingArrived(LinkPing(sentAtUs: 0, lastRTTUs: 50_000), at: Double(tick) * 0.1)
         }
-        XCTAssertEqual(decisions().map(\.targetFPS), [30])
+        XCTAssertEqual(decisions().map(\.targetFPS), [60])
         XCTAssertEqual(decisions().map(\.targetBitrateKbps), [8_000])
-        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 30)
+        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 60)
     }
 
     func testAConnectionThatIsAlreadyStrugglingClimbsStepByStepInstead() {
@@ -185,7 +186,7 @@ final class RemoteQualityTests: XCTestCase {
             pipeline.flowController.didSubmitFrame(frameID: frameID, now: sentAt)
             pipeline.handleFrameAck(FrameAckPacket(latestProcessedFrameID: frameID), now: sentAt + 0.05)
         }
-        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 30)
+        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 60)
         XCTAssertEqual(pipeline.effectiveConfig.config.targetBitrateKbps, 8_000)
     }
 
@@ -194,7 +195,7 @@ final class RemoteQualityTests: XCTestCase {
         var config = StreamConfig.codingDefault()
         config.fps = 45
         pipeline.syncFromUserConfig(config)
-        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 15)
+        XCTAssertEqual(pipeline.effectiveConfig.config.fps, 30)
     }
 
     func testTheOutsideLimitsAlsoHoldWithoutAdaptiveQuality() {
@@ -226,7 +227,7 @@ final class RemoteQualityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rig.viewer.framesShown - framesBefore, 13 * 4, "바뀐 화면 한 장과 선명화 세 장이 1초 안에 모두 도착해야 합니다.")
         XCTAssertGreaterThanOrEqual(rig.screen.bitratesKbps.min() ?? 3_000, 3_000, "큰 선명화 프레임을 혼잡으로 보고 화질을 내리면 안 됩니다. \(rig.screen.bitratesKbps)")
         XCTAssertEqual(rig.screen.bitratesKbps.last, 8_000, "10초 뒤에는 화질이 올라가야 합니다.")
-        XCTAssertEqual(rig.screen.framesPerSecond.last, 30)
+        XCTAssertEqual(rig.screen.framesPerSecond.last, 60)
         await rig.tearDown()
     }
 
@@ -235,7 +236,7 @@ final class RemoteQualityTests: XCTestCase {
         let rig = LoopbackRig()
         try await rig.startStreaming(on: LoopbackRig.hotspot)
         let request = try XCTUnwrap(rig.screen.requests.last)
-        XCTAssertEqual([request.config.fps, request.config.targetBitrateKbps], [15, 3_000])
+        XCTAssertEqual([request.config.fps, request.config.targetBitrateKbps], [30, 3_000])
         await rig.tearDown()
 
         let home = LoopbackRig()
