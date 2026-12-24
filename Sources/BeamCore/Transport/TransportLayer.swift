@@ -205,7 +205,7 @@ public enum ClientTransportEvent: Sendable, Equatable {
     case tcpClosed(reason: String)
     case udpFailed(reason: String)
     /// The other side runs a different protocol version, so nothing it sends can be understood.
-    case versionMismatch(received: UInt8)
+    case versionMismatch
 }
 
 /// Separated connection-layer abstraction for the iPad Client (TCP control + UDP media).

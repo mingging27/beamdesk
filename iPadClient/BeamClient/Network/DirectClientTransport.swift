@@ -97,8 +97,12 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
                 let result = self.lock.withLock {
                     self.deframer.appendChecked(data, maxFrameLength: BeamWire.maxTCPFrameSize)
                 }
-                if let mismatch = result.versionMismatch {
-                    self.onEvent?(link, .versionMismatch(received: mismatch.received))
+                if result.versionMismatch != nil {
+                    self.onEvent?(link, .versionMismatch)
+                    return
+                }
+                if result.exceededLimit {
+                    self.closeTCP(conn, link: link, reason: "맥이 보낸 내용을 읽을 수 없습니다.")
                     return
                 }
                 for packet in result.packets {

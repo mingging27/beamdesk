@@ -273,12 +273,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     self.tcpDeframers[connID]?.appendChecked(data, maxFrameLength: maxFrameLen)
                         ?? (packets: [], exceededLimit: false, versionMismatch: nil)
                 }
-                if let mismatch = result.versionMismatch {
+                if let theirVersion = result.versionMismatch {
                     self.onLog?("\(address)의 접속을 거절함: \(BeamWire.versionMismatchUserMessage)", .error)
                     self.onProtocolVersionMismatch?()
-                    // Reply using the peer's wire version so older clients can also decode and display the mismatch banner.
+                    // In their version, because an app that cannot read the answer cannot show it.
                     let notice = OuterPacket(type: .authError, payload: Data(BeamWire.versionMismatchUserMessage.utf8))
-                        .encodeTCPFramed(protocolVersion: mismatch.received)
+                        .encodeTCPFramed(protocolVersion: theirVersion)
                     conn.send(content: notice, completion: .contentProcessed { [weak self] _ in
                         self?.disconnectControl(connectionID: connID)
                     })

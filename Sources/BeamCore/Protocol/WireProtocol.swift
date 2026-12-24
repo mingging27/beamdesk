@@ -14,12 +14,13 @@ public enum BeamWire {
 
 public enum OuterPacketDecodeResult: Sendable, Equatable {
     case packet(OuterPacket)
-    case versionMismatch(received: UInt8, expected: UInt8)
+    /// With the version that the other side speaks.
+    case versionMismatch(UInt8)
     case invalid
 }
 
 public enum OuterPacketType: UInt8, Sendable {
-    // Unencrypted initial handshake frames (carrying ephemeral X25519 keys + HMAC proofs)
+    // The login, see `NoiseHandshake`, and what it gets when it fails
     case clientHello = 0x01
     case serverHello = 0x02
     case authConfirm = 0x03
@@ -80,10 +81,8 @@ public struct OuterPacket: Sendable, Equatable {
               data[start + 1] == BeamWire.magic1 else {
             return .invalid
         }
-        let receivedVersion = data[start + 2]
-        if receivedVersion != BeamWire.protocolVersion {
-            return .versionMismatch(received: receivedVersion, expected: BeamWire.protocolVersion)
-        }
+        let theirVersion = data[start + 2]
+        guard theirVersion == BeamWire.protocolVersion else { return .versionMismatch(theirVersion) }
         guard let type = OuterPacketType(rawValue: data[start + 3]) else {
             return .invalid
         }
@@ -116,10 +115,10 @@ public final class TCPPacketDeframer {
 
     /// Incrementally deframes TCP chunks while enforcing an explicit `maxFrameLength`
     /// and surfacing any protocol version mismatch rather than silently discarding it.
-    public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: (received: UInt8, expected: UInt8)?) {
+    public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: UInt8?) {
         buffer.append(chunk)
         var packets: [OuterPacket] = []
-        var mismatch: (received: UInt8, expected: UInt8)?
+        var mismatch: UInt8?
 
         while buffer.count >= 4 {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }
@@ -135,10 +134,8 @@ public final class TCPPacketDeframer {
             switch OuterPacket.decodeDetailed(frameData) {
             case let .packet(packet):
                 packets.append(packet)
-            case let .versionMismatch(received, expected):
-                if mismatch == nil {
-                    mismatch = (received, expected)
-                }
+            case let .versionMismatch(theirVersion):
+                mismatch = mismatch ?? theirVersion
             case .invalid:
                 break
             }
