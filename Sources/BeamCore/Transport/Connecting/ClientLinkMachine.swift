@@ -266,6 +266,11 @@ public struct ClientLinkMachine: Sendable {
             return isPaused ? suspend() : closeLink() + tryAllRoutes(at: now)
         }
         let closing = closeLink()
+        if case .connecting(.waitingForApproval, _) = phase {
+            // The Mac used up the one-time code when it asked for approval, so no other route can finish this pairing.
+            phase = .failed(failure.isFinal ? failure.message : "\(failure.message)\n맥에서 QR을 새로 띄워 다시 스캔해 주세요.")
+            return closing
+        }
         guard let route else { return closing }
         failures[route.pathKind] = failure.message
         if failure.isFinal {

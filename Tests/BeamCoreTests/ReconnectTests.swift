@@ -186,6 +186,43 @@ final class ReconnectTests: XCTestCase {
         await rig.tearDown()
     }
 
+    // MARK: - Pairing
+
+    func testPairingRegistersTheIPadAndLaterReconnectsWithItsOwnKey() async throws {
+        let rig = LoopbackRig(isRegistered: false)
+        try await rig.startHost()
+        rig.connect(pairingKey: rig.server.beginPairing().keyData)
+        await rig.waitForPicture("페어링 뒤 첫 화면")
+        XCTAssertEqual(rig.hostDelegate.registeredDevice?.id, "ipad")
+
+        // The QR code works only once, so coming back needs the key that the Mac issued.
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        await rig.waitForPicture("새 키로 돌아온 화면", atMost: 3)
+        await rig.tearDown()
+    }
+
+    func testAnIPadThatTheMacDeclinesIsToldAndCutOff() async throws {
+        let rig = LoopbackRig(isRegistered: false)
+        rig.hostDelegate.setApproves(false)
+        try await rig.startHost()
+        rig.connect(pairingKey: rig.server.beginPairing().keyData)
+        await rig.wait("거절 안내") { rig.connection.status == .failed("맥북 호스트에서 기기 등록을 거절했습니다.") }
+        await rig.wait("맥 쪽 연결 닫기") { rig.network.host.openConnections == 0 }
+        XCTAssertNil(rig.hostDelegate.registeredDevice)
+        await rig.tearDown()
+    }
+
+    func testAnUnknownIPadIsToldAndCutOff() async throws {
+        let rig = LoopbackRig(isRegistered: false)
+        try await rig.startHost()
+        rig.connect()
+        await rig.wait("거절 안내") {
+            if case let .failed(reason) = rig.connection.status { return reason.contains("QR 페어링을 다시") } else { return false }
+        }
+        await rig.wait("맥 쪽 연결 닫기") { rig.network.host.openConnections == 0 }
+        await rig.tearDown()
+    }
+
     // MARK: - The Mac's side
 
     func testQuittingTheMacAppIsExplainedAndNotRetried() async throws {

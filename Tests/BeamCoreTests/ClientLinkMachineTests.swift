@@ -378,6 +378,31 @@ final class ClientLinkMachineTests: XCTestCase {
         XCTAssertEqual(rig.opened.count, 2, "맥이 거절했는데 계속 두드리면 안 됩니다.")
     }
 
+    func testAPairingThatTheMacDeclinedStopsWithItsReason() {
+        var rig = waitingForApproval()
+        rig.send(.routeFailed(rig.link, .refused("맥에서 거절했습니다.")))
+        XCTAssertEqual(rig.machine.status, .failed("맥에서 거절했습니다."), "이미 쓴 QR로 다른 경로를 두드리면 진짜 이유가 'QR 만료'로 덮입니다.")
+        XCTAssertEqual(openedKinds(rig), [.homeWiFi])
+        XCTAssertEqual(rig.run(5), [])
+    }
+
+    func testAPairingCutOffDuringTheApprovalAsksForANewCode() {
+        var rig = waitingForApproval()
+        rig.send(.routeFailed(rig.link, .unreachable("연결이 끊어졌습니다.")))
+        XCTAssertEqual(rig.machine.status, .failed("연결이 끊어졌습니다.\n맥에서 QR을 새로 띄워 다시 스캔해 주세요."))
+        XCTAssertEqual(openedKinds(rig), [.homeWiFi])
+    }
+
+    private func waitingForApproval() -> Rig {
+        var rig = Rig()
+        var target = Self.target
+        target.isPairing = true
+        rig.start(on: Self.home, target: target)
+        rig.send(.tcpReady(rig.link))
+        rig.send(.hostProved(rig.link))
+        return rig
+    }
+
     func testARouteThatRefusedIsNotTriedAgainWhileTheOtherOneIsRetried() {
         var rig = Rig()
         rig.startConnected(on: Self.home)
