@@ -253,12 +253,12 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var isInAckStallRecovery: Bool = false
 
     public init(
-        targetFPS: Int = 60,
+        targetFPS: Int = StreamLimits.maxFPS,
         defaultInitialRTTMs: Double = 30.0,
         ackStallTimeoutSeconds: TimeInterval = 1.0,
         recoveryKeyframeIntervalSeconds: TimeInterval = 1.0
     ) {
-        self.targetFPS = max(1, min(60, targetFPS))
+        self.targetFPS = max(1, min(StreamLimits.maxFPS, targetFPS))
         self.defaultInitialRTTMs = max(0, min(Self.maxEffectiveRTTMs, defaultInitialRTTMs))
         self.ackStallTimeoutSeconds = max(0.2, ackStallTimeoutSeconds)
         self.recoveryKeyframeIntervalSeconds = max(0.25, recoveryKeyframeIntervalSeconds)
@@ -266,7 +266,7 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Computes `ceil(clampedBaseRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
     public static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
-        let fps = max(1, min(60, targetFPS))
+        let fps = max(1, min(StreamLimits.maxFPS, targetFPS))
         let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, baseRTTMs))
         let framesInRTT = (clampedRTT * Double(fps)) / 1_000.0
         return max(Self.alwaysAllowedMinFrames, Int(ceil(framesInRTT)) + 2)
@@ -599,9 +599,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             // in flight across that >= 250ms stall (distinguishes real radio pauses from quiet typing gaps).
             let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
             if let prevAck = lastAckReceivedAt,
-               (now - prevAck) >= 0.25,
+               (now - prevAck) >= StreamLimits.stallGapThresholdSeconds,
                let oldestSent = oldestAckedSentAt,
-               (now - oldestSent) >= 0.25 {
+               (now - oldestSent) >= StreamLimits.stallGapThresholdSeconds {
                 stallEndedAt = now
             }
 

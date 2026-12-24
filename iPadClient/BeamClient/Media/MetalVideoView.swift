@@ -37,7 +37,7 @@ public enum MetalRendererError: LocalizedError, Equatable, Sendable {
 /// Shared viewport transform state so touch/pointer input maps accurately onto zoomed/panned Metal video.
 public final class ViewportTransformState: @unchecked Sendable {
     private let lock = NSLock()
-    private var videoSize: CGSize = CGSize(width: 2360, height: 1534)
+    private var videoSize: CGSize = CGSize(width: StreamLimits.codingMaxLongEdge, height: 1534)
     private var zoomScale: CGFloat = 1.0
     private var panOffsetNDC: CGPoint = .zero
 

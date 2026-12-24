@@ -137,7 +137,7 @@ public final class HostViewModel: ObservableObject {
         let resolvedConfig: StreamConfig = {
             if let data = ud.data(forKey: Keys.streamConfig),
                var cfg = try? JSONDecoder().decode(StreamConfig.self, from: data) {
-                cfg.fps = max(15, min(60, cfg.fps))
+                cfg.fps = StreamLimits.clampFPS(cfg.fps)
                 return cfg
             }
             return StreamConfig.codingDefault()

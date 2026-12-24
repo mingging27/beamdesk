@@ -331,7 +331,7 @@ public final class ClientSession: ObservableObject {
 
     public func updateStreamConfig(_ config: StreamConfig) {
         var sanitized = config
-        sanitized.fps = max(15, min(60, config.fps))
+        sanitized.fps = StreamLimits.clampFPS(config.fps)
         let patch = StreamConfigPatch.diff(from: activeConfig, to: sanitized)
         guard !patch.isEmpty else { return }
         activeConfig = sanitized

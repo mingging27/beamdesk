@@ -730,6 +730,40 @@ final class Step3LossAndQualityTests: XCTestCase {
         }
     }
 
+    func testCodingQualityControllerStepsDownTo15FPSFloorBeforeTouchingResolutionAndRecovers() {
+        let qc = CodingQualityController(
+            initialFPS: StreamLimits.maxFPS,
+            initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
+            minBitrateKbps: StreamLimits.minBitrateKbps,
+            maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
+            nativeLongEdge: StreamLimits.codingMaxLongEdge
+        )
+
+        var sawFPS15 = false
+        var resolutionDroppedBeforeFPS15 = false
+        var t = 1.0
+        for _ in 0..<25 {
+            t += 0.40
+            let dec = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5, isAckStalled: false)
+            if dec.targetFPS == StreamLimits.minFPS { sawFPS15 = true }
+            if dec.targetLongEdge < StreamLimits.codingMaxLongEdge && dec.targetFPS > StreamLimits.minFPS {
+                resolutionDroppedBeforeFPS15 = true
+            }
+        }
+        XCTAssertTrue(sawFPS15, "코딩 화질 조절기는 통일된 최소 FPS(\(StreamLimits.minFPS)fps) 단계까지 내려갈 수 있어야 합니다.")
+        XCTAssertFalse(resolutionDroppedBeforeFPS15, "해상도는 최소 FPS(\(StreamLimits.minFPS)fps) 도달 전에는 내려가면 안 됩니다.")
+        XCTAssertGreaterThanOrEqual(qc.currentLongEdge, StreamLimits.codingMinLongEdge)
+
+        // Recover back from 15fps -> 20 -> 30 -> 45 -> 60 within 30s
+        for _ in 0..<28 {
+            t += 1.05
+            _ = qc.evaluate(now: t, lossRate1s: 0.0, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.0, isAckStalled: false)
+        }
+        XCTAssertEqual(qc.currentFPS, StreamLimits.maxFPS)
+        XCTAssertEqual(qc.currentLongEdge, StreamLimits.codingMaxLongEdge)
+        XCTAssertEqual(qc.currentBitrateKbps, StreamLimits.defaultCodingBitrateKbps)
+    }
+
     // MARK: - Helpers
 
     private func makeE2EEPair() throws -> (host: E2EESession, client: E2EESession) {

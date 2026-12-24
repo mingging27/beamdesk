@@ -36,10 +36,10 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifia
     /// Maximum long-edge dimension in pixels for fixed presets; nil preserves source resolution (capped at 3840).
     public var maxLongEdge: Int? {
         switch self {
-        case .codingFit: return 2360
+        case .codingFit: return StreamLimits.codingMaxLongEdge
         case .native: return nil
         case .p1440: return 2560
-        case .p1080: return 1920
+        case .p1080: return StreamLimits.codingMinLongEdge
         case .p720: return 1280
         }
     }
@@ -49,9 +49,9 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifia
 /// fits Mac's aspect ratio into iPad's actually displayed pixels (capped at maxLongEdge, e.g. 2360 for iPad Air 4)
 /// without ever upscaling beyond Mac's native pixels.
 public enum CodingResolutionCalculator {
-    public static let iPadAir4MaxLongEdge = 2360
-    public static let defaultClientWidthPx = 2360
-    public static let defaultClientHeightPx = 1640
+    public static let iPadAir4MaxLongEdge = StreamLimits.codingMaxLongEdge
+    public static let defaultClientWidthPx = StreamLimits.defaultClientWidthPx
+    public static let defaultClientHeightPx = StreamLimits.defaultClientHeightPx
 
     public static func compute(
         macPixelWidth: Int,
@@ -103,9 +103,9 @@ public enum QualityPreset: String, Codable, CaseIterable, Sendable, Identifiable
         case .coding:
             return StreamConfigPatch(
                 codec: .hevc,
-                fps: 60,
+                fps: StreamLimits.maxFPS,
                 resolutionPreset: .codingFit,
-                targetBitrateKbps: 12_000,
+                targetBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
                 adaptiveBitrate: true,
                 fecEnabled: true,
                 audioEnabled: false
@@ -152,9 +152,9 @@ public struct StreamConfig: Codable, Equatable, Sendable {
     public init(
         displayID: UInt32 = 0,
         codec: VideoCodec = .hevc,
-        fps: Int = 60,
+        fps: Int = StreamLimits.maxFPS,
         resolutionPreset: ResolutionPreset = .codingFit,
-        targetBitrateKbps: Int = 12_000,
+        targetBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
         adaptiveBitrate: Bool = true,
         fecEnabled: Bool = true,
         audioEnabled: Bool = false,
@@ -163,7 +163,7 @@ public struct StreamConfig: Codable, Equatable, Sendable {
     ) {
         self.displayID = displayID
         self.codec = codec
-        self.fps = min(60, max(15, fps))
+        self.fps = StreamLimits.clampFPS(fps)
         self.resolutionPreset = resolutionPreset
         self.targetBitrateKbps = targetBitrateKbps
         self.adaptiveBitrate = adaptiveBitrate
@@ -225,7 +225,7 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         var out = current
         if let displayID { out.displayID = displayID }
         if let codec { out.codec = codec }
-        if let fps { out.fps = min(60, max(15, fps)) }
+        if let fps { out.fps = StreamLimits.clampFPS(fps) }
         if let resolutionPreset { out.resolutionPreset = resolutionPreset }
         if let targetBitrateKbps { out.targetBitrateKbps = targetBitrateKbps }
         if let adaptiveBitrate { out.adaptiveBitrate = adaptiveBitrate }

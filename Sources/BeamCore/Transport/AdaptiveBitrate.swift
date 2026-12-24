@@ -144,9 +144,9 @@ public struct CodingQualityDecision: Sendable, Equatable {
 /// - Resolution is the last resort and NEVER drops below `minLongEdge = 1920` (preserving crisp VS Code text).
 /// - On clean link, recovers slowly in reverse order (`Resolution → Bitrate → FPS`) within 30 seconds.
 public final class CodingQualityController: @unchecked Sendable {
-    public static let codingMinLongEdge: Int = 1920
-    public static let fpsSteps: [Int] = [20, 30, 45, 60]
-    public static let stallGapThresholdSeconds: TimeInterval = 0.25
+    public static let codingMinLongEdge: Int = StreamLimits.codingMinLongEdge
+    public static let fpsSteps: [Int] = [StreamLimits.minFPS, 20, 30, 45, StreamLimits.maxFPS]
+    public static let stallGapThresholdSeconds: TimeInterval = StreamLimits.stallGapThresholdSeconds
 
     private let lock = NSLock()
 
@@ -177,18 +177,18 @@ public final class CodingQualityController: @unchecked Sendable {
     private var sustainedDeficitStartAt: TimeInterval? = nil
 
     public init(
-        initialFPS: Int = 60,
-        initialBitrateKbps: Int = 12_000,
-        minBitrateKbps: Int = 1_200,
-        maxBitrateKbps: Int = 12_000,
-        nativeLongEdge: Int = CodingResolutionCalculator.iPadAir4MaxLongEdge,
-        minLongEdge: Int = CodingQualityController.codingMinLongEdge,
+        initialFPS: Int = StreamLimits.maxFPS,
+        initialBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
+        minBitrateKbps: Int = StreamLimits.minBitrateKbps,
+        maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
+        nativeLongEdge: Int = StreamLimits.codingMaxLongEdge,
+        minLongEdge: Int = StreamLimits.codingMinLongEdge,
         fecEnabled: Bool = true
     ) {
-        self.minBitrateKbps = max(600, minBitrateKbps)
+        self.minBitrateKbps = max(StreamLimits.minBitrateKbps, minBitrateKbps)
         self.maxBitrateKbps = max(self.minBitrateKbps, maxBitrateKbps)
-        self.maxFPS = max(20, min(60, initialFPS))
-        self.minLongEdge = min(nativeLongEdge, max(CodingQualityController.codingMinLongEdge, minLongEdge))
+        self.maxFPS = StreamLimits.clampFPS(initialFPS)
+        self.minLongEdge = min(nativeLongEdge, max(StreamLimits.codingMinLongEdge, minLongEdge))
         self.maxLongEdge = max(self.minLongEdge, nativeLongEdge)
 
         self.currentFPS = self.maxFPS
@@ -207,7 +207,7 @@ public final class CodingQualityController: @unchecked Sendable {
     ) {
         lock.withLock {
             if let maxB = maxBitrateKbps { self.maxBitrateKbps = max(minBitrateKbps, maxB) }
-            if let f = fps { self.maxFPS = max(20, min(60, f)) }
+            if let f = fps { self.maxFPS = StreamLimits.clampFPS(f) }
             if let edge = nativeLongEdge { self.maxLongEdge = max(minLongEdge, edge) }
             if let fec = fecEnabled { self.fecEnabled = fec }
 
@@ -232,7 +232,7 @@ public final class CodingQualityController: @unchecked Sendable {
 
     public func updateBounds(maxFPS: Int, maxBitrateKbps: Int, nativeLongEdge: Int, preferFEC: Bool) {
         lock.withLock {
-            self.maxFPS = max(20, min(60, maxFPS))
+            self.maxFPS = StreamLimits.clampFPS(maxFPS)
             self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
             self.maxLongEdge = max(minLongEdge, nativeLongEdge)
             self.currentFPS = min(currentFPS, self.maxFPS)
@@ -245,9 +245,9 @@ public final class CodingQualityController: @unchecked Sendable {
 
     /// Synchronizes both bounds and current active targets to an explicit user settings change so encoder and controller stay identical.
     public func syncFromUserConfig(_ config: StreamConfig) {
-        let edge = config.resolutionPreset.maxLongEdge ?? CodingResolutionCalculator.iPadAir4MaxLongEdge
+        let edge = config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
         lock.withLock {
-            self.maxFPS = max(20, min(60, config.fps))
+            self.maxFPS = StreamLimits.clampFPS(config.fps)
             self.maxBitrateKbps = max(minBitrateKbps, config.targetBitrateKbps)
             self.maxLongEdge = max(minLongEdge, edge)
             self.currentFPS = self.maxFPS
@@ -466,9 +466,13 @@ public final class CodingQualityController: @unchecked Sendable {
             return
         }
 
-        // Extra FPS floor step (30 -> 20) before ever touching resolution
+        // Extra FPS floor steps (30 -> 20 -> minFPS=15) before ever touching resolution
         if currentFPS > 20 {
             currentFPS = 20
+            return
+        }
+        if currentFPS > StreamLimits.minFPS {
+            currentFPS = StreamLimits.minFPS
             return
         }
 
@@ -505,9 +509,11 @@ public final class CodingQualityController: @unchecked Sendable {
             return
         }
 
-        // 3. Restore smooth FPS last (20 -> 30 -> 45 -> 60), scaling bitrate proportionally up to maxBitrateKbps
+        // 3. Restore smooth FPS last (15 -> 20 -> 30 -> 45 -> 60), scaling bitrate proportionally up to maxBitrateKbps
         if currentFPS < maxFPS {
-            if currentFPS < 30 {
+            if currentFPS < 20 {
+                currentFPS = min(maxFPS, 20)
+            } else if currentFPS < 30 {
                 currentFPS = min(maxFPS, 30)
             } else if currentFPS < 45 {
                 currentFPS = min(maxFPS, 45)

@@ -74,8 +74,12 @@ public final class HostServer: @unchecked Sendable {
     private let authCoordinator: HostAuthCoordinator
     private let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
     private let streamGate = HostStreamGate()
-    private let flowController = InFlightFrameController(targetFPS: 60)
-    private let qualityController = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000)
+    private let flowController = InFlightFrameController(targetFPS: StreamLimits.maxFPS)
+    private let qualityController = CodingQualityController(
+        initialFPS: StreamLimits.maxFPS,
+        initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
+        maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps
+    )
     private let orderedSendQueue = OrderedVideoSendQueue()
     private let restartCoalescer = PipelineRestartCoalescer()
     private let sharpener = StaticScreenSharpener()
@@ -162,7 +166,7 @@ public final class HostServer: @unchecked Sendable {
 
     public func updateStreamConfig(_ config: StreamConfig) {
         var sanitized = config
-        sanitized.fps = max(15, min(60, config.fps))
+        sanitized.fps = StreamLimits.clampFPS(config.fps)
 
         let needsRestart = stateLock.withLock { () -> Bool in
             let prev = self.streamConfig
@@ -198,7 +202,7 @@ public final class HostServer: @unchecked Sendable {
         await stop()
 
         var sanitized = config
-        sanitized.fps = max(15, min(60, config.fps))
+        sanitized.fps = StreamLimits.clampFPS(config.fps)
         let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? []
 
         stateLock.withLock {
@@ -209,7 +213,7 @@ public final class HostServer: @unchecked Sendable {
                 fps: sanitized.fps,
                 bitrateKbps: sanitized.targetBitrateKbps,
                 maxBitrateKbps: sanitized.targetBitrateKbps,
-                nativeLongEdge: sanitized.resolutionPreset.maxLongEdge ?? CodingResolutionCalculator.iPadAir4MaxLongEdge,
+                nativeLongEdge: sanitized.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
                 fecEnabled: sanitized.fecEnabled
             )
         }

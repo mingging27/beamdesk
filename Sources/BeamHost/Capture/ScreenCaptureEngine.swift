@@ -300,7 +300,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     public func updateBitrate(kbps: Int) {
-        let clamped = max(800, min(40_000, kbps))
+        let clamped = StreamLimits.clampBitrateKbps(kbps)
         videoQueue.async { [weak self] in
             self?.activeConfig.targetBitrateKbps = clamped
         }
@@ -308,7 +308,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     public func updateFPS(_ newFPS: Int) {
-        let clamped = max(15, min(60, newFPS))
+        let clamped = StreamLimits.clampFPS(newFPS)
         videoEncoder.updateFPS(clamped)
         flowController?.updateTargetFPS(clamped)
         videoQueue.async { [weak self] in

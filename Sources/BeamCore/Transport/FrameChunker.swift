@@ -374,11 +374,11 @@ public final class FrameReassembler {
     public var maxBufferedFrames: Int = 20
     /// Inactivity timeout measured ONLY when OTHER packets are still arriving while this frame has no progress
     /// (prevents discarding in-progress partial frames during whole-link cellular hotspot stalls).
-    public var maxShardInactivitySeconds: TimeInterval = 0.16
+    public var maxShardInactivitySeconds: TimeInterval = StreamLimits.shardInactivityTimeoutSeconds
     /// Absolute age safety ceiling (above maximum 1.4s hotspot stall).
     public var maxAbsoluteFrameAgeSeconds: TimeInterval = 2.5
     /// Grace delay before declaring a missing host-announced latest frame lost.
-    public var missingFrameGraceSeconds: TimeInterval = 0.16
+    public var missingFrameGraceSeconds: TimeInterval = StreamLimits.shardInactivityTimeoutSeconds
 
     // Recent 1-second sliding window of frame delivery outcomes
     private var recentOutcomes: [(time: TimeInterval, dropped: Bool)] = []

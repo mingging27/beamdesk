@@ -40,10 +40,10 @@ public final class VideoEncoder: @unchecked Sendable {
     // Owned EXCLUSIVELY by `encodeQueue` (never touched under `callbackLock` or from VT callbacks)
     private var session: VTCompressionSession?
     private var codec: VideoCodec = .hevc
-    private var width: Int32 = 1920
+    private var width: Int32 = Int32(StreamLimits.codingMinLongEdge)
     private var height: Int32 = 1080
-    private var fps: Int = 60
-    private var bitrateKbps: Int = 12_000
+    private var fps: Int = StreamLimits.maxFPS
+    private var bitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps
     private var hasCustomRateBudgetApplied: Bool = false
     private var hasEncodedAnyFrameInSession: Bool = false
     private var keyframeBudgetProvider: (@Sendable () -> Int)?
@@ -93,9 +93,9 @@ public final class VideoEncoder: @unchecked Sendable {
 
             self.width = evenW
             self.height = evenH
-            self.fps = max(15, min(60, fps))
+            self.fps = StreamLimits.clampFPS(fps)
             self.codec = codec
-            self.bitrateKbps = max(800, bitrateKbps)
+            self.bitrateKbps = StreamLimits.clampBitrateKbps(bitrateKbps)
             self.hasCustomRateBudgetApplied = false
             self.hasEncodedAnyFrameInSession = false
             self.keyframeBudgetProvider = keyframeBudgetProvider
@@ -209,7 +209,7 @@ public final class VideoEncoder: @unchecked Sendable {
     }
 
     public func updateBitrate(kbps: Int) {
-        let clamped = max(800, min(40_000, kbps))
+        let clamped = StreamLimits.clampBitrateKbps(kbps)
         encodeQueue.async { [weak self] in
             guard let self else { return }
             self.bitrateKbps = clamped
@@ -221,7 +221,7 @@ public final class VideoEncoder: @unchecked Sendable {
     }
 
     public func updateFPS(_ newFPS: Int) {
-        let clamped = max(15, min(60, newFPS))
+        let clamped = StreamLimits.clampFPS(newFPS)
         encodeQueue.async { [weak self] in
             guard let self else { return }
             self.fps = clamped
@@ -462,7 +462,7 @@ public final class VideoEncoder: @unchecked Sendable {
     }
 
     private func applySharpeningBudgetOnEncodeQueue(session: VTCompressionSession, bitrateKbps: Int, maxFrameBytes: Int) {
-        let clampedKbps = max(1_200, min(40_000, bitrateKbps))
+        let clampedKbps = StreamLimits.clampBitrateKbps(bitrateKbps)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (clampedKbps * 1_000) as CFNumber)
         let limits: [NSNumber] = [NSNumber(value: max(4_000, maxFrameBytes)), NSNumber(value: 0.10)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
@@ -472,7 +472,7 @@ public final class VideoEncoder: @unchecked Sendable {
         let safeBytes = max(16_000, maxFrameBytes)
         // Target keyframe <= 0.5s of current bandwidth (sharpness filled in by progressive sharpener)
         let targetBps = min(self.bitrateKbps * 1_000, safeBytes * 16)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: max(800_000, targetBps) as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: max(StreamLimits.minBitrateKbps * 1_000, targetBps) as CFNumber)
         let limits: [NSNumber] = [NSNumber(value: safeBytes), NSNumber(value: 0.50)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }

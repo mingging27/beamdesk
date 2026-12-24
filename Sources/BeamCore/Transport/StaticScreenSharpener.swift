@@ -163,7 +163,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         bandwidthBytesPerSec: Double,
         inFlightCount: Int,
-        maxBitrateKbps: Int = 12_000
+        maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps
     ) -> SharpenPass? {
         lock.withLock {
             guard enabled,
