@@ -74,7 +74,6 @@ public final class ClientSession: ObservableObject {
     private var latestBitrateMbps: Double = 0
     private var lastStatsDate = Date()
 
-    private var pingTimer: Timer?
     private var abrTimer: Timer?
     private var hudRefreshTimer: Timer?
     private var isHUDVisible: Bool = false
@@ -401,18 +400,6 @@ public final class ClientSession: ObservableObject {
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
 
-        case let .pong(clientTs, serverTs, hostInFlightFrames):
-            let nowNs = DispatchTime.now().uptimeNanoseconds
-            if nowNs >= clientTs {
-                let rtt = Double(nowNs - clientTs) / 1_000_000.0
-                metrics.updatePingPong(rttMs: rtt, hostTimestampNs: serverTs)
-                let limit = InFlightFrameController.computeInFlightLimit(baseRTTMs: rtt, targetFPS: activeConfig.fps)
-                streamReceiver.updateMaxBufferedFrames(forInFlightLimit: limit)
-            }
-            counters.lock.withLock {
-                counters.hostReportedInFlightFrames = max(0, hostInFlightFrames)
-            }
-
         case let .clipboardUpdate(text, originID):
             if let notice = clipboardSync.applyRemoteClipboard(
                 text: text,
@@ -442,6 +429,7 @@ public final class ClientSession: ObservableObject {
     private func setupMediaOutputs() {
         let renderer = self.metalRenderer
         let metrics = self.metrics
+        let counters = self.counters
         let receiver = self.streamReceiver
         let conn = self.connection
         let audio = self.audioPlayer
@@ -461,6 +449,14 @@ public final class ClientSession: ObservableObject {
         }
         receiver.onUDPPathAck = { ackNonce in
             conn.udpProbeAnswered(nonce: ackNonce)
+        }
+        receiver.onLinkPong = { pong, now in
+            let rttMs = conn.linkPongReceived(pong, at: now)
+            metrics.updatePingPong(rttMs: rttMs, hostTimestampNs: pong.hostTimeUs * 1_000, clientReceiveAt: now)
+            receiver.updateMaxBufferedFrames(
+                forInFlightLimit: InFlightFrameController.computeInFlightLimit(baseRTTMs: rttMs, targetFPS: StreamLimits.maxFPS)
+            )
+            counters.lock.withLock { counters.hostReportedInFlightFrames = Int(pong.inFlightFrames) }
         }
         receiver.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
@@ -511,13 +507,6 @@ public final class ClientSession: ObservableObject {
 
     private func startTelemetryTimers() {
         stopTelemetryTimers()
-        connection.send(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.connection.send(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
-            }
-        }
-
         lastStatsDate = Date()
         abrTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -538,7 +527,6 @@ public final class ClientSession: ObservableObject {
     }
 
     private func stopTelemetryTimers() {
-        pingTimer?.invalidate(); pingTimer = nil
         abrTimer?.invalidate(); abrTimer = nil
         ackRetransmitTimer?.cancel(); ackRetransmitTimer = nil
         updateHUDRefreshTimer()

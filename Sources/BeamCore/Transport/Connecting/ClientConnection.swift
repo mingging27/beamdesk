@@ -24,7 +24,7 @@ public final class ClientConnection {
     private var clientDeviceID = ""
     private var probeNonce: UInt64 = 0
     private var ticker: DispatchSourceTimer?
-    private nonisolated let lastHeard = LastHeard()
+    private nonisolated let pulse = LinkPulse()
 
     public init(
         transport: any ClientTransportLayer,
@@ -87,7 +87,14 @@ public final class ClientConnection {
 
     /// Call for every datagram that could be decrypted: only the paired Mac can produce one.
     public nonisolated func heardFromMac(at now: TimeInterval) {
-        lastHeard.time = now
+        pulse.heard(at: now)
+    }
+
+    /// Returns the round trip in milliseconds.
+    public nonisolated func linkPongReceived(_ pong: LinkPong, at now: TimeInterval) -> Double {
+        let rtt = max(0, now - Double(pong.echoedSentAtUs) / 1_000_000)
+        pulse.measured(rtt: rtt)
+        return rtt * 1_000
     }
 
     public nonisolated func udpProbeAnswered(nonce: UInt64) {
@@ -103,6 +110,7 @@ public final class ClientConnection {
         for action in machine.handle(event, at: ProcessInfo.processInfo.systemUptime) {
             perform(action)
         }
+        if case .tick = event, machine.status.isConnected { sendLinkPing() }
         updateTicker()
         if machine.status != status {
             status = machine.status
@@ -113,7 +121,7 @@ public final class ClientConnection {
     private func perform(_ action: ClientLinkMachine.Action) {
         switch action {
         case let .open(link, route):
-            lastHeard.time = nil
+            pulse.reset()
             transport.connect(link: link, address: route.address, port: route.port)
         case .close:
             transport.disconnect()
@@ -126,9 +134,20 @@ public final class ClientConnection {
             transport.startUDP(address: route.address, port: route.port)
         case .sendUDPProbe:
             secureSession.sendEncryptedUDP(UDPProbeCodec.encodeProbe(nonce: probeNonce))
-        case .pauseStream, .resumeStream:
-            break
+        case .pauseStream:
+            send(.pauseStream)
+        case .resumeStream:
+            send(.resumeStream)
+            sendLinkPing()
         }
+    }
+
+    private func sendLinkPing() {
+        let ping = LinkPing(
+            sentAtUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000),
+            lastRTTUs: UInt32(clamping: Int(pulse.lastRTT * 1_000_000))
+        )
+        secureSession.sendEncryptedUDP(ping.encodeInner())
     }
 
     private func updateTicker() {
@@ -146,7 +165,7 @@ public final class ClientConnection {
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.handle(.tick(lastHeardAt: self.lastHeard.time))
+                self.handle(.tick(lastHeardAt: self.pulse.lastHeardAt))
             }
         }
         ticker = timer
@@ -206,13 +225,22 @@ public final class ClientConnection {
     }
 }
 
-/// Written on the UDP queue and read on the main one.
-private final class LastHeard: @unchecked Sendable {
+/// When the Mac was last heard and how long a round trip takes. Written on the UDP queue, read on the main one.
+private final class LinkPulse: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: TimeInterval?
+    private var _lastHeardAt: TimeInterval?
+    private var _lastRTT: TimeInterval = 0
 
-    var time: TimeInterval? {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
+    var lastHeardAt: TimeInterval? { lock.withLock { _lastHeardAt } }
+    var lastRTT: TimeInterval { lock.withLock { _lastRTT } }
+
+    func heard(at now: TimeInterval) { lock.withLock { _lastHeardAt = now } }
+    func measured(rtt: TimeInterval) { lock.withLock { _lastRTT = rtt } }
+
+    func reset() {
+        lock.withLock {
+            _lastHeardAt = nil
+            _lastRTT = 0
+        }
     }
 }

@@ -108,6 +108,8 @@ public final class HostServer: @unchecked Sendable {
     private var lastStatsTick = Date()
     internal var telemetry = StreamTelemetry()
     internal var isStreaming = false
+    /// Only while a session is streaming.
+    private var presence: ClientPresence?
 
     public weak var delegate: HostServerDelegate?
 
@@ -441,6 +443,7 @@ public final class HostServer: @unchecked Sendable {
             guard let tcp = clear() else { return nil }
             let wasStreaming = streamGate.canSendVideoOverUDP
             streamGate.reset()
+            stateLock.withLock { presence = nil }
             mediaPipeline.resetOnDisconnect()
             inputCaptureTracker.reset()
             idleDisconnectTracker.onSessionDisconnected()
@@ -464,6 +467,7 @@ public final class HostServer: @unchecked Sendable {
             return
         }
         transport.markUDPValidPacket(connectionID: udpID)
+        updatePresence { $0.heard(at: ProcessInfo.processInfo.systemUptime) }
         let session = decrypted.session
         let body = decrypted.plaintext.subdata(in: (decrypted.plaintext.startIndex + 1)..<decrypted.plaintext.endIndex)
 
@@ -481,6 +485,7 @@ public final class HostServer: @unchecked Sendable {
             }
             guard becameVerified else { return }
             stateLock.withLock {
+                self.presence = ClientPresence(at: ProcessInfo.processInfo.systemUptime)
                 self.telemetry.pathKind = pathKind
                 self.telemetry.transportMode = "\(pathKind.rawValue) · UDP E2EE"
             }
@@ -491,6 +496,17 @@ public final class HostServer: @unchecked Sendable {
                 pathKind: pathKind
             )
             refreshCapture()
+
+        case .linkPing:
+            guard let ping = LinkPing(body: body) else { return }
+            let pong = LinkPong(
+                echoedSentAtUs: ping.sentAtUs,
+                hostTimeUs: DispatchTime.now().uptimeNanoseconds / 1_000,
+                inFlightFrames: UInt8(clamping: mediaPipeline.inFlightCount)
+            )
+            if let encrypted = try? session.encryptMedia(pong.encodeInner()) {
+                transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted), to: udpID)
+            }
 
         case .inputBinary:
             guard streamGate.canSendVideoOverUDP else { return }
@@ -534,7 +550,31 @@ public final class HostServer: @unchecked Sendable {
 
     // MARK: - Capture
 
-    /// Makes the screen capture match the session: running while one is streaming, stopped otherwise.
+    /// Somebody is watching: the UDP path works and the iPad is neither silent nor in the background.
+    private var isStreamWanted: Bool {
+        streamGate.canSendVideoOverUDP && stateLock.withLock { presence?.status == .here }
+    }
+
+    /// Applies `change` to what is known about the iPad and holds or restarts the stream accordingly.
+    internal func updatePresence(_ change: (inout ClientPresence) -> Void) {
+        let transition = stateLock.withLock { () -> (before: ClientPresence.Status, after: ClientPresence.Status)? in
+            guard var updated = presence else { return nil }
+            let before = updated.status
+            change(&updated)
+            presence = updated
+            return before == updated.status ? nil : (before, updated.status)
+        }
+        guard let transition else { return }
+        if transition.after == .here {
+            // Whatever was on its way before the break is lost or outdated, so it must not hold back new frames.
+            mediaPipeline.flowController.forgetUnackedFrames()
+        } else {
+            inputInjector.releaseAllAndReset()
+        }
+        refreshCapture()
+    }
+
+    /// Makes the screen capture match the session: running while somebody is watching, stopped otherwise.
     /// One pass runs at a time and always looks at the newest state, so a stop that belongs to the last session can
     /// never switch off the next one. The returned task ends when the capture matches.
     @discardableResult
@@ -553,7 +593,7 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func matchCaptureToSession() async {
-        guard streamGate.canSendVideoOverUDP else {
+        guard isStreamWanted else {
             await captureEngine.stop()
             stateLock.withLock { isStreaming = false }
             return
@@ -657,7 +697,12 @@ public final class HostServer: @unchecked Sendable {
                 }
             }
 
-            guard self.streamGate.canSendVideoOverUDP else { return }
+            var isGone = false
+            self.updatePresence { isGone = $0.check(at: now) }
+            if isGone {
+                self.endSession(reason: "iPad와 연결이 끊어졌습니다.") { self.authCoordinator.clearActiveSession() }
+            }
+            guard self.isStreamWanted else { return }
 
             let (adaptiveEnabled, maxKbps) = self.stateLock.withLock {
                 (self.streamConfig.adaptiveBitrate, self.streamConfig.targetBitrateKbps)

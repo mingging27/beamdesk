@@ -19,6 +19,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     public var onDecodeError: (@Sendable () -> Void)?
     public var onAudioFrame: (@Sendable (AudioFramePacket) -> Void)?
     public var onUDPPathAck: (@Sendable (UInt64) -> Void)?
+    public var onLinkPong: (@Sendable (LinkPong, TimeInterval) -> Void)?
     public var onPacketArrival: (@Sendable (TimeInterval) -> Void)?
 
     public init(maxBufferedFrames: Int = 20, keyframeMinIntervalSeconds: TimeInterval = 0.25) {
@@ -115,6 +116,11 @@ public final class ClientStreamReceiver: @unchecked Sendable {
             }
             if res.shouldRequestKeyframe {
                 requestKeyframeThrottled(now: now)
+            }
+
+        case .linkPong:
+            if let pong = LinkPong(body: plaintext.dropFirst()) {
+                onLinkPong?(pong, now)
             }
 
         case .audioFrame:

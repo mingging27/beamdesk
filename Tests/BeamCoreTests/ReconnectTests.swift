@@ -76,6 +76,80 @@ final class ReconnectTests: XCTestCase {
         await rig.tearDown()
     }
 
+    func testPongsArriveTenTimesASecondEvenOnAStillScreen() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.screen.setStill(true)
+        await rig.pause(0.2)
+        let before = rig.viewer.pongs
+        await rig.pause(1)
+        XCTAssertGreaterThanOrEqual(rig.viewer.pongs - before, 8, "무선이 잠들지 않게 하고, 끊기면 바로 알 수 있어야 합니다.")
+        await rig.tearDown()
+    }
+
+    func testTheMacLetsGoOfTheMouseWhenTheIPadDisappearsMidDrag() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        let press = TrackedInputPacket(event: .mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+        XCTAssertTrue(rig.connection.secureSession.sendInputPacket(press.encodeInner(), overUDP: false))
+        await rig.wait("드래그 시작") { rig.input.isMouseDown }
+
+        rig.network.setUplinkCut(true)
+        await rig.pause(2)
+        XCTAssertTrue(rig.input.isMouseDown, "잠깐 멈춘 동안에는 드래그가 끊기면 안 됩니다.")
+        await rig.wait("버튼 놓기와 캡처 중지", atMost: 2) { !rig.input.isMouseDown && !rig.screen.isRunning }
+        await rig.tearDown()
+    }
+
+    func testAnUplinkGapOnTheSameConnectionEndsWithAFreshPicture() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming(on: LoopbackRig.hotspot)
+        await rig.pause(5)
+        // The Mac hears nothing and holds the stream, but the iPad has not given up yet.
+        rig.network.setUplinkCut(true)
+        await rig.wait("스트림 멈춤", atMost: 4) { !rig.screen.isRunning }
+        await rig.pause(0.3)
+        rig.network.setUplinkCut(false)
+        await rig.waitForPicture("같은 연결에서 돌아온 화면", atMost: 1.5)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1)
+        await rig.tearDown()
+    }
+
+    func testLeavingTheAppStopsTheStreamAndComingBackShowsAPictureWithoutANewLogin() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.connection.enteredBackground()
+        await rig.wait("화면 캡처 중지", atMost: 0.5) { !rig.screen.isRunning }
+        await rig.pause(1)
+        let shown = rig.viewer.framesShown
+        await rig.pause(0.3)
+        XCTAssertEqual(rig.viewer.framesShown, shown, "아무도 안 보는 동안 데이터를 쓰면 안 됩니다.")
+
+        XCTAssertFalse(rig.connection.returnedToForeground())
+        await rig.waitForPicture("돌아온 뒤 화면", atMost: 1)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1)
+        await rig.tearDown()
+    }
+
+    func testComingBackToAConnectionThatDiedMeanwhileShowsAPictureWithinTwoSeconds() async throws {
+        for network in [LoopbackRig.home, LoopbackRig.hotspot] {
+            let rig = LoopbackRig()
+            rig.network.setDelay(0.03)
+            try await rig.startStreaming(on: network)
+            rig.connection.enteredBackground()
+            await rig.pause(0.3)
+            // iPadOS takes the sockets back without telling the Mac.
+            rig.network.setCut(true)
+            await rig.pause(0.3)
+            rig.network.dropConnections()
+            rig.network.setCut(false)
+            XCTAssertFalse(rig.connection.returnedToForeground())
+            await rig.waitForPicture("돌아온 뒤 화면", atMost: 2)
+            XCTAssertEqual(rig.network.client.openedAddresses.count, 2)
+            await rig.tearDown()
+        }
+    }
+
     func testTheIPadStopsTryingAfterTheMacSaysGoodbye() async throws {
         let rig = LoopbackRig()
         try await rig.startStreaming()

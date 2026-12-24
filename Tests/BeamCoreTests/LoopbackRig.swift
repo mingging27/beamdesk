@@ -116,10 +116,12 @@ final class FakeViewer: @unchecked Sendable {
     private let acks = ClientAckAccumulator()
     private var _newestFrameCapturedAt: TimeInterval = 0
     private var _framesShown = 0
+    private var _pongs = 0
 
     /// When the Mac captured the newest frame that arrived complete.
     var newestFrameCapturedAt: TimeInterval { lock.withLock { _newestFrameCapturedAt } }
     var framesShown: Int { lock.withLock { _framesShown } }
+    var pongs: Int { lock.withLock { _pongs } }
 
     @MainActor
     init(connection: ClientConnection) {
@@ -157,6 +159,10 @@ final class FakeViewer: @unchecked Sendable {
             if result.shouldRequestKeyframe {
                 onMainQueue { connection.send(.requestKeyframe) }
             }
+        case .linkPong:
+            guard let pong = LinkPong(body: plaintext.dropFirst()) else { return }
+            _ = connection.linkPongReceived(pong, at: now)
+            lock.withLock { _pongs += 1 }
         default:
             break
         }

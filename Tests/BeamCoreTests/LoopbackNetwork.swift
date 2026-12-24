@@ -23,6 +23,7 @@ final class LoopbackNetwork: @unchecked Sendable {
     private var delay: TimeInterval = 0.005
     private var stalledUntil: TimeInterval = 0
     private var isCut = false
+    private var isUplinkCut = false
     private var reachable: [String: TransportPathKind] = [:]
     private var refusing: Set<String> = []
 
@@ -55,6 +56,15 @@ final class LoopbackNetwork: @unchecked Sendable {
         }
     }
 
+    /// The Mac hears nothing from the iPad, but not the other way round.
+    func setUplinkCut(_ cut: Bool) { lock.withLock { isUplinkCut = cut } }
+
+    /// Existing connections never deliver anything again, and nobody is told.
+    func dropConnections() {
+        client.forgetConnections()
+        host.stopDelivering()
+    }
+
     func setReachable(_ addresses: [String: TransportPathKind]) { lock.withLock { reachable = addresses } }
     func setRefusing(_ addresses: Set<String>) { lock.withLock { refusing = addresses } }
 
@@ -67,7 +77,7 @@ final class LoopbackNetwork: @unchecked Sendable {
 
     func send(_ lane: Lane, _ deliver: @escaping () -> Void) {
         lock.withLock {
-            guard !isCut else { return }
+            guard !isCut, !(isUplinkCut && (lane == .tcpUp || lane == .udpUp)) else { return }
             lanes[lane.rawValue].append(InFlight(dueAt: Self.now + delay, deliver: deliver))
         }
     }
@@ -150,6 +160,8 @@ final class LoopbackClientTransport: ClientTransportLayer, @unchecked Sendable {
         network.send(.udpUp) { [weak network] in network?.host.receivedUDP(packet, on: udp.socket, kind: udp.kind) }
     }
 
+    fileprivate func forgetConnections() { lock.withLock { tcp = nil; udp = nil } }
+
     fileprivate func isCurrent(_ socket: LoopbackNetwork.Socket) -> Bool { lock.withLock { tcp === socket } }
 
     fileprivate func receivedTCP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
@@ -187,6 +199,8 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     private var tcp: [ObjectIdentifier: (socket: LoopbackNetwork.Socket, kind: TransportPathKind)] = [:]
     /// Keeps every UDP socket alive so an `ObjectIdentifier` is never reused.
     private var udp: [ObjectIdentifier: LoopbackNetwork.Socket] = [:]
+    /// Connections that lead nowhere, although this side still believes in them.
+    private var dead: Set<ObjectIdentifier> = []
 
     var openConnections: Int { lock.withLock { tcp.count } }
 
@@ -200,12 +214,14 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     }
 
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
-        guard let connectionID, let network, let socket = lock.withLock({ tcp[connectionID]?.socket }) else { return }
+        guard let connectionID, let network,
+              let socket = lock.withLock({ dead.contains(connectionID) ? nil : tcp[connectionID]?.socket }) else { return }
         network.send(.tcpDown) { [weak network] in network?.client.receivedTCP(packet, on: socket) }
     }
 
     func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?) {
-        guard let udpConnectionID, let network, let socket = lock.withLock({ udp[udpConnectionID] }) else { return }
+        guard let udpConnectionID, let network,
+              let socket = lock.withLock({ dead.contains(udpConnectionID) ? nil : udp[udpConnectionID] }) else { return }
         network.send(.udpDown) { [weak network] in network?.client.receivedUDP(packet, on: socket) }
     }
 
@@ -220,6 +236,10 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
             network?.send(.tcpDown) { [weak network] in network?.client.hostClosed(socket) }
             onControlDisconnected?(ObjectIdentifier(socket), "맥에서 연결을 닫았습니다.")
         }
+    }
+
+    fileprivate func stopDelivering() {
+        lock.withLock { dead.formUnion(Array(tcp.keys) + Array(udp.keys)) }
     }
 
     fileprivate func accept(_ socket: LoopbackNetwork.Socket, from address: String, kind: TransportPathKind) {

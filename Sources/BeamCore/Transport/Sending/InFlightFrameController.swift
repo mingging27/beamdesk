@@ -127,6 +127,15 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
+    /// Call when the stream restarts after a break in which acknowledgements could not arrive.
+    public func forgetUnackedFrames() {
+        lock.withLock {
+            unackedFrames.removeAll()
+            lastRecoveryKeyframeAt = nil
+            isInAckStallRecovery = false
+        }
+    }
+
     /// Mid-session pipeline reconfigure (call AFTER the old encoder has been invalidated so no old frames enter).
     /// Bumps `activePipelineGeneration` so any late callback from a prior generation is ignored, while preserving
     /// monotonic `highestAckedFrameID`, in-flight wire frames, and RTT/throughput estimators.

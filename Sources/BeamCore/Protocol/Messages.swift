@@ -459,8 +459,9 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case updateConfigPatch(StreamConfigPatch)
     case configSync(activeConfig: StreamConfig, audioSampleRate: Int, audioChannels: Int)
     case requestKeyframe
-    case ping(clientTimestampNs: UInt64)
-    case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64, hostInFlightFrames: Int)
+    /// The iPad app went to the background or came back.
+    case pauseStream
+    case resumeStream
     case abrFeedback(
         rttMs: Double,
         lossRate: Double,

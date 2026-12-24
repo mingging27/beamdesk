@@ -62,10 +62,11 @@ extension HostServer {
                 refreshCapture()
             }
 
-        case let .ping(clientTs):
-            let nowNs = DispatchTime.now().uptimeNanoseconds
-            let inFlight = mediaPipeline.inFlightCount
-            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, hostInFlightFrames: inFlight))
+        case .pauseStream:
+            updatePresence { $0.pause(at: ProcessInfo.processInfo.systemUptime) }
+
+        case .resumeStream:
+            updatePresence { $0.resume(at: ProcessInfo.processInfo.systemUptime) }
 
         case .requestKeyframe:
             captureEngine.requestKeyframe()

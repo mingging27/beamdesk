@@ -19,6 +19,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     private var _overlaps = 0
     private var _requests: [CaptureRequest] = []
     private var _failNextStart = false
+    private var isStill = false
 
     let displays = [DisplayInfo(id: 1, name: "내장 디스플레이", width: 2560, height: 1664, scaleFactor: 2, isMain: true)]
 
@@ -26,6 +27,9 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     var requests: [CaptureRequest] { lock.withLock { _requests } }
     /// How often a start or stop began before the previous one had finished.
     var overlappingOperations: Int { lock.withLock { _overlaps } }
+
+    /// Nothing on the screen changes, so no frames are captured.
+    func setStill(_ still: Bool) { lock.withLock { isStill = still } }
 
     func failNextStart() { lock.withLock { _failNextStart = true } }
 
@@ -95,7 +99,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     // MARK: - Frames
 
     private func captured() {
-        guard let hooks = lock.withLock({ self.hooks }) else { return }
+        guard let hooks = lock.withLock({ isStill ? nil : self.hooks }) else { return }
         if hooks.flowController.onCaptureArrival(isSendingKeyframe: hooks.isSendingKeyframe?() ?? false) == .encodeImmediately {
             emit(keyframe: false)
         } else {
