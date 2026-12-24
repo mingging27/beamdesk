@@ -51,26 +51,14 @@ public final class CodingQualityController: @unchecked Sendable {
     public static let codingMinLongEdge: Int = StreamLimits.codingMinLongEdge
     public static let stallGapThresholdSeconds: TimeInterval = StreamLimits.stallGapThresholdSeconds
 
-    private let lock = NSLock()
-
     public let minBitrateKbps: Int
-    public private(set) var maxBitrateKbps: Int
-    public private(set) var maxFPS: Int
-    public private(set) var maxLongEdge: Int
     public let minLongEdge: Int
-
-    public private(set) var currentFPS: Int
-    /// Effective encoder bitrate (`AverageBitRate`) — scales proportionally during Stage 1 FPS drops so per-frame sharpness stays constant while network rate actually drops.
-    public private(set) var currentBitrateKbps: Int
-    /// Per-frame quality level expressed as equivalent 60fps bitrate (stays constant during Stage 1 FPS drops; reduced in Stage 2).
-    public private(set) var perFrameQualityKbps: Int
-    public private(set) var currentLongEdge: Int
-    public private(set) var fecEnabled: Bool
-    public private(set) var fecGroupSize: Int = 8
-
     public let linkEstimator: LinkEstimator
     private let ownsLinkEstimator: Bool
 
+    private let lock = NSLock()
+    private var level: QualityLevel
+    private var isCongested = false
     private var lastBackoffAt: TimeInterval = -.infinity
     private var lastCongestionAt: TimeInterval = -.infinity
     private var lastRecoveryStepAt: TimeInterval = -.infinity
@@ -86,93 +74,85 @@ public final class CodingQualityController: @unchecked Sendable {
         fecEnabled: Bool = true,
         linkEstimator: LinkEstimator? = nil
     ) {
-        if let shared = linkEstimator {
-            self.linkEstimator = shared
-            self.ownsLinkEstimator = false
-        } else {
-            self.linkEstimator = LinkEstimator()
-            self.ownsLinkEstimator = true
-        }
+        self.linkEstimator = linkEstimator ?? LinkEstimator()
+        self.ownsLinkEstimator = linkEstimator == nil
         self.minBitrateKbps = max(StreamLimits.minBitrateKbps, minBitrateKbps)
-        self.maxBitrateKbps = max(self.minBitrateKbps, maxBitrateKbps)
-        self.maxFPS = StreamLimits.clampFPS(initialFPS)
         self.minLongEdge = min(nativeLongEdge, max(StreamLimits.codingMinLongEdge, minLongEdge))
-        self.maxLongEdge = max(self.minLongEdge, nativeLongEdge)
-
-        self.currentFPS = self.maxFPS
-        self.currentBitrateKbps = max(self.minBitrateKbps, min(initialBitrateKbps, self.maxBitrateKbps))
-        self.perFrameQualityKbps = self.currentBitrateKbps
-        self.currentLongEdge = self.maxLongEdge
-        self.fecEnabled = fecEnabled
+        self.level = QualityLevel(
+            minBitrateKbps: self.minBitrateKbps,
+            minLongEdge: self.minLongEdge,
+            maxFPS: initialFPS,
+            maxBitrateKbps: maxBitrateKbps,
+            maxLongEdge: nativeLongEdge,
+            bitrateKbps: initialBitrateKbps,
+            fecEnabled: fecEnabled
+        )
     }
 
-    public func reset(
-        fps: Int? = nil,
-        bitrateKbps: Int? = nil,
-        maxBitrateKbps: Int? = nil,
-        nativeLongEdge: Int? = nil,
-        fecEnabled: Bool? = nil
-    ) {
+    // MARK: - Current values
+
+    public var currentFPS: Int { lock.withLock { level.fps } }
+    /// Effective encoder bitrate (`AverageBitRate`) — scales proportionally during Stage 1 FPS drops so per-frame sharpness stays constant while network rate actually drops.
+    public var currentBitrateKbps: Int { lock.withLock { level.bitrateKbps } }
+    public var currentLongEdge: Int { lock.withLock { level.longEdge } }
+    public var fecEnabled: Bool { lock.withLock { level.fecEnabled } }
+    public var fecGroupSize: Int { lock.withLock { level.fecGroupSize } }
+    public var isCurrentlyCongested: Bool { lock.withLock { isCongested } }
+
+    /// Returns a `StreamConfig` reflecting the quality controller's current FPS, bitrate, FEC, and resolution floor
+    /// (used whenever the capture restarts so quality drops are preserved instead of resetting to original defaults).
+    public func effectiveConfig(from base: StreamConfig) -> (config: StreamConfig, longEdgeOverride: Int?) {
+        guard base.adaptiveBitrate else { return (base, nil) }
+        let level = lock.withLock { self.level }
+        var merged = base
+        merged.fps = level.fps
+        merged.targetBitrateKbps = level.bitrateKbps
+        merged.fecEnabled = level.fecEnabled
+        return (merged, level.longEdge < level.maxLongEdge ? level.longEdge : nil)
+    }
+
+    // MARK: - Limits
+
+    /// Starts over at full quality for a new session.
+    public func reset(fps: Int, bitrateKbps: Int, nativeLongEdge: Int, fecEnabled: Bool) {
         if ownsLinkEstimator {
             linkEstimator.reset()
         }
         lock.withLock {
-            if let maxB = maxBitrateKbps { self.maxBitrateKbps = max(minBitrateKbps, maxB) }
-            if let f = fps { self.maxFPS = StreamLimits.clampFPS(f) }
-            if let edge = nativeLongEdge { self.maxLongEdge = max(minLongEdge, edge) }
-            if let fec = fecEnabled { self.fecEnabled = fec }
-
-            self.currentFPS = self.maxFPS
-            let initB = bitrateKbps ?? self.maxBitrateKbps
-            self.currentBitrateKbps = max(minBitrateKbps, min(initB, self.maxBitrateKbps))
-            self.perFrameQualityKbps = self.currentBitrateKbps
-            self.currentLongEdge = self.maxLongEdge
-            self.fecGroupSize = 8
-
+            setTopLevelLocked(fps: fps, bitrateKbps: bitrateKbps, longEdge: nativeLongEdge, fecEnabled: fecEnabled)
+            isCongested = false
             lastBackoffAt = -.infinity
             lastCongestionAt = -.infinity
             lastRecoveryStepAt = -.infinity
-            sustainedDeficitStartAt = nil
         }
     }
 
     /// Synchronizes both bounds and current active targets to an explicit user settings change so encoder and controller stay identical.
     public func syncFromUserConfig(_ config: StreamConfig) {
-        let edge = config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
         lock.withLock {
-            self.maxFPS = StreamLimits.clampFPS(config.fps)
-            self.maxBitrateKbps = max(minBitrateKbps, config.targetBitrateKbps)
-            self.maxLongEdge = max(minLongEdge, edge)
-            self.currentFPS = self.maxFPS
-            self.currentBitrateKbps = max(minBitrateKbps, min(config.targetBitrateKbps, self.maxBitrateKbps))
-            self.perFrameQualityKbps = self.currentBitrateKbps
-            self.currentLongEdge = self.maxLongEdge
-            self.fecEnabled = config.fecEnabled
-            self.sustainedDeficitStartAt = nil
+            setTopLevelLocked(
+                fps: config.fps,
+                bitrateKbps: config.targetBitrateKbps,
+                longEdge: config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
+                fecEnabled: config.fecEnabled
+            )
         }
     }
 
-    /// Returns a `StreamConfig` reflecting the quality controller's current FPS, bitrate, FEC, and resolution floor
-    /// (used whenever `startCapturePipeline()` restarts so quality drops are preserved instead of resetting to original defaults).
-    public func effectiveConfig(from base: StreamConfig) -> (config: StreamConfig, longEdgeOverride: Int?) {
-        lock.withLock {
-            guard base.adaptiveBitrate else {
-                return (base, nil)
-            }
-            var merged = base
-            merged.fps = currentFPS
-            merged.targetBitrateKbps = currentBitrateKbps
-            merged.fecEnabled = fecEnabled
-            let overrideEdge = (currentLongEdge < maxLongEdge) ? currentLongEdge : nil
-            return (merged, overrideEdge)
-        }
+    private func setTopLevelLocked(fps: Int, bitrateKbps: Int, longEdge: Int, fecEnabled: Bool) {
+        level = QualityLevel(
+            minBitrateKbps: minBitrateKbps,
+            minLongEdge: minLongEdge,
+            maxFPS: fps,
+            maxBitrateKbps: bitrateKbps,
+            maxLongEdge: longEdge,
+            bitrateKbps: bitrateKbps,
+            fecEnabled: fecEnabled
+        )
+        sustainedDeficitStartAt = nil
     }
 
-    public var isCurrentlyCongested: Bool {
-        lock.withLock { lastCongestionState }
-    }
-
-    private var lastCongestionState: Bool = false
+    // MARK: - Reacting to the link
 
     /// Records a UDP ACK sample when driving `CodingQualityController` standalone (without a shared `LinkEstimator`).
     public func recordUDPAck(
@@ -210,11 +190,7 @@ public final class CodingQualityController: @unchecked Sendable {
         }()
 
         return lock.withLock {
-            let oldFPS = currentFPS
-            let oldBitrate = currentBitrateKbps
-            let oldPerFrameQuality = perFrameQualityKbps
-            let oldLongEdge = currentLongEdge
-
+            let old = level
             let minRTT1s = recent1s.minRTTMs
             let windowSpan1s = recent1s.windowSpan
 
@@ -242,7 +218,7 @@ public final class CodingQualityController: @unchecked Sendable {
                     sustainedDeficitStartAt = nil
                     return false
                 }
-                let requiredWireKbps = Double(currentBitrateKbps) * 1.06
+                let requiredWireKbps = Double(level.bitrateKbps) * 1.06
                 if measuredKbps < requiredWireKbps * 0.85 {
                     if sustainedDeficitStartAt == nil {
                         sustainedDeficitStartAt = now
@@ -257,14 +233,13 @@ public final class CodingQualityController: @unchecked Sendable {
             // Ignore loss rate for quality decisions when fewer than 20 frames occurred in the last 1 second
             let effectiveLoss1s = (lossSampleCount1s >= 20) ? lossRate1s : 0.0
             let lossCongested = (effectiveLoss1s >= 0.05) || isAckStalled
-            let isCongested = delayCongested || throughputCongested || lossCongested
-            lastCongestionState = isCongested
+            isCongested = delayCongested || throughputCongested || lossCongested
 
             if isCongested {
                 lastCongestionAt = now
                 if (now - lastBackoffAt) >= 0.35 {
                     lastBackoffAt = now
-                    applyCodingBackoffLocked(lossRate1s: effectiveLoss1s, measuredThroughputKbps: measuredThroughputKbps)
+                    level.stepDown(lossRate1s: effectiveLoss1s, measuredThroughputKbps: measuredThroughputKbps)
                 }
             } else {
                 let isCleanDelay: Bool = {
@@ -274,119 +249,131 @@ public final class CodingQualityController: @unchecked Sendable {
 
                 if effectiveLoss1s < 0.01 && isCleanDelay && (now - lastCongestionAt) >= 2.0 && (now - lastRecoveryStepAt) >= 1.0 {
                     lastRecoveryStepAt = now
-                    applyCodingRecoveryLocked()
+                    level.stepUp()
                 }
             }
 
             return CodingQualityDecision(
-                targetFPS: currentFPS,
-                targetBitrateKbps: currentBitrateKbps,
-                targetLongEdge: currentLongEdge,
-                fecEnabled: fecEnabled,
-                fecGroupSize: fecGroupSize,
-                fpsChanged: currentFPS != oldFPS,
-                bitrateChanged: currentBitrateKbps != oldBitrate,
-                perFrameQualityChanged: perFrameQualityKbps != oldPerFrameQuality,
-                resolutionChanged: currentLongEdge != oldLongEdge,
+                targetFPS: level.fps,
+                targetBitrateKbps: level.bitrateKbps,
+                targetLongEdge: level.longEdge,
+                fecEnabled: level.fecEnabled,
+                fecGroupSize: level.fecGroupSize,
+                fpsChanged: level.fps != old.fps,
+                bitrateChanged: level.bitrateKbps != old.bitrateKbps,
+                perFrameQualityChanged: level.perFrameQualityKbps != old.perFrameQualityKbps,
+                resolutionChanged: level.longEdge != old.longEdge,
                 congested: isCongested
             )
         }
     }
+}
 
-    private func applyCodingBackoffLocked(lossRate1s: Double, measuredThroughputKbps: Double?) {
+/// The quality in use between a floor and a ceiling, and the order in which it goes down and up again.
+private struct QualityLevel {
+    let minBitrateKbps: Int
+    let minLongEdge: Int
+    let maxFPS: Int
+    let maxBitrateKbps: Int
+    let maxLongEdge: Int
+
+    private(set) var fps: Int
+    private(set) var bitrateKbps: Int
+    /// Per-frame quality level expressed as equivalent `maxFPS` bitrate (stays constant during Stage 1 FPS drops; reduced in Stage 2).
+    private(set) var perFrameQualityKbps: Int
+    private(set) var longEdge: Int
+    private(set) var fecEnabled: Bool
+    private(set) var fecGroupSize = 8
+
+    init(minBitrateKbps: Int, minLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int, maxLongEdge: Int, bitrateKbps: Int, fecEnabled: Bool) {
+        self.minBitrateKbps = minBitrateKbps
+        self.minLongEdge = minLongEdge
+        self.maxFPS = StreamLimits.clampFPS(maxFPS)
+        self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
+        self.maxLongEdge = max(minLongEdge, maxLongEdge)
+        self.fps = self.maxFPS
+        self.bitrateKbps = max(minBitrateKbps, min(self.maxBitrateKbps, bitrateKbps))
+        self.perFrameQualityKbps = self.bitrateKbps
+        self.longEdge = self.maxLongEdge
+        self.fecEnabled = fecEnabled
+    }
+
+    mutating func stepDown(lossRate1s: Double, measuredThroughputKbps: Double?) {
         if lossRate1s >= 0.05 {
             fecEnabled = true
             fecGroupSize = 4
         }
 
         // Stage 1: Reduce FPS first (60 -> 45 -> 30) while preserving per-frame sharpness (perFrameQualityKbps unchanged)
-        if currentFPS > 30 {
-            currentFPS = (currentFPS > 45) ? 45 : 30
-            let scaled = Int((Double(perFrameQualityKbps) * Double(currentFPS) / Double(max(1, maxFPS))).rounded())
-            currentBitrateKbps = max(minBitrateKbps, min(maxBitrateKbps, scaled))
+        if fps > 30 {
+            fps = (fps > 45) ? 45 : 30
+            bitrateKbps = clampBitrate(Double(perFrameQualityKbps) * Double(fps) / Double(max(1, maxFPS)))
             return
         }
 
         // Stage 2: Reduce per-frame Bitrate second (down to minBitrateKbps = 1200)
-        if currentBitrateKbps > minBitrateKbps {
-            var nextBitrate = Int(Double(currentBitrateKbps) * 0.65)
+        if bitrateKbps > minBitrateKbps {
+            var nextBitrate = Int(Double(bitrateKbps) * 0.65)
             if let measuredKbps = measuredThroughputKbps, measuredKbps > 0 {
-                let throughputTarget = Int(measuredKbps * 0.80)
-                nextBitrate = min(nextBitrate, throughputTarget)
+                nextBitrate = min(nextBitrate, Int(measuredKbps * 0.80))
             }
-            currentBitrateKbps = max(minBitrateKbps, nextBitrate)
-            perFrameQualityKbps = max(
-                minBitrateKbps,
-                min(maxBitrateKbps, Int((Double(currentBitrateKbps) * Double(max(1, maxFPS)) / Double(max(1, currentFPS))).rounded()))
-            )
+            bitrateKbps = max(minBitrateKbps, nextBitrate)
+            updatePerFrameQuality()
 
             // If bitrate is already very low and still congested, allow FPS to step 30 -> 20 before touching resolution
-            if currentBitrateKbps <= 1_800 && currentFPS > 20 {
-                currentFPS = 20
+            if bitrateKbps <= 1_800 && fps > 20 {
+                fps = 20
             }
             return
         }
 
         // Extra FPS floor steps (30 -> 20 -> minFPS=15) before ever touching resolution
-        if currentFPS > 20 {
-            currentFPS = 20
+        if fps > 20 {
+            fps = 20
             return
         }
-        if currentFPS > StreamLimits.minFPS {
-            currentFPS = StreamLimits.minFPS
+        if fps > StreamLimits.minFPS {
+            fps = StreamLimits.minFPS
             return
         }
 
         // Stage 3: Resolution is the LAST resort — NEVER drops below minLongEdge (1920)!
-        if currentLongEdge > minLongEdge {
-            let nextEdge = max(minLongEdge, currentLongEdge - 200)
-            currentLongEdge = (nextEdge / 2) * 2
+        if longEdge > minLongEdge {
+            longEdge = (max(minLongEdge, longEdge - 200) / 2) * 2
         }
     }
 
     /// Slow recovery in reverse priority order: **Resolution → Bitrate → FPS**.
-    private func applyCodingRecoveryLocked() {
+    mutating func stepUp() {
         fecGroupSize = 8
 
         // 1. Restore crisp resolution first
-        if currentLongEdge < maxLongEdge {
-            let nextEdge = min(maxLongEdge, currentLongEdge + 220)
-            currentLongEdge = (nextEdge / 2) * 2
+        if longEdge < maxLongEdge {
+            longEdge = (min(maxLongEdge, longEdge + 220) / 2) * 2
             return
         }
 
         // 2. Slowly ramp per-frame bitrate up toward maxBitrateKbps (recovers within <= 30s)
-        let targetForCurrentFPS = max(
-            minBitrateKbps,
-            min(maxBitrateKbps, Int((Double(maxBitrateKbps) * Double(currentFPS) / Double(max(1, maxFPS))).rounded()))
-        )
-        if currentBitrateKbps < targetForCurrentFPS {
-            let step = max(600, Int(Double(currentBitrateKbps) * 0.18))
-            currentBitrateKbps = min(targetForCurrentFPS, currentBitrateKbps + step)
-            perFrameQualityKbps = max(
-                minBitrateKbps,
-                min(maxBitrateKbps, Int((Double(currentBitrateKbps) * Double(max(1, maxFPS)) / Double(max(1, currentFPS))).rounded()))
-            )
+        let targetForCurrentFPS = clampBitrate(Double(maxBitrateKbps) * Double(fps) / Double(max(1, maxFPS)))
+        if bitrateKbps < targetForCurrentFPS {
+            bitrateKbps = min(targetForCurrentFPS, bitrateKbps + max(600, Int(Double(bitrateKbps) * 0.18)))
+            updatePerFrameQuality()
             return
         }
 
         // 3. Restore smooth FPS last (15 -> 20 -> 30 -> 45 -> 60), scaling bitrate proportionally up to maxBitrateKbps
-        if currentFPS < maxFPS {
-            if currentFPS < 20 {
-                currentFPS = min(maxFPS, 20)
-            } else if currentFPS < 30 {
-                currentFPS = min(maxFPS, 30)
-            } else if currentFPS < 45 {
-                currentFPS = min(maxFPS, 45)
-            } else {
-                currentFPS = maxFPS
-            }
-            let nextBitrate = max(
-                minBitrateKbps,
-                min(maxBitrateKbps, Int((Double(maxBitrateKbps) * Double(currentFPS) / Double(max(1, maxFPS))).rounded()))
-            )
-            currentBitrateKbps = nextBitrate
+        if fps < maxFPS {
+            fps = min(maxFPS, [20, 30, 45].first { $0 > fps } ?? maxFPS)
+            bitrateKbps = clampBitrate(Double(maxBitrateKbps) * Double(fps) / Double(max(1, maxFPS)))
             perFrameQualityKbps = maxBitrateKbps
         }
+    }
+
+    private mutating func updatePerFrameQuality() {
+        perFrameQualityKbps = clampBitrate(Double(bitrateKbps) * Double(max(1, maxFPS)) / Double(max(1, fps)))
+    }
+
+    private func clampBitrate(_ kbps: Double) -> Int {
+        max(minBitrateKbps, min(maxBitrateKbps, Int(kbps.rounded())))
     }
 }

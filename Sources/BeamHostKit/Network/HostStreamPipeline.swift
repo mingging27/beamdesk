@@ -91,7 +91,6 @@ public final class HostStreamPipeline: @unchecked Sendable {
             qualityController.reset(
                 fps: config.fps,
                 bitrateKbps: config.targetBitrateKbps,
-                maxBitrateKbps: config.targetBitrateKbps,
                 nativeLongEdge: nativeLongEdge,
                 fecEnabled: config.fecEnabled
             )
