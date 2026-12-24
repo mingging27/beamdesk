@@ -31,13 +31,20 @@ private final class ClientHotPathState: @unchecked Sendable {
     var latestHeight: Int = 0
 }
 
+/// Separate observable HUD model so 10Hz measurement updates re-render ONLY the HUD & telemetry views
+/// (never RemoteSessionView, RemoteInputView, or HomeView).
+@MainActor
+public final class ClientHUDState: ObservableObject {
+    @Published public var snapshot: MeasurementHUDSnapshot = MeasurementHUDSnapshot()
+    public init() {}
+}
+
 /// iPadOS Client Session cleanly separated from `ClientTransportLayer`.
 /// - UDP-only video streaming (verifies encrypted UDP probe/ack before entering `.connected`; zero TCP video fallback).
 /// - Full Step 1 Measurement HUD (`LatencyMetricsTracker`: click->display p50/p95, no-change exclusions, live pending click wait, stage breakdown, stalls, data usage).
 @MainActor
 public final class ClientSession: ObservableObject {
     @Published public var state: ClientConnectionState = .idle
-    @Published public var hud: MeasurementHUDSnapshot = MeasurementHUDSnapshot()
     @Published public var hostName: String = ""
     @Published public var displays: [DisplayInfo] = []
     @Published public var activeConfig: StreamConfig = StreamConfig.codingDefault()
@@ -48,6 +55,7 @@ public final class ClientSession: ObservableObject {
     @Published public var securityAlertBanner: String? = nil
     @Published public private(set) var metalRendererError: String? = nil
 
+    public let hudState = ClientHUDState()
     public nonisolated let transformState = ViewportTransformState()
     public let metalRenderer: MetalVideoRenderer?
     /// Synchronous hook invoked before non-text input (click, drag, arrow, shortcut, virtual bar)
@@ -90,6 +98,7 @@ public final class ClientSession: ObservableObject {
     private var pingTimer: Timer?
     private var abrTimer: Timer?
     private var hudRefreshTimer: Timer?
+    private var isHUDVisible: Bool = false
     private var ackRetransmitTimer: DispatchSourceTimer?
     private let ackRetransmitQueue = DispatchQueue(label: "com.beamdesk.ipad.ackretransmit", qos: .userInteractive)
     private var udpVerifyTask: Task<Void, Never>?
@@ -135,7 +144,7 @@ public final class ClientSession: ObservableObject {
         self.autoClipboardSyncEnabled = settings.autoClipboardSync
         self.reconnectAttempt = 0
         self.metrics.reset()
-        self.hud = MeasurementHUDSnapshot()
+        self.hudState.snapshot = MeasurementHUDSnapshot()
 
         // 1. Fresh single-use QR scan: authenticate immediately with the ephemeral 256-bit QR key
         if let qrKey = oneTimePairingKey, qrKey.count == PairingKeyCodec.keyByteLength {
@@ -249,6 +258,30 @@ public final class ClientSession: ObservableObject {
     public func resetMeasurements() {
         metrics.reset()
         refreshHUDSnapshot()
+    }
+
+    /// Starts or stops the 10Hz HUD refresh timer based on whether either the HUD overlay or stats sheet is visible.
+    public func setHUDVisible(_ visible: Bool) {
+        isHUDVisible = visible
+        updateHUDRefreshTimer()
+        if visible && state == .connected {
+            refreshHUDSnapshot()
+        }
+    }
+
+    private func updateHUDRefreshTimer() {
+        guard isHUDVisible && state == .connected else {
+            hudRefreshTimer?.invalidate()
+            hudRefreshTimer = nil
+            return
+        }
+        guard hudRefreshTimer == nil else { return }
+        hudRefreshTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.metrics.checkPendingStall()
+                self?.refreshHUDSnapshot()
+            }
+        }
     }
 
     // MARK: - Controls & Input Sending
@@ -568,6 +601,8 @@ public final class ClientSession: ObservableObject {
                 self.securityAlertBanner = secureSession.lastKeySaveError
                 if let err = secureSession.lastKeySaveError {
                     NSLog("[BeamClient] Keychain key save failed: %@", err)
+                } else {
+                    self.activeSettings?.markDeviceKeyRegistered(for: host.id)
                 }
             } else if let host = activeHost {
                 _ = secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: nil)
@@ -837,13 +872,7 @@ public final class ClientSession: ObservableObject {
             }
         }
 
-        hudRefreshTimer?.invalidate()
-        hudRefreshTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.metrics.checkPendingStall()
-                self?.refreshHUDSnapshot()
-            }
-        }
+        updateHUDRefreshTimer()
 
         // Periodically re-send the latest cumulative UDP ACK every 0.1s, poll stalled partial frames,
         // and retry lost/throttled keyframe requests every 0.25s while awaiting a keyframe.
@@ -918,13 +947,14 @@ public final class ClientSession: ObservableObject {
 
         latestFPS = Double(frames) / elapsed
         latestBitrateMbps = (Double(bytes) * 8.0) / (elapsed * 1_000_000.0)
+        metrics.checkPendingStall()
         refreshHUDSnapshot()
 
         sendControlMessage(.abrFeedback(
-            rttMs: hud.rttMs,
+            rttMs: hudState.snapshot.rttMs,
             lossRate: lossStats.lossRate,
             receivedFPS: latestFPS,
-            decodeMs: hud.decodeMs,
+            decodeMs: hudState.snapshot.decodeMs,
             fecRecovered: fecCount,
             lastPresentedFrameID: presentedID,
             lossSampleCount1s: lossStats.sampleCount
@@ -936,7 +966,7 @@ public final class ClientSession: ObservableObject {
             (hot.hostReportedInFlightFrames, hot.latestWidth, hot.latestHeight)
         }
         let inFlight = max(hostInFlight, hot.ackAccumulator.localPendingCount)
-        hud = metrics.snapshot(
+        hudState.snapshot = metrics.snapshot(
             pathKind: activePathKind,
             inFlightFrames: inFlight,
             fps: latestFPS,

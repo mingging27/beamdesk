@@ -47,7 +47,7 @@ public struct RemoteSessionView: View {
 
                 if store.showMeasurementHUD && session.state == .connected {
                     HStack {
-                        measurementHUDOverlay
+                        MeasurementHUDOverlayView(hudState: session.hudState)
                         Spacer()
                     }
                     .padding(.horizontal, 14)
@@ -110,79 +110,24 @@ public struct RemoteSessionView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             inputMode = store.defaultInputMode
+            session.setHUDVisible(store.showMeasurementHUD || showStatsSheet)
             session.connect(host: host, settings: store, oneTimePairingKey: oneTimePairingKey)
             store.markConnected(host.id)
         }
         .onDisappear {
+            session.setHUDVisible(false)
             session.disconnect(userInitiated: true)
         }
+        .onChange(of: store.showMeasurementHUD) { _, _ in
+            session.setHUDVisible(store.showMeasurementHUD || showStatsSheet)
+        }
+        .onChange(of: showStatsSheet) { _, _ in
+            session.setHUDVisible(store.showMeasurementHUD || showStatsSheet)
+        }
         .sheet(isPresented: $showStatsSheet) {
-            SessionTelemetrySheet(session: session, store: store)
+            SessionTelemetrySheet(session: session, hudState: session.hudState, store: store)
                 .presentationDetents([.medium, .large])
         }
-    }
-
-    // MARK: - Step 1 Measurement HUD Overlay (Non-blocking for 240fps slow-mo baseline checks)
-
-    private var measurementHUDOverlay: some View {
-        let m = session.hud
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Text(m.pathKind.rawValue)
-                    .fontWeight(.bold)
-                    .foregroundStyle(m.pathKind == .tailscale ? .mint : .cyan)
-                Text(String(format: "RTT %.0fms", m.rttMs))
-                Text(String(format: "%.0ffps · %.1fMbps", m.fps, m.bitrateMbps))
-                if m.width > 0 {
-                    Text("\(m.width)×\(m.height) \(m.codec.rawValue)")
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-            }
-
-            HStack(spacing: 10) {
-                let p50Text = m.clickToDisplayP50Ms.map { String(format: "%.0fms", $0) } ?? "-"
-                let p95Text = m.clickToDisplayP95Ms.map { String(format: "%.0fms", $0) } ?? "-"
-                Text("클릭→표시 p50 \(p50Text) / p95 \(p95Text) (\(m.clickSampleCount))")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.yellow)
-                Text("무변화제외 \(m.noChangeExcludedCount)회")
-                    .foregroundStyle(.white.opacity(0.75))
-            }
-
-            if m.pendingCapturedClickCount > 0 {
-                Text(String(format: "미표시 클릭 대기: %.0fms (%d건)", m.pendingCapturedClickWaitMs, m.pendingCapturedClickCount))
-                    .fontWeight(.bold)
-                    .foregroundStyle(m.pendingCapturedClickWaitMs >= 300 ? .red : .orange)
-            } else {
-                Text("미표시 클릭 대기: 0ms")
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-
-            HStack(spacing: 8) {
-                Text(String(format: "인코드 %.1f", m.encodeMs))
-                Text(String(format: "전송 %.1f(조립 %.1f)", m.estimatedTransportMs, m.reassemblyMs))
-                Text(String(format: "디코드 %.1f", m.decodeMs))
-                Text(String(format: "표시대기 %.1fms", m.presentWaitMs))
-            }
-            .foregroundStyle(.white.opacity(0.88))
-
-            HStack(spacing: 10) {
-                Text("전송중 \(m.inFlightFrames)장")
-                Text("멈춤(≥0.3s) \(m.stallCount)회")
-                    .foregroundStyle(m.stallCount > 0 ? .orange : .white.opacity(0.85))
-                Text(String(format: "데이터 %.2f MB", m.sessionDataMB))
-            }
-            .foregroundStyle(.white.opacity(0.85))
-        }
-        .font(.system(size: 11, design: .monospaced))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.white.opacity(0.15), lineWidth: 1)
-        )
     }
 
     // MARK: - Top Collapsible Toolbar
@@ -258,18 +203,7 @@ public struct RemoteSessionView: View {
             Button {
                 showStatsSheet = true
             } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(latencyColor)
-                        .frame(width: 7, height: 7)
-                    Text(String(format: "%.0fms · %.0ffps", session.hud.rttMs, session.hud.fps))
-                        .font(.caption.monospaced().weight(.semibold))
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.green)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                ToolbarLatencyBadgeView(hudState: session.hudState)
             }
             .buttonStyle(.plain)
 
@@ -488,21 +422,101 @@ public struct RemoteSessionView: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
+}
 
-    private var latencyColor: Color {
-        if session.hud.rttMs <= 30 { return .green }
-        if session.hud.rttMs <= 70 { return .yellow }
-        return .orange
+private struct MeasurementHUDOverlayView: View {
+    @ObservedObject var hudState: ClientHUDState
+
+    var body: some View {
+        let m = hudState.snapshot
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text(m.pathKind.rawValue)
+                    .fontWeight(.bold)
+                    .foregroundStyle(m.pathKind == .tailscale ? .mint : .cyan)
+                Text(String(format: "RTT %.0fms", m.rttMs))
+                Text(String(format: "%.0ffps · %.1fMbps", m.fps, m.bitrateMbps))
+                if m.width > 0 {
+                    Text("\(m.width)×\(m.height) \(m.codec.rawValue)")
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+
+            HStack(spacing: 10) {
+                let p50Text = m.clickToDisplayP50Ms.map { String(format: "%.0fms", $0) } ?? "-"
+                let p95Text = m.clickToDisplayP95Ms.map { String(format: "%.0fms", $0) } ?? "-"
+                Text("클릭→표시 p50 \(p50Text) / p95 \(p95Text) (\(m.clickSampleCount))")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.yellow)
+                Text("무변화제외 \(m.noChangeExcludedCount)회")
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            if m.pendingCapturedClickCount > 0 {
+                Text(String(format: "미표시 클릭 대기: %.0fms (%d건)", m.pendingCapturedClickWaitMs, m.pendingCapturedClickCount))
+                    .fontWeight(.bold)
+                    .foregroundStyle(m.pendingCapturedClickWaitMs >= 300 ? .red : .orange)
+            } else {
+                Text("미표시 클릭 대기: 0ms")
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+
+            HStack(spacing: 8) {
+                Text(String(format: "인코드 %.1f", m.encodeMs))
+                Text(String(format: "전송 %.1f(조립 %.1f)", m.estimatedTransportMs, m.reassemblyMs))
+                Text(String(format: "디코드 %.1f", m.decodeMs))
+                Text(String(format: "표시대기 %.1fms", m.presentWaitMs))
+            }
+            .foregroundStyle(.white.opacity(0.88))
+
+            HStack(spacing: 10) {
+                Text("전송중 \(m.inFlightFrames)장")
+                Text("멈춤(≥0.3s) \(m.stallCount)회")
+                    .foregroundStyle(m.stallCount > 0 ? .orange : .white.opacity(0.85))
+                Text(String(format: "데이터 %.2f MB", m.sessionDataMB))
+            }
+            .foregroundStyle(.white.opacity(0.85))
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.white.opacity(0.15), lineWidth: 1)
+        )
+    }
+}
+
+private struct ToolbarLatencyBadgeView: View {
+    @ObservedObject var hudState: ClientHUDState
+
+    var body: some View {
+        let m = hudState.snapshot
+        HStack(spacing: 6) {
+            Circle()
+                .fill(m.rttMs <= 30 ? Color.green : (m.rttMs <= 70 ? Color.yellow : Color.orange))
+                .frame(width: 7, height: 7)
+            Text(String(format: "%.0fms · %.0ffps", m.rttMs, m.fps))
+                .font(.caption.monospaced().weight(.semibold))
+            Image(systemName: "lock.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
     }
 }
 
 private struct SessionTelemetrySheet: View {
     @ObservedObject var session: ClientSession
+    @ObservedObject var hudState: ClientHUDState
     @ObservedObject var store: ClientSettingsStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let m = session.hud
+        let m = hudState.snapshot
         NavigationStack {
             List {
                 Section("클릭 → 화면 표시 지연 (측정 HUD)") {

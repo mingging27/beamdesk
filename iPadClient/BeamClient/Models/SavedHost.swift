@@ -231,6 +231,7 @@ public final class ClientSettingsStore: ObservableObject {
     @Published public var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
     @Published public var autoReconnect: Bool { didSet { UserDefaults.standard.set(autoReconnect, forKey: Keys.autoReconnect) } }
     @Published public var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
+    @Published private var registeredKeyHostIDs: Set<UUID> = []
 
     public let clientDeviceID: String
 
@@ -271,6 +272,8 @@ public final class ClientSettingsStore: ObservableObject {
         self.autoClipboardSync = ud.object(forKey: Keys.autoClipboard) as? Bool ?? true
         self.autoReconnect = ud.object(forKey: Keys.autoReconnect) as? Bool ?? true
         self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
+        // Query Keychain metadata ONCE at startup instead of on every SwiftUI body evaluation.
+        self.registeredKeyHostIDs = Set(self.hosts.compactMap { KeychainStore.hasStoredDeviceKey(for: $0.id) ? $0.id : nil })
     }
 
     public func upsertHost(_ host: SavedHost) {
@@ -302,6 +305,11 @@ public final class ClientSettingsStore: ObservableObject {
     public func deleteHost(_ host: SavedHost) {
         hosts.removeAll { $0.id == host.id }
         KeychainStore.deleteDeviceKey(for: host.id)
+        registeredKeyHostIDs.remove(host.id)
+    }
+
+    public func markDeviceKeyRegistered(for hostID: UUID) {
+        registeredKeyHostIDs.insert(hostID)
     }
 
     public func markConnected(_ hostID: UUID) {
@@ -311,7 +319,7 @@ public final class ClientSettingsStore: ObservableObject {
     }
 
     public func hasRegisteredKey(for hostID: UUID) -> Bool {
-        KeychainStore.hasStoredDeviceKey(for: hostID)
+        registeredKeyHostIDs.contains(hostID)
     }
 
     private func saveHosts() {
