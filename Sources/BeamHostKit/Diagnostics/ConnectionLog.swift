@@ -4,16 +4,16 @@ import BeamCore
 /// Writes how each connection did to a file, one line of JSON per report of the iPad, for whoever works on the app. Off
 /// unless a folder is named, which `Scripts/install.sh` does. Contains numbers only: no input, no picture, no address.
 public final class ConnectionLog: @unchecked Sendable {
-    public struct Entry: Encodable {
-        public var at = Date()
-        public var macVersion = BeamBuildInfo.gitCommit
-        public let path: TransportPathKind
+    public struct Entry: Encodable, Sendable {
+        var at = Date()
+        var macVersion = BeamBuildInfo.gitCommit
+        let path: TransportPathKind
         /// See `TailscaleRoute`.
-        public let tailscaleRoute: String?
+        let tailscaleRoute: String?
         /// What the Mac currently aims for.
-        public let fps: Int
-        public let kbps: Int
-        public let report: ConnectionReport
+        let fps: Int
+        let kbps: Int
+        let report: ConnectionReport
 
         public init(path: TransportPathKind, tailscaleRoute: String?, fps: Int, kbps: Int, report: ConnectionReport) {
             self.path = path
@@ -44,7 +44,7 @@ public final class ConnectionLog: @unchecked Sendable {
     }
 
     /// - Parameter clientAddress: where Tailscale has to look for the iPad. It is not written down.
-    public func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, fps: Int, kbps: Int) {
+    func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, fps: Int, kbps: Int) {
         queue.async { [self] in
             let route = path == .tailscale ? clientAddress.flatMap(currentRoute) : nil
             append(Entry(path: path, tailscaleRoute: route, fps: fps, kbps: kbps, report: report))

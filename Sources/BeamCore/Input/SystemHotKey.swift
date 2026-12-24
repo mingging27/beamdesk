@@ -9,7 +9,7 @@ public struct SystemHotKey: Equatable, Sendable {
     }
 
     public let macKeyCode: UInt16
-    public let modifiers: BeamModifiers
+    let modifiers: BeamModifiers
 
     public init(macKeyCode: UInt16, modifiers: BeamModifiers) {
         self.macKeyCode = macKeyCode

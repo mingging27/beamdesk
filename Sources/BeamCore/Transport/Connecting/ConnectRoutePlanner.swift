@@ -10,12 +10,12 @@ public enum ConnectionMode: String, Codable, CaseIterable, Identifiable, Sendabl
 
 /// Where the paired Mac can be reached.
 public struct ConnectTarget: Equatable, Sendable {
-    public var directHost: String
-    public var tailscaleHost: String
-    public var port: UInt16
+    var directHost: String
+    var tailscaleHost: String
+    var port: UInt16
     public var mode: ConnectionMode
     /// The first connection with a scanned QR code: the Mac also waits for its owner to click "allow".
-    public var isPairing: Bool
+    var isPairing: Bool
 
     public init(directHost: String, tailscaleHost: String, port: UInt16, mode: ConnectionMode = .auto, isPairing: Bool = false) {
         self.directHost = directHost
@@ -27,9 +27,9 @@ public struct ConnectTarget: Equatable, Sendable {
 }
 
 public struct ConnectRoute: Equatable, Sendable {
-    public let address: String
-    public let port: UInt16
-    public let pathKind: TransportPathKind
+    let address: String
+    let port: UInt16
+    let pathKind: TransportPathKind
 
     public init(address: String, port: UInt16, pathKind: TransportPathKind) {
         self.address = address
@@ -40,12 +40,12 @@ public struct ConnectRoute: Equatable, Sendable {
 
 /// What the iPad knows about the network it is on.
 public struct NetworkSnapshot: Equatable, Sendable {
-    public var isReachable: Bool
+    var isReachable: Bool
     /// The system calls the network expensive: a phone hotspot, though an Android one is not always recognised.
-    public var isMetered: Bool
+    var isMetered: Bool
     /// IPv4 addresses on Wi-Fi or Ethernet, without VPN ones.
-    public var localAddresses: [String]
-    public var hasTailscaleAddress: Bool
+    var localAddresses: [String]
+    var hasTailscaleAddress: Bool
 
     public init(isReachable: Bool = true, isMetered: Bool = false, localAddresses: [String], hasTailscaleAddress: Bool) {
         self.isReachable = isReachable
@@ -55,14 +55,14 @@ public struct NetworkSnapshot: Equatable, Sendable {
     }
 
     /// Whether connections opened on `other` can still work here. Tailscale going on or off does not move the iPad.
-    public func isSameNetwork(as other: NetworkSnapshot) -> Bool {
+    func isSameNetwork(as other: NetworkSnapshot) -> Bool {
         isReachable == other.isReachable && isMetered == other.isMetered && Set(localAddresses) == Set(other.localAddresses)
     }
 }
 
 /// Picks which address of the Mac to try first on the current network.
 public enum ConnectRoutePlanner {
-    public static func routes(to target: ConnectTarget, from network: NetworkSnapshot) -> [ConnectRoute] {
+    static func routes(to target: ConnectTarget, from network: NetworkSnapshot) -> [ConnectRoute] {
         var direct: ConnectRoute?
         if target.mode != .tailscale, !target.directHost.isEmpty {
             let kind: TransportPathKind = NetworkDiscovery.isTailscaleCGNAT(target.directHost) ? .tailscale : .homeWiFi
@@ -72,8 +72,12 @@ public enum ConnectRoutePlanner {
         if target.mode != .homeWiFi, !target.tailscaleHost.isEmpty, target.tailscaleHost != direct?.address {
             tailscale = ConnectRoute(address: target.tailscaleHost, port: target.port, pathKind: .tailscale)
         }
-        let isAway = network.isMetered || !couldBeHome(network, directHost: target.directHost)
-        return (isAway ? [tailscale, direct] : [direct, tailscale]).compactMap { $0 }
+        return (isAway(network, from: target) ? [tailscale, direct] : [direct, tailscale]).compactMap { $0 }
+    }
+
+    /// Whether the iPad is somewhere else than on the Mac's home network.
+    static func isAway(_ network: NetworkSnapshot, from target: ConnectTarget) -> Bool {
+        network.isMetered || !couldBeHome(network, directHost: target.directHost)
     }
 
     /// The home router hands out addresses that share the first three numbers, so another range means another place.

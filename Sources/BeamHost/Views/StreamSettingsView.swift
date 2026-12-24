@@ -1,10 +1,10 @@
 import SwiftUI
 import BeamCore
 
-public struct StreamSettingsView: View {
+struct StreamSettingsView: View {
     @ObservedObject var viewModel: HostViewModel
 
-    public var body: some View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("화질 · 코딩 기본 설정")

@@ -24,7 +24,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    public let maxPendingFrames: Int
+    let maxPendingFrames: Int
     private var queue: [Entry] = []
     private var drainScheduled: Bool = false
     private var awaitingKeyframe: Bool = false
@@ -33,7 +33,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         self.maxPendingFrames = max(1, maxPendingFrames)
     }
 
-    public var pendingCount: Int {
+    var pendingCount: Int {
         lock.withLock { queue.count }
     }
 

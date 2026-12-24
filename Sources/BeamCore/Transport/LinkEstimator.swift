@@ -3,14 +3,14 @@ import Foundation
 /// Single source of truth for link RTT, stall detection, queueing observation, and delivery throughput.
 /// UDP ACKs are recorded here once; both `InFlightFrameController` and `CodingQualityController` read from it.
 public final class LinkEstimator: @unchecked Sendable {
-    public static let rttWindowSeconds: TimeInterval = 10.0
-    public static let recentRTTWindowSeconds: TimeInterval = 1.0
-    public static let baseRTTCacheTTLSeconds: TimeInterval = 0.1
+    static let rttWindowSeconds: TimeInterval = 10.0
+    static let recentRTTWindowSeconds: TimeInterval = 1.0
+    static let baseRTTCacheTTLSeconds: TimeInterval = 0.1
 
     public struct RecentRTTStats: Equatable, Sendable {
-        public let minRTTMs: Double?
+        let minRTTMs: Double?
         public let sampleCount: Int
-        public let windowSpan: TimeInterval
+        let windowSpan: TimeInterval
     }
 
     private let lock = NSLock()
@@ -18,14 +18,14 @@ public final class LinkEstimator: @unchecked Sendable {
 
     private var rttWindow10s: [(time: TimeInterval, rttMs: Double)] = []
     private var rttWindow1s: [(time: TimeInterval, rttMs: Double)] = []
-    private var cachedBaseRTTMs: Double? = nil
+    private var cachedBaseRTTMs: Double?
     private var cachedBaseRTTAt: TimeInterval = -.infinity
     private var cachedBaseRTTSampleCount: Int = 0
 
     private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
-    private var measuredThroughputBps: Double? = nil
+    private var measuredThroughputBps: Double?
 
-    private var lastAckReceivedAt: TimeInterval? = nil
+    private var lastAckReceivedAt: TimeInterval?
     private var stallEndedAt: TimeInterval = -.infinity
     private var consecutiveQueuedAcks: Int = 0
     private var lastQueueingObservedAt: TimeInterval = -.infinity
@@ -53,7 +53,7 @@ public final class LinkEstimator: @unchecked Sendable {
     /// Records a cumulative UDP ACK arrival from `InFlightFrameController`.
     /// Detects radio/network stall release (>= 250ms silent gap on an in-flight frame) and excludes
     /// burst-after-stall packets from RTT/throughput estimators.
-    public func recordAckDelivery(
+    func recordAckDelivery(
         rttMs: Double?,
         frameSentAt: TimeInterval?,
         oldestAckedSentAt: TimeInterval?,
@@ -113,20 +113,20 @@ public final class LinkEstimator: @unchecked Sendable {
 
     // MARK: - Read-Only Queries
 
-    public var lastAckTime: TimeInterval? {
+    var lastAckTime: TimeInterval? {
         lock.withLock { lastAckReceivedAt }
     }
 
-    public var measuredThroughputBytesPerSec: Double? {
+    var measuredThroughputBytesPerSec: Double? {
         lock.withLock { measuredThroughputBps }
     }
 
-    public var measuredThroughputKbps: Double? {
+    var measuredThroughputKbps: Double? {
         lock.withLock { measuredThroughputBps.map { ($0 * 8.0) / 1_000.0 } }
     }
 
     /// Lower 10% (p10) RTT over the last 10 seconds, falling back to `defaultInitialRTTMs` before any sample arrives.
-    public func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+    func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         lock.withLock {
             pruneWindowsLocked(now: now)
             return currentBaseRTTLocked(now: now)
@@ -134,7 +134,7 @@ public final class LinkEstimator: @unchecked Sendable {
     }
 
     /// Observed lower 10% (p10) RTT over the last 10 seconds, or `nil` if no samples exist yet.
-    public func observedBaseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
+    func observedBaseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
         lock.withLock {
             pruneWindowsLocked(now: now)
             guard !rttWindow10s.isEmpty else { return nil }
@@ -143,7 +143,7 @@ public final class LinkEstimator: @unchecked Sendable {
     }
 
     /// Lowest RTT, sample count, and time span over the last 1 second (excluding stall-burst packets).
-    public func recent1sRTTStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RecentRTTStats {
+    func recent1sRTTStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RecentRTTStats {
         lock.withLock {
             pruneWindowsLocked(now: now)
             let minMs = rttWindow1s.map(\.rttMs).min()
@@ -158,18 +158,18 @@ public final class LinkEstimator: @unchecked Sendable {
     }
 
     /// Packets that piled up during a stall arrive late all at once; that is not congestion.
-    public func isInPostStallGrace(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    func isInPostStallGrace(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.withLock { (now - stallEndedAt) < 0.60 }
     }
 
     /// Whether packets waited in a queue somewhere on the way during the last second.
-    public func isRecentlyQueued(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    func isRecentlyQueued(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.withLock { (now - lastQueueingObservedAt) <= 1.0 }
     }
 
     /// Pacing bandwidth for keyframe sharding: uses peak 10s delivery rate on clean links so quiet screens
     /// never slow keyframe pacing, and switches to recent throughput under congestion.
-    public func pacingBandwidthBytesPerSec(
+    func pacingBandwidthBytesPerSec(
         isCongested: Bool,
         fallbackKbps: Int,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime

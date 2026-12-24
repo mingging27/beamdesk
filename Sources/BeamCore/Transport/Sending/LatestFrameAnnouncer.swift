@@ -8,9 +8,9 @@ public final class LatestFrameAnnouncer: @unchecked Sendable {
     private let steadyInterval: TimeInterval = 0.50
 
     private var latestFrameID: UInt32 = 0
-    private var lastFrameSentAt: TimeInterval? = nil
+    private var lastFrameSentAt: TimeInterval?
     private var burstIndexSent: Int = 0
-    private var lastNoticeSentAt: TimeInterval? = nil
+    private var lastNoticeSentAt: TimeInterval?
 
     public init() {}
 

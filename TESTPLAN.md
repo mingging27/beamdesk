@@ -53,16 +53,24 @@
 | B-1 | RustDesk vs 1단계 기준 지연 비교 | **미확인** | 같은 집 Wi-Fi에서 Mac과 iPad Air 4를 나란히 두고, VS Code에서 커서 이동·탭 전환·스크롤 클릭을 240fps 슬로모션으로 촬영(10회 이상). 손가락이 화면에 닿는 프레임부터 iPad 화면 변화 프레임까지 측정 | 기준값 기록 완료(수치 비교용). 1단계 측정 전에는 "지연 해결" 판정 금지 | 1단계 (`BeamDesk-fix`) |
 | B-2 | HUD 측정값과 240fps 영상 측정값 일치 | **미확인** | 1단계(또는 v1.0) 앱에서 동일 동작을 240fps 슬로모션으로 촬영하며 화면 상단 HUD의 `클릭→표시` 값과 영상 실측값 비교 | HUD 측정값이 240fps 영상 실측값과 일관된 범위(±30ms 이내, 2단계 이후 손가락 닿는 시각 기준) | 1단계(`LatencyMetrics.swift`), 2단계(`RemoteFingers.swift`, `TouchTimestampResolver.swift`) |
 
+### 지금까지 실기에서 잰 값 (`클릭→표시`)
+
+| 날짜 | 버전 | 네트워크 | p50 | p95 | 횟수 | 비고 |
+|---|---|---|---|---|---|---|
+| 2026-12-24 | `050d81b` | 집 Wi-Fi | 173ms | 440ms | 129 | 표시 시각을 실제보다 늦게 재던 버전이라 조금 크게 나온 값 |
+| 2026-12-24 | `050d81b` | 폰 핫스팟 + Tailscale | 147ms | 380ms | 200 | 위와 같음 |
+| 2026-12-24 | `c1c7361` | 집 Wi-Fi | 92ms | 약 204ms | 322 | `.build/connection-log`에서 계산. 5초마다의 값을 합친 것이라 p95는 어림값 |
+
 ---
 
 ## 1단계: 단순화와 측정
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
-| S1-1 | Apple Development 서명 및 권한 유지 | **미확인** | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
+| S1-1 | Apple Development 서명 및 권한 유지 | **확인됨** (2026-12-24, `install.sh`로 새로 빌드한 `c1c7361`이 권한을 다시 묻지 않고 화면·입력 동작) | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
 | S1-2 | UDP 전용 스트리밍 및 UDP 차단 시 원인 표시 | **미확인** | ① 정상 집 Wi-Fi에서 접속해 UDP 확인 후 스트리밍 시작 확인 ② 호스트 UDP 포트(47920)를 임시 차단하거나 도달 불가 상태에서 접속 시도 | ① UDP 확인 완료 후에만 화면 표시 ② TCP 영상 폴백 없이 iPad 화면에 UDP 경로 실패 원인이 표시됨 | 1단계 (`TransportLayer.swift` `HostStreamGate`, `HostServer.swift`, `ClientConnection.swift`) |
-| S1-3 | 집 Wi-Fi 접속 허용 토글 및 타 Wi-Fi 이동 시 자동 꺼짐 | **미확인** | ① 맥 호스트에서 "집 Wi-Fi 접속"을 끄고 Wi-Fi 사설 IP로 접속 시도 → 거절 확인 ② 집 Wi-Fi 켠 상태에서 맥을 폰 핫스팟 등 다른 공유기로 전환 | ① 집 Wi-Fi IP 접속 거절(Tailscale만 허용) ② 다른 Wi-Fi(라우터/게이트웨이 변경) 감지 시 "집 Wi-Fi 접속" 토글이 자동으로 꺼짐 | 1단계 (`HostBindPolicy.swift`, `DirectHostTransport.swift`) |
-| S1-4 | 코딩 기본 화질 (iPad Air 4 맞춤 · 60fps · 12Mbps · 무음) | **미확인** | 기본 "코딩" 설정으로 연결해 HUD의 해상도·FPS·비트레이트 확인 및 VS Code 14px 코드·한글 주석 가독성 확인 | 맥 화면 비율 유지, 긴 변 ≤ 2360px(확대 없음), 최대 60fps, 상한 12Mbps, 오디오 꺼짐 | 1단계 (`Messages.swift` `CodingResolutionCalculator`, `StreamLimits.swift`, `ScreenCaptureEngine.swift`) |
+| S1-3 | 집 Wi-Fi 접속 허용 토글 및 타 Wi-Fi 이동 시 자동 꺼짐 | **미확인** | ① 맥 호스트에서 "집 Wi-Fi 접속"을 끄고 Wi-Fi 사설 IP로 접속 시도 → 거절 확인 ② 집 Wi-Fi 켠 상태에서 맥을 폰 핫스팟 등 다른 공유기로 전환 | ① 집 Wi-Fi IP 접속 거절(Tailscale만 허용) ② 다른 Wi-Fi(라우터/게이트웨이 변경) 감지 시 "집 Wi-Fi 접속" 토글이 자동으로 꺼짐 | 1단계 (`HostBindPolicy.swift`, `WiFiSignatureReader.swift`, `DirectHostTransport.swift`) |
+| S1-4 | 코딩 기본 화질 (iPad Air 4 맞춤 · 60fps · 12Mbps · 무음) | **미확인** | 기본 "코딩" 설정으로 연결해 HUD의 해상도·FPS·비트레이트 확인 및 VS Code 14px 코드·한글 주석 가독성 확인 | 맥 화면 비율 유지, 긴 변 ≤ 2360px(확대 없음), 최대 60fps, 상한 12Mbps, 오디오 꺼짐 | 1단계 (`StreamConfig.swift` `CodingResolutionCalculator`, `StreamLimits.swift`, `ScreenCaptureEngine.swift`) |
 | S1-5 | 측정 HUD 항목 및 무변화 제외 규칙 | **미확인** | ① 화면이 변하는 클릭 10회 + 빈 바탕화면 등 화면이 변하지 않는 클릭 5회 수행 ② 네트워크 지연 시 미표시 클릭 대기 표시 확인 | ① 변하지 않은 클릭만 1.5초 후 `무변화제외`로 집계 ② 캡처됐으나 늦게 표시되는 클릭은 제외되지 않고 `미표시 클릭 대기`에 실시간 표시 | 1단계 (`LatencyMetrics.swift`), 2단계(TCP/UDP 순서 역전 보정) |
 | S1-6 | iPad Metal 런타임 셰이더 컴파일 및 60Hz 렌더링 | **미확인** | iPad Air 4 실기에서 `BeamClient` 실행 후 연결해 화면 출력 확인 | `Shaders.metal` 런타임 컴파일 성공, 색 왜곡/깜빡임 없이 60Hz 정상 렌더링 | 1단계 (`MetalVideoView.swift`, `Shaders.metal`), 2단계 (`MetalRendererError`) |
 
@@ -114,7 +122,7 @@
 | S4-5 | iPad 화면 키보드 한글 입력 자모 분리 방지 | **미확인** | iPad 화면 키보드(두벌식)로 VS Code/터미널에 `"안녕하세요 한글 주석 테스트"` 및 Enter·Backspace 입력 | 자모 분리(`ㅇㅏㄴㄴㅕㅇ`)나 마지막 글자 누락 없이 정상 조합되어 입력되고 Enter 전 마지막 음절도 누락 없음 | 4단계 (`SoftKeyboardIMEProcessor.swift`, `RemoteSoftKeyboard.swift`) |
 | S4-6 | 외장 키보드 키 반복 및 0.3초 무신호 자동 정지 | **미확인** | 외장 키보드에서 방향키(←/→/↑/↓), Backspace, 일반 글자를 2초간 누르고 있다가 뗌. 입력 중 의도적으로 연결/포커스 전환(`pressesCancelled`) 유도 | macOS와 유사하게 0.4초 후 부드럽게 반복되며, 키를 떼거나 취소/끊김 시 0.3초 이내 반복이 즉시 멈추고 키가 풀림 | 4단계 (`MacKeyRepeatController.swift`, `InputInjector.swift`, `RemoteHardwareKeyboard.swift`) |
 | S4-7 | 코딩 단축키 전달 및 특수키 바 버튼 동작 | **미확인** | 외장 키보드로 `⌘P, ⌘⇧P, ⌘S, ⌘W, ⌘F, ⌘⇧F, ⌘/, ⌘D, ⌘B, ⌘Z, ⌘⇧Z, ⌃\`, ⌥방향키, ⌘방향키, Esc, Tab, ⇧Tab` 실행 및 특수키 바 버튼(`한/영`, `Spotlight` 포함) 동작 확인 | iPadOS 우선권 허용 단축키가 맥 VS Code에 전달되며, iPadOS가 가로채는 `⌃Space`·`Spotlight`(⌘Space)·`⌘W`(멀티윈도우 상황 등)는 특수키 바 버튼으로 확실히 실행됨 | 4단계 (`CodingShortcutCatalog.swift`, `RemoteHardwareKeyboard.swift`, `RemoteSessionView.swift`) |
-| S4-8 | 외장 키보드 한/영 전환 | **미확인** (맥이 단축키를 찾아 누르는 부분은 자동 테스트 통과) | VS Code에서 ① Caps Lock ② 한/영 키(K380은 오른쪽 ⌘) ③ 오른쪽 ⌘ 톡 치기로 각각 다섯 번씩 바꾸며, 누르자마자 `한글`과 `abc`를 번갈아 빠르게 입력. 이어서 오른쪽 `⌘C`, `⌘V` | 누를 때마다 정확히 한 번 바뀌고 바꾼 직후 첫 글자부터 맞는 언어로 들어감. 대문자로 고정되지 않음. 오른쪽 ⌘를 단축키로 쓸 때는 바뀌지 않음 | `RemoteHardwareKeyboard.swift`, `KeyCodeMap.swift`, `LoneKeyTap.swift`, `SystemHotKey.swift`, `InputInjector.swift` |
+| S4-8 | 외장 키보드 한/영 전환 | **① 확인됨** (2026-12-24, K380, 집 Wi-Fi), 나머지 미확인 | VS Code에서 ① Caps Lock ② 한/영 키(K380은 오른쪽 ⌘) ③ 오른쪽 ⌘ 톡 치기로 각각 다섯 번씩 바꾸며, 누르자마자 `한글`과 `abc`를 번갈아 빠르게 입력. 이어서 오른쪽 `⌘C`, `⌘V` | 누를 때마다 정확히 한 번 바뀌고 바꾼 직후 첫 글자부터 맞는 언어로 들어감. 대문자로 고정되지 않음. 오른쪽 ⌘를 단축키로 쓸 때는 바뀌지 않음 | `RemoteHardwareKeyboard.swift`, `KeyCodeMap.swift`, `LoneKeyTap.swift`, `SystemHotKey.swift`, `InputInjector.swift` |
 | S4-9 | 외장 마우스 | **미확인** (버튼 판정은 자동 테스트 통과) | VS Code에서 ① 버튼을 누른 채 떼지 않고 커서가 옮겨지는지 보기 ② 누른 채 끌어 글자 선택, 두 번 클릭한 채 끌어 단어 선택 ③ 오른쪽 클릭, 가운데 버튼으로 탭 닫기 ④ `⌘`를 누른 채 클릭(정의로 이동)한 뒤 `⌘`를 떼고 클릭 ⑤ 0.5초 넘게 누르고 있기 ⑥ Finder에서 폴더 두 번 클릭 | 떼기 전에 눌리는 순간 바로 반응함. 끌기는 누른 글자부터 선택됨. `⌘`를 뗀 뒤의 클릭은 보통 클릭임. 오래 눌러도 오른쪽 클릭이 되지 않음. 폴더가 열림 | `RemoteMouse.swift`, `MouseButtons.swift`, `InputInjector.swift` |
 | S4.1-1 | 연속 60fps 저지연 인코딩 및 동적 해상도/비트레이트 전환 무교착 | **미확인** | 60fps 스크롤 중 iPad 설정에서 해상도/FPS/비트레이트를 수차례 연속 변경하고 연결 해제·재접속 반복 | 인코더 교착·화면 멈춤 없이 매 전환 후 1초 이내 새 화면 표시, 정지 시 HUD `전송중` 0장 복귀, 인코딩 시간 p50 ≤ 17ms | 4.1단계 (`VideoEncoder.swift`, `ScreenCaptureEngine.swift`, `PipelineRestartCoalescer.swift`) |
 | S4.1-2 | 한글 입력 도중 클릭/방향키/단축키 전환 시 Backspace 미전송 | **미확인** | iPad 화면 키보드로 `"하"` 입력 직후 조합을 끝내지 않고 다른 줄을 클릭한 뒤 `"ㄴ"` 입력 (방향키·단축키 전환도 동일 확인) | 클릭 전 `"하"`가 정상 확정되고, 클릭 후 `"ㄴ"` 입력 시 엉뚱한 위치에 Backspace가 전송되지 않음 | 4.1단계 (`SoftKeyboardIMEProcessor.swift`, `RemoteSoftKeyboard.swift`, `RemoteInputView.swift`) |
@@ -127,17 +135,17 @@
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
-| S5-1 | 256비트 1회용 2분 QR 페어링 · 맥 승인 · 등록 해제 | **미확인** | ① 맥 대시보드에서 [페어링] 버튼 클릭 → 2분 카운트다운 QR 표시 확인 ② iPad로 스캔 → 맥 승인 팝업 수락 → QR 즉시 숨김 및 Keychain 저장 확인 ③ [등록 해제] 클릭 후 iPad 재접속 시도 | ① 2분 초과·재사용 QR 모두 거절 ② 승인 후 256비트 영구 키가 양쪽 Keychain에 저장되고 기존 등록 기기 키는 폐기됨 ③ 등록 해제된 iPad 재접속 즉시 거절 | 5단계 (`PairingSessionManager.swift`, `HostAuthCoordinator.swift`, `HostKeychainStore.swift`, `SavedHost.swift`) |
-| S5-2 | iPad Touch ID / 암호 보호 및 10분 경과 재확인 | **미확인** | ① iPad 앱 완전 종료 후 재실행해 맥북 접속 ② 연결 중 Wi-Fi를 잠깐 껐다 켜 자동 재연결 유도 ③ 앱을 백그라운드에 10분 이상 둔 뒤 복귀해 접속 | ① 최초 실행 시 Touch ID/암호 확인 요구 ② 짧은 끊김 뒤 자동 재연결에는 묻지 않음 ③ 10분 이상 이탈 후 복귀 시 Touch ID/암호 재확인 요구 | 5단계 (`UnlockAndIdlePolicy.swift` `BiometricUnlockPolicy`, `ClientSecureSession.swift`, `SavedHost.swift`, `ClientConnection.swift`) |
+| S5-1 | 256비트 1회용 2분 QR 페어링 · 맥 승인 · 등록 해제 | **미확인** | ① 맥 대시보드에서 [페어링] 버튼 클릭 → 2분 카운트다운 QR 표시 확인 ② iPad로 스캔 → 맥 승인 팝업 수락 → QR 즉시 숨김 및 Keychain 저장 확인 ③ [등록 해제] 클릭 후 iPad 재접속 시도 | ① 2분 초과·재사용 QR 모두 거절 ② 승인 후 256비트 영구 키가 양쪽 Keychain에 저장되고 기존 등록 기기 키는 폐기됨 ③ 등록 해제된 iPad 재접속 즉시 거절 | 5단계 (`PairingSessionManager.swift`, `HostAuthCoordinator.swift`, `HostKeychainStore.swift`, `KeychainStore.swift`) |
+| S5-2 | iPad Touch ID / 암호 보호 및 10분 경과 재확인 | **미확인** | ① iPad 앱 완전 종료 후 재실행해 맥북 접속 ② 연결 중 Wi-Fi를 잠깐 껐다 켜 자동 재연결 유도 ③ 앱을 백그라운드에 10분 이상 둔 뒤 복귀해 접속 | ① 최초 실행 시 Touch ID/암호 확인 요구 ② 짧은 끊김 뒤 자동 재연결에는 묻지 않음 ③ 10분 이상 이탈 후 복귀 시 Touch ID/암호 재확인 요구 | 5단계 (`UnlockAndIdlePolicy.swift` `BiometricUnlockPolicy`, `ClientSecureSession.swift`, `KeychainStore.swift`, `ClientConnection.swift`) |
 | S5-3 | 클립보드 프라이버시 (iPad 수동 전송 · 맥 비밀번호 관리자 제외) | **미확인** | ① iPad에서 문장을 복사만 하고 버튼을 누르지 않음 → 맥 클립보드 미변경 확인 → 상단 클립보드 버튼 클릭 시에만 맥에 반영 확인 ② 맥 1Password/Apple 암호 앱에서 비밀번호 복사 → iPad 클립보드 미전송 확인 | ① iPad → 맥은 버튼 클릭 시에만 전송 ② 맥의 Concealed/Transient 항목은 iPad로 전송되지 않음 | 5단계 (`ClipboardPrivacy.swift`, `ClipboardMonitor.swift`, `ClientClipboardSync.swift`) |
 | S5-4 | 메뉴 막대 접속 표시 · 즉시 끊기 · 30분 무입력 자동 종료 | **미확인** | ① 접속 중 맥 메뉴 막대 "접속 중" 표시 및 클릭 후 [현재 연결 끊기] 동작 확인 ② 설정에서 무입력 종료 시간을 10분 등으로 설정해 무입력 시 자동 종료 및 끄기 동작 확인 | ① 메뉴 막대에 접속 상태가 즉시 표시되고 1클릭으로 종료됨 ② 설정 시간 동안 입력이 없으면 자동 연결 종료 | 5단계 (`BeamHostApp.swift`, `MenuBarStatusView.swift`, `UnlockAndIdlePolicy.swift` `IdleDisconnectTracker`, `HostServer.swift`) |
 | S5-5 | 다른 Wi-Fi 가짜 호스트 인증 실패 시 저장 키 유지 | **미확인** | 타 Wi-Fi(동일 사설 IP 대역)에서 집 Wi-Fi 먼저 시도 실패 또는 오응답 유도 후 Tailscale로 전환해 진짜 맥 접속 확인 | 인증 실패 시 저장된 Keychain 키가 삭제되지 않고 다음 경로(Tailscale)로 넘어가 진짜 맥에 정상 접속됨 | 5단계 (`ClientSecureSession.swift`, `ClientConnection.swift`) |
 | S5-6 | macOS 잠금 화면 원격 해제 불가 확인 (기능 미구현 사유) | **불가 확인됨 (기능 제외)** | macOS 14+ 사용자 공간 `ScreenCaptureKit`은 잠금 화면(`loginwindow`) 캡처 불가, `CGEvent`는 잠금 화면 암호창의 `EnableSecureEventInput`에 의해 차단됨 | 요구사항(8.13)에 따라 "접속 종료 5분 뒤 맥 화면 잠금" 기능은 구현하지 않음(원격 재접속 불가 위험 방지) | 5단계 설계 결정 |
 | S5-7 | 맥 앱 종료 시 입력 해제 및 서버 정리 완료 확인 (S5) | **미확인** | iPad 연결 상태에서 마우스/키를 누른 채 ① 메뉴 막대 [BeamDesk 종료], ② `⌘Q`, ③ 로그아웃을 각각 수행 | 눌린 키·버튼이 맥에 남지 않고 서버 정리(최대 2초)를 마친 뒤 정상 종료됨 | 5.3단계 (`BeamHostApp.swift`, `HostViewModel.swift`, `MenuBarStatusView.swift`, `ConnectionGuards.swift`) |
-| S5-8 | Keychain 업데이트 우선 저장 및 재페어링 유지 확인 (S6) | **미확인** | 기존 등록 상태에서 iPad를 다시 QR 페어링 → 맥·iPad 양쪽 앱을 완전 종료 후 재실행해 자동 등록 상태 확인 | `SecItemUpdate`로 기존 항목이 덮어씌워지며 앱 재실행 후에도 등록이 풀리지 않음 (실패 시 OSStatus 오류 코드 배너 표시, 키 내용 미노출) | 5.3단계 (`HostKeychainStore.swift`, `SavedHost.swift`, `PairingSessionManager.swift` `KeychainUpsertPolicy`) |
+| S5-8 | Keychain 업데이트 우선 저장 및 재페어링 유지 확인 (S6) | **미확인** | 기존 등록 상태에서 iPad를 다시 QR 페어링 → 맥·iPad 양쪽 앱을 완전 종료 후 재실행해 자동 등록 상태 확인 | `SecItemUpdate`로 기존 항목이 덮어씌워지며 앱 재실행 후에도 등록이 풀리지 않음 (실패 시 OSStatus 오류 코드 배너 표시, 키 내용 미노출) | 5.3단계 (`HostKeychainStore.swift`, `KeychainStore.swift`, `KeychainUpsertPolicy.swift`) |
 | S5-9 | 권한 허용 시 대시보드 권한 배너 즉시 갱신 확인 | **미확인** | 손쉬운 사용 또는 화면 기록 권한이 꺼진 상태에서 맥 대시보드를 연 채 시스템 설정에서 권한 허용 | 앱 재시작 없이 2초 이내 권한 안내 배너가 자동으로 갱신·사라짐 | 5.3단계 (`HostViewModel.swift`, `PermissionManager.swift`) |
 | S5-10 | Metal GPU 텍스처 수명 유지 (깜빡임/깨짐 없음) | **미확인** | iPad Air 4에서 60fps 연속 스크롤·고빈도 화면 전환을 5분 이상 유지하며 화면 깨짐·줄무늬·크래시 여부 확인 | `addCompletedHandler`로 GPU 완료 시까지 텍스처·버퍼가 유지되어 아티팩트·크래시 0건 | 5.3단계 (`MetalVideoView.swift`) |
-| S5-11 | iPad HUD 분리 갱신 및 HUD 꺼짐 시 타이머 정지 확인 | **미확인** | ① 상단 HUD를 끈 상태와 켠 상태에서 1분간 동작 비교 ② HomeView 복귀 시 등록됨 배지 정상 표시 확인 | HUD를 켜면 HUD만 갱신되고 끄면 10Hz HUD 타이머가 멈춤, HomeView가 Keychain을 반복 조회하지 않으며 등록/삭제 시 배지가 정상 반영됨 | 5.3단계 (`ClientSession.swift` `ClientHUDState`, `RemoteSessionView.swift`, `HomeView.swift`, `SavedHost.swift`) |
+| S5-11 | iPad HUD 분리 갱신 및 HUD 꺼짐 시 타이머 정지 확인 | **미확인** | ① 상단 HUD를 끈 상태와 켠 상태에서 1분간 동작 비교 ② HomeView 복귀 시 등록됨 배지 정상 표시 확인 | HUD를 켜면 HUD만 갱신되고 끄면 10Hz HUD 타이머가 멈춤, HomeView가 Keychain을 반복 조회하지 않으며 등록/삭제 시 배지가 정상 반영됨 | 5.3단계 (`ClientSession.swift` `ClientHUDState`, `RemoteSessionView.swift`, `HomeView.swift`, `ClientSettingsStore.swift`) |
 | S5-12 | 빌드 버전(커밋/날짜) 표시 및 프로토콜 버전 불일치 안내 (B8) | **미확인** | ① 맥 설정·iPad 설정·HUD에서 `git 커밋 7자리`와 빌드 날짜가 일치하는지 확인 ② 구버전 앱과 접속 시도 시 안내 문구 확인 | ① 양쪽 설정·HUD에 실제 빌드 커밋과 날짜가 표시됨 ② 버전 불일치 시 조용히 무시되지 않고 양쪽에 `"맥과 iPad 앱 버전이 다릅니다. 둘 다 새로 설치하세요"` 표시 | 5.4단계 (`BeamBuildInfo.swift`, `WireProtocol.swift`, `DirectHostTransport.swift`, `DirectClientTransport.swift`, `StreamSettingsView.swift`, `ClientSettingsView.swift`, `RemoteSessionView.swift`) |
 
 ---

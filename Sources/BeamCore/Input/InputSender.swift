@@ -100,7 +100,7 @@ public final class InputRoutePolicy: @unchecked Sendable {
         }
     }
 
-    public func route(for event: InputEvent) -> Route {
+    func route(for event: InputEvent) -> Route {
         lock.withLock {
             switch event {
             case let .mouseDown(button, _, _, _):

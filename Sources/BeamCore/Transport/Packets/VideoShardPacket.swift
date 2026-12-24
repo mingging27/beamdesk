@@ -48,15 +48,15 @@ public struct VideoShardPacket: Sendable, Equatable {
     /// Of a data packet, its position in the frame. Of a parity packet, the group that it can repair.
     public let index: UInt16
     /// How many data packets share a parity packet. The last group of a frame may be smaller.
-    public let groupSize: UInt8
-    public let totalDataShards: UInt16
+    let groupSize: UInt8
+    let totalDataShards: UInt16
     public let width: UInt16
     public let height: UInt16
     public let ackedInputID: UInt32
     public let encodeTimeUs: UInt32
     public let payload: Data
 
-    public static let headerSize = 31
+    static let headerSize = 31
 
     public init(
         of frame: EncodedVideoFrame,

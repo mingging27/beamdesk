@@ -2,56 +2,6 @@ import Foundation
 import Network
 import BeamCore
 
-/// Reads the Mac's current Wi-Fi network signature (interface + default gateway IP + router ARP MAC)
-/// without needing macOS Location Services permission.
-public enum WiFiSignatureReader {
-    public static func currentWiFiSignature(addresses: [NetworkAddressInfo] = NetworkDiscovery.localAddresses()) -> WiFiNetworkSignature? {
-        guard let routeOut = runCommand("/sbin/route", arguments: ["-n", "get", "default"]) else {
-            return nil
-        }
-
-        var gatewayIP: String?
-        var interfaceName: String?
-        for line in routeOut.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("gateway:") {
-                gatewayIP = trimmed.replacingOccurrences(of: "gateway:", with: "").trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("interface:") {
-                interfaceName = trimmed.replacingOccurrences(of: "interface:", with: "").trimmingCharacters(in: .whitespaces)
-            }
-        }
-
-        guard let gw = gatewayIP, !gw.isEmpty,
-              let iface = interfaceName, !iface.isEmpty else {
-            return nil
-        }
-
-        // Only treat non-utun / non-Tailscale LAN interfaces (e.g. en0 Wi-Fi) as Wi-Fi signature
-        let isLAN = addresses.contains { $0.interfaceName == iface && $0.kind == .lan }
-        guard isLAN else { return nil }
-
-        let gatewayMAC = lookupARPMAC(for: gw)
-        return WiFiNetworkSignature(interfaceName: iface, gatewayIP: gw, gatewayMAC: gatewayMAC, ssid: nil)
-    }
-
-    private static func lookupARPMAC(for ip: String) -> String? {
-        guard let out = runCommand("/usr/sbin/arp", arguments: ["-n", ip]) else { return nil }
-        // Example: "? (192.168.35.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]"
-        let tokens = out.split(separator: " ")
-        if let atIdx = tokens.firstIndex(of: "at"), atIdx + 1 < tokens.count {
-            let mac = String(tokens[atIdx + 1]).lowercased()
-            if mac != "(incomplete)" && mac.contains(":") {
-                return mac
-            }
-        }
-        return nil
-    }
-
-    private static func runCommand(_ path: String, arguments: [String]) -> String? {
-        CommandOutput.of(path, arguments).flatMap { String(data: $0, encoding: .utf8) }
-    }
-}
-
 /// Separated macOS `Network.framework` host transport binding ONLY to allowed local addresses
 /// (Tailscale + optional Home Wi-Fi) and verifying local destination IP on every connection.
 public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable {
@@ -239,20 +189,22 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     public func disconnectControl(connectionID: ObjectIdentifier) {
-        guard let connection = forgetTCP(connectionID) else { return }
-        connection.cancel()
-        onControlDisconnected?(connectionID, "맥에서 연결을 닫았습니다.")
+        closeTCP(connectionID, reason: "맥에서 연결을 닫았습니다.")
     }
 
-    private func forgetTCP(_ connectionID: ObjectIdentifier) -> NWConnection? {
-        lock.withLock {
+    /// A connection keeps its socket until it is cancelled, also after the iPad has closed it.
+    private func closeTCP(_ connectionID: ObjectIdentifier, reason: String) {
+        let connection = lock.withLock { () -> NWConnection? in
             tcpDeframers.removeValue(forKey: connectionID)
             authenticatedTCPConnIDs.remove(connectionID)
             return tcpConnections.removeValue(forKey: connectionID)
         }
+        guard let connection else { return }
+        connection.cancel()
+        onControlDisconnected?(connectionID, reason)
     }
 
-    public func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {
+    func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {
         let normalized = HostBindPolicy.stripInterfaceZone(localIP)
         return lock.withLock { allowedByLocalIP[normalized] }
     }
@@ -279,8 +231,8 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             tcpDeframers[connID] = TCPPacketDeframer()
         }
 
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn else { return }
             switch state {
             case .ready:
                 // Verify the Mac's actual local destination IP against allowed bind policy
@@ -296,9 +248,9 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
 
             case let .failed(err):
-                self.cleanupTCP(connID: connID, reason: "TCP 오류: \(err.localizedDescription)")
+                self.closeTCP(connID, reason: "TCP 오류: \(err.localizedDescription)")
             case .cancelled:
-                self.cleanupTCP(connID: connID, reason: "연결이 종료되었습니다.")
+                self.closeTCP(connID, reason: "연결이 종료되었습니다.")
             default:
                 break
             }
@@ -347,19 +299,15 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 }
             }
             if isComplete || error != nil {
-                self.cleanupTCP(connID: connID, reason: "클라이언트 TCP 연결이 종료되었습니다.")
+                self.closeTCP(connID, reason: "클라이언트 TCP 연결이 종료되었습니다.")
                 return
             }
             self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteKey)
         }
     }
 
-    private func cleanupTCP(connID: ObjectIdentifier, reason: String) {
-        if forgetTCP(connID) != nil { onControlDisconnected?(connID, reason) }
-    }
-
-    private func forgetUDP(_ connectionID: ObjectIdentifier) {
-        lock.withLock { _ = udpConnections.removeValue(forKey: connectionID) }
+    private func closeUDP(_ connectionID: ObjectIdentifier) {
+        lock.withLock { udpConnections.removeValue(forKey: connectionID) }?.cancel()
         udpReaper.remove(id: connectionID)
     }
 
@@ -369,21 +317,20 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             udpConnections[udpID] = conn
         }
         udpReaper.register(id: udpID)
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn else { return }
             switch state {
             case .ready:
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
                 let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
                     self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", .warn)
-                    conn.cancel()
-                    self.forgetUDP(udpID)
+                    self.closeUDP(udpID)
                     return
                 }
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             case .failed, .cancelled:
-                self.forgetUDP(udpID)
+                self.closeUDP(udpID)
             default:
                 break
             }
@@ -402,7 +349,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             if error == nil {
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             } else {
-                self.forgetUDP(udpID)
+                self.closeUDP(udpID)
             }
         }
     }

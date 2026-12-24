@@ -17,8 +17,8 @@ public enum GracefulShutdownCoordinator {
             }
             // Not a Task: the cleanup may keep every task thread busy, and the deadline must hold even then.
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) {
-                workTask.cancel()
                 finished.resume(returning: false)
+                workTask.cancel()
             }
         }
     }

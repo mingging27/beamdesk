@@ -32,12 +32,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         let wasAppLimited: Bool
     }
 
-    public static let maxEffectiveRTTMs: Double = 200.0
-    public static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
-    public static let alwaysAllowedMinFrames: Int = 2
+    static let maxEffectiveRTTMs: Double = 200.0
+    static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
+    static let alwaysAllowedMinFrames: Int = 2
 
     private let lock = NSLock()
-    public let linkEstimator: LinkEstimator
+    let linkEstimator: LinkEstimator
     private var targetFPS: Int
     private let ackStallTimeoutSeconds: TimeInterval
     private let recoveryKeyframeIntervalSeconds: TimeInterval
@@ -55,7 +55,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var lastKnownFrameBytes: Int = 0
 
     private var hasPendingFrame: Bool = false
-    private var lastRecoveryKeyframeAt: TimeInterval? = nil
+    private var lastRecoveryKeyframeAt: TimeInterval?
     private var isInAckStallRecovery: Bool = false
 
     public init(
@@ -71,7 +71,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Computes `ceil(clampedBaseRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
-    public static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
+    static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
         let fps = max(1, min(StreamLimits.maxFPS, targetFPS))
         let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, baseRTTMs))
         let framesInRTT = (clampedRTT * Double(fps)) / 1_000.0
@@ -243,15 +243,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    /// Records that a frame was produced/submitted and will be transmitted over UDP.
-    /// Pass `fromPendingEncode: true` when transitioning a frame that was counted via `didBeginEncoding()`.
-    /// If `generation` is provided and does not match `currentPipelineGeneration`, the stale callback is ignored cleanly.
+    /// The frame that was counted by `didBeginEncoding()` is encoded and will now be sent.
+    /// Ignores callbacks from a stale pipeline generation.
     @discardableResult
     public func didSubmitFrame(
         frameID: UInt32,
         wireBytes: Int = 0,
-        fromPendingSlot: Bool = false,
-        fromPendingEncode: Bool = false,
         isRecoveryKeyframe: Bool = false,
         generation: UInt64? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -261,9 +258,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             if let gen = generation, gen != activePipelineGeneration {
                 return false
             }
-            if fromPendingEncode {
-                pendingEncodeCount = max(0, pendingEncodeCount - 1)
-            }
+            pendingEncodeCount = max(0, pendingEncodeCount - 1)
             let effectiveBytes = wireBytes > 0 ? wireBytes : lastKnownFrameBytes
             if wireBytes > 0 {
                 lastKnownFrameBytes = wireBytes
@@ -282,9 +277,6 @@ public final class InFlightFrameController: @unchecked Sendable {
             )
             if frameID > highestSentFrameID {
                 highestSentFrameID = frameID
-            }
-            if fromPendingSlot {
-                hasPendingFrame = false
             }
             if isRecoveryKeyframe {
                 lastRecoveryKeyframeAt = now
@@ -328,9 +320,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
             let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
 
-            var measuredRTT: Double? = nil
-            var ackedSentAt: TimeInterval? = nil
-            var sampleBps: Double? = nil
+            var measuredRTT: Double?
+            var ackedSentAt: TimeInterval?
+            var sampleBps: Double?
             let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
 
             if isCleanDelivery {

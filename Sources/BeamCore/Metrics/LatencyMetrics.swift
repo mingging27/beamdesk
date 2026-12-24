@@ -22,7 +22,7 @@ public struct MeasurementHUDSnapshot: Equatable, Sendable {
     public var pathKind: TransportPathKind = .homeWiFi
     public var rttMs: Double = 0
     public var stallCount: Int = 0
-    public var sessionBytesTotal: UInt64 = 0
+    var sessionBytesTotal: UInt64 = 0
     public var fps: Double = 0
     public var bitrateMbps: Double = 0
     public var codec: VideoCodec = .hevc

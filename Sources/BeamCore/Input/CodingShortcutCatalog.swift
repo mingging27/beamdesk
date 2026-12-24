@@ -11,7 +11,7 @@ public struct CodingShortcutSpec: Equatable, Sendable, Identifiable {
     public let uiKeyInput: String
     public let macKeyCode: UInt16
     public let modifiers: BeamModifiers
-    public let disposition: InterceptDisposition
+    let disposition: InterceptDisposition
     public let systemShortcutFallback: SystemShortcutAction?
 
     public init(

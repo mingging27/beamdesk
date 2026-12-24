@@ -80,7 +80,7 @@ public enum NetworkDiscovery {
     }
 
     /// Tailscale assigns IPv4 addresses in RFC 6598 CGNAT range 100.64.0.0/10 (100.64.x.x - 100.127.x.x).
-    public static func isTailscaleCGNAT(_ ip: String) -> Bool {
+    static func isTailscaleCGNAT(_ ip: String) -> Bool {
         let parts = ip.split(separator: ".").compactMap { Int($0) }
         guard parts.count == 4 else { return false }
         return parts[0] == 100 && parts[1] >= 64 && parts[1] <= 127

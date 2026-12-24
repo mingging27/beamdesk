@@ -15,17 +15,17 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
     public static let defaultReauthBackgroundSeconds: TimeInterval = 600.0 // 10 minutes
     private static let continuousEpoch = ContinuousClock.now
 
-    public static func defaultContinuousTime() -> TimeInterval {
+    static func defaultContinuousTime() -> TimeInterval {
         let elapsed = continuousEpoch.duration(to: ContinuousClock.now)
         return TimeInterval(elapsed.components.seconds) + TimeInterval(elapsed.components.attoseconds) / 1e18
     }
 
     private let lock = NSLock()
-    public let reauthAfterBackgroundSeconds: TimeInterval
-    public let clockSource: ClockSource
+    let reauthAfterBackgroundSeconds: TimeInterval
+    let clockSource: ClockSource
     private let nowProvider: @Sendable () -> TimeInterval
     private var unlocked: Bool = false
-    private var backgroundedAt: TimeInterval? = nil
+    private var backgroundedAt: TimeInterval?
 
     public init(
         reauthAfterBackgroundSeconds: TimeInterval = BiometricUnlockPolicy.defaultReauthBackgroundSeconds,
@@ -61,7 +61,7 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
         }
     }
 
-    public func didEnterBackground(at now: TimeInterval? = nil) {
+    func didEnterBackground(at now: TimeInterval? = nil) {
         let t = now ?? nowProvider()
         lock.withLock {
             if backgroundedAt == nil {
@@ -72,7 +72,7 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
 
     /// Called when app returns to foreground. Returns `true` if the absence exceeded 10 minutes and keys were locked/wiped.
     @discardableResult
-    public func didReturnToForeground(at now: TimeInterval? = nil) -> Bool {
+    func didReturnToForeground(at now: TimeInterval? = nil) -> Bool {
         let t = now ?? nowProvider()
         return lock.withLock {
             guard let bgAt = backgroundedAt else { return false }

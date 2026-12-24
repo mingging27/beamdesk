@@ -91,7 +91,7 @@ final class LoopbackRig {
                 XCTFail("\(what): \(limit)초 안에 되지 않았습니다. 상태 \(connection.status), 기록 \(statuses)", file: file, line: line)
                 return LoopbackNetwork.now - start
             }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            try? await Task.sleep(for: .milliseconds(5))
         }
         return LoopbackNetwork.now - start
     }
@@ -106,7 +106,7 @@ final class LoopbackRig {
     }
 
     func pause(_ seconds: TimeInterval) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        try? await Task.sleep(for: .seconds(seconds))
     }
 }
 

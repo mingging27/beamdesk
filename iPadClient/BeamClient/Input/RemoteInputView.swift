@@ -3,7 +3,7 @@ import UIKit
 import BeamCore
 
 /// Takes what the person does with fingers, a mouse and a keyboard and sends it to the Mac.
-public struct RemoteInputView: UIViewRepresentable {
+struct RemoteInputView: UIViewRepresentable {
     @ObservedObject var session: ClientSession
     let inputMode: InputControlMode
     let naturalScrolling: Bool
@@ -16,7 +16,7 @@ public struct RemoteInputView: UIViewRepresentable {
     @Binding var showSoftKeyboard: Bool
     @Binding var zoomLevel: CGFloat
 
-    public func makeUIView(context: Context) -> RemoteInputSurfaceView {
+    func makeUIView(context: Context) -> RemoteInputSurfaceView {
         let view = RemoteInputSurfaceView()
         // SwiftUI may be updating its views right now and must not be changed until it is done.
         view.onModifiersConsumed = {
@@ -32,7 +32,7 @@ public struct RemoteInputView: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: RemoteInputSurfaceView, context: Context) {
+    func updateUIView(_ uiView: RemoteInputSurfaceView, context: Context) {
         uiView.attach(to: session)
         uiView.inputMode = inputMode
         uiView.naturalScrolling = naturalScrolling
@@ -56,7 +56,7 @@ struct MacPoint {
 
 /// Lies over the picture. What each kind of input does is in `RemoteFingers.swift`, `RemoteMouse.swift`,
 /// `RemoteHardwareKeyboard.swift` and `RemoteSoftKeyboard.swift`.
-public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
+final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     weak var session: ClientSession?
     var onModifiersConsumed: (() -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
@@ -117,10 +117,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        keyKeepAliveTimer?.invalidate()
-    }
-
     func attach(to session: ClientSession) {
         self.session = session
         session.onBeforeNonTextInput = { [weak self] in
@@ -143,11 +139,11 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Events from iPadOS
 
-    public override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { true }
 
-    public override var keyCommands: [UIKeyCommand]? { codingPriorityKeyCommands }
+    override var keyCommands: [UIKeyCommand]? { codingPriorityKeyCommands }
 
-    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         languageKeyTap.somethingElseHappened()
         if mouseChanged(touches, buttons: event?.buttonMask ?? .primary) {
@@ -158,41 +154,41 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
         mouseChanged(touches, buttons: event?.buttonMask ?? .primary)
     }
 
-    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
         mouseChanged(touches, buttons: [])
     }
 
-    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         mouseChanged(touches, buttons: [])
     }
 
-    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if !handleHardwarePressesBegan(presses, eventTimestamp: event?.timestamp) {
             super.pressesBegan(presses, with: event)
         }
     }
 
-    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if !handleHardwarePressRelease(presses) {
             super.pressesEnded(presses, with: event)
         }
     }
 
-    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if !handleHardwarePressRelease(presses) {
             super.pressesCancelled(presses, with: event)
         }
     }
 
     /// Two fingers may enlarge the picture and move it at the same time.
-    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         (gestureRecognizer is UIPinchGestureRecognizer && other is UIPanGestureRecognizer)
             || (gestureRecognizer is UIPanGestureRecognizer && other is UIPinchGestureRecognizer)
     }

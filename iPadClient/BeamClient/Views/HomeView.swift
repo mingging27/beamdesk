@@ -1,14 +1,14 @@
 import SwiftUI
 import BeamCore
 
-public struct HomeView: View {
+struct HomeView: View {
     @ObservedObject var store: ClientSettingsStore
     /// Not observed, or the whole home screen would be drawn again with every change during a connection.
     let session: ClientSession
 
-    @State private var activeHost: SavedHost? = nil
-    @State private var pendingOneTimePairingKey: Data? = nil
-    @State private var editingHost: SavedHost? = nil
+    @State private var activeHost: SavedHost?
+    @State private var pendingOneTimePairingKey: Data?
+    @State private var editingHost: SavedHost?
     @State private var showAddHost: Bool = false
     @State private var showQRQuickAdd: Bool = false
     @State private var showSettings: Bool = false
@@ -17,7 +17,7 @@ public struct HomeView: View {
         GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 18)
     ]
 
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {

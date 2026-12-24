@@ -2,15 +2,15 @@ import SwiftUI
 import BeamCore
 import BeamHostKit
 
-public enum HostSidebarSection: String, CaseIterable, Identifiable {
+enum HostSidebarSection: String, CaseIterable, Identifiable {
     case dashboard = "대시보드"
     case performance = "화질 · 성능"
     case network = "네트워크 · 보안"
     case logs = "활동 로그"
 
-    public var id: String { rawValue }
+    var id: String { rawValue }
 
-    public var icon: String {
+    var icon: String {
         switch self {
         case .dashboard: return "display"
         case .performance: return "gauge.with.dots.needle.67percent"
@@ -20,15 +20,15 @@ public enum HostSidebarSection: String, CaseIterable, Identifiable {
     }
 }
 
-public struct MainHostView: View {
+struct MainHostView: View {
     @ObservedObject var viewModel: HostViewModel
     @State private var selection: HostSidebarSection = .dashboard
 
-    public init(viewModel: HostViewModel) {
+    init(viewModel: HostViewModel) {
         self.viewModel = viewModel
     }
 
-    public var body: some View {
+    var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 // Brand Header

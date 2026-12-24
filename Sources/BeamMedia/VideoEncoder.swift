@@ -23,17 +23,17 @@ public final class VideoEncoder: @unchecked Sendable {
     /// reconfigured or stopped in the meantime.
     public struct Request: @unchecked Sendable {
         /// Nobody writes to it any more, so it may move to the encoder's queue.
-        public let pixelBuffer: CVPixelBuffer
-        public let presentationTime: CMTime
+        let pixelBuffer: CVPixelBuffer
+        let presentationTime: CMTime
         public let ackedInputID: UInt32
-        public let capturedInputIDs: [UInt32]
-        public let forceKeyframe: Bool
-        public let isRecoveryKeyframe: Bool
-        public let rateBudget: EncodeRateBudget?
+        let capturedInputIDs: [UInt32]
+        let forceKeyframe: Bool
+        let isRecoveryKeyframe: Bool
+        let rateBudget: EncodeRateBudget?
         /// Drops the picture when it belongs to another pipeline than the one now configured. nil skips that check.
-        public let pipelineGeneration: UInt64?
-        public let onEncoded: (@Sendable (_ bytes: Int) -> Void)?
-        public let onDropped: (@Sendable () -> Void)?
+        let pipelineGeneration: UInt64?
+        let onEncoded: (@Sendable (_ bytes: Int) -> Void)?
+        let onDropped: (@Sendable () -> Void)?
 
         public init(
             pixelBuffer: CVPixelBuffer,
@@ -89,7 +89,7 @@ public final class VideoEncoder: @unchecked Sendable {
     // Owned EXCLUSIVELY by `encodeQueue` (never touched under `callbackLock` or from VT callbacks)
     private var session: VTCompressionSession?
     private var codec: VideoCodec = .hevc
-    private var width: Int32 = Int32(StreamLimits.codingMinLongEdge)
+    private var width = Int32(StreamLimits.codingMinLongEdge)
     private var height: Int32 = 1080
     private var fps: Int = StreamLimits.maxFPS
     private var bitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps

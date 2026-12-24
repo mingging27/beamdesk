@@ -3,7 +3,7 @@ import Foundation
 /// Splits an encoded video frame into MTU-safe UDP packets and adds one parity packet per group, which replaces any one
 /// lost packet of that group.
 public enum FrameChunker {
-    public static let maxShardPayloadBytes = 1072
+    static let maxShardPayloadBytes = 1072
 
     public static func chunk(
         frame: EncodedVideoFrame,

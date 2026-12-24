@@ -1,11 +1,11 @@
 import SwiftUI
 import BeamCore
 
-public struct DashboardView: View {
+struct DashboardView: View {
     @ObservedObject var viewModel: HostViewModel
-    @State private var copiedTag: String? = nil
+    @State private var copiedTag: String?
 
-    public var body: some View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 heroHeader
@@ -253,6 +253,10 @@ public struct DashboardView: View {
 
                     if let tsIP = viewModel.cachedTailscaleIP {
                         addressLine(label: "Tailscale 주소 (외부 핫스팟)", value: "\(tsIP):\(viewModel.listenPort)", tag: "ts", badgeColor: .green)
+                    } else {
+                        Text("Tailscale 꺼짐 — 밖에서는 접속할 수 없습니다. 맥에서 Tailscale을 켜 주세요.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
                     }
                     if viewModel.allowHomeWiFi {
                         addressLine(label: "집 Wi-Fi 직접 주소", value: "\(viewModel.cachedPreferredLANIP):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)

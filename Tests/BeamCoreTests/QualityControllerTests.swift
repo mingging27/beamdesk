@@ -338,7 +338,8 @@ final class QualityControllerTests: XCTestCase {
                 wireTotal += sz
                 pkts.append((outer, sz))
             }
-            flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, now: t)
+            flow.didBeginEncoding(fromPendingSlot: fromPending)
+            flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, now: t)
             captureTimes[fid] = capturedAt
             for (pkt, sz) in pkts {
                 link.hostToClientUDP.enqueue(pkt, sizeBytes: sz, at: t)
@@ -604,7 +605,8 @@ final class QualityControllerTests: XCTestCase {
                     wireTotal += sz
                     prepared.append((outer, sz))
                 }
-                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, now: t)
+                flow.didBeginEncoding(fromPendingSlot: fromPending)
+                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, now: t)
                 capTimes[fid] = capturedAt
                 let bps = flow.pacingBandwidthBytesPerSec(
                     isCongested: qc.isCurrentlyCongested,

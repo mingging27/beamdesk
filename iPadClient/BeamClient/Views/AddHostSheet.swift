@@ -1,7 +1,7 @@
 import SwiftUI
 import BeamCore
 
-public struct AddHostSheet: View {
+struct AddHostSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: ClientSettingsStore
 
@@ -14,12 +14,12 @@ public struct AddHostSheet: View {
     @State private var portText: String = "\(BeamWire.defaultDirectPort)"
     @State private var connectionMode: ConnectionMode = .auto
 
-    public init(store: ClientSettingsStore, editingHost: SavedHost? = nil) {
+    init(store: ClientSettingsStore, editingHost: SavedHost? = nil) {
         self.store = store
         self.editingHost = editingHost
     }
 
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             Form {
                 Section {

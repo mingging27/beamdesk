@@ -8,7 +8,7 @@ public enum RemoteQuality: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var id: String { rawValue }
 
-    public var maxFPS: Int {
+    var maxFPS: Int {
         switch self {
         case .saver: return 20
         case .standard: return 30
@@ -16,7 +16,7 @@ public enum RemoteQuality: String, Codable, CaseIterable, Identifiable, Sendable
         }
     }
 
-    public var maxBitrateKbps: Int {
+    var maxBitrateKbps: Int {
         switch self {
         case .saver: return 4_000
         case .standard: return 8_000

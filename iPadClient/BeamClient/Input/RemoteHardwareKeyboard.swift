@@ -7,7 +7,7 @@ import BeamCore
 /// - `pressesBegan` / `pressesEnded` / `pressesCancelled` with held-key deduplication
 /// - 0.1s `.common` RunLoop `keyHoldKeepAlive` heartbeats for Mac-side key repeat
 extension RemoteInputSurfaceView {
-    internal func buildCodingKeyCommands() -> [UIKeyCommand] {
+    func buildCodingKeyCommands() -> [UIKeyCommand] {
         var commands: [UIKeyCommand] = []
         for (idx, spec) in CodingShortcutCatalog.all.enumerated() {
             let input: String
@@ -35,7 +35,7 @@ extension RemoteInputSurfaceView {
         return commands
     }
 
-    @objc internal func handleCodingKeyCommand(_ command: UIKeyCommand) {
+    @objc func handleCodingKeyCommand(_ command: UIKeyCommand) {
         guard let idx = command.propertyList as? Int,
               idx >= 0 && idx < CodingShortcutCatalog.all.count else {
             return
@@ -58,7 +58,7 @@ extension RemoteInputSurfaceView {
         useUpStickyModifiers()
     }
 
-    internal func handleHardwarePressesBegan(_ presses: Set<UIPress>, eventTimestamp: TimeInterval?) -> Bool {
+    func handleHardwarePressesBegan(_ presses: Set<UIPress>, eventTimestamp: TimeInterval?) -> Bool {
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
@@ -82,7 +82,7 @@ extension RemoteInputSurfaceView {
         return handled
     }
 
-    internal func handleHardwarePressRelease(_ presses: Set<UIPress>) -> Bool {
+    func handleHardwarePressRelease(_ presses: Set<UIPress>) -> Bool {
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
@@ -109,9 +109,10 @@ extension RemoteInputSurfaceView {
     /// Sends 0.1s `keyHoldKeepAlive` heartbeats on `.common` RunLoop mode so scrolling/tracking never stalls Mac-side key repeat.
     private func ensureKeyKeepAliveTimerRunning() {
         guard keyKeepAliveTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
             // The timer runs on the main run loop, so this closure is already on the main actor.
-            MainActor.assumeIsolated { self?.sendKeyHoldKeepAlives() }
+            MainActor.assumeIsolated { self.sendKeyHoldKeepAlives() }
         }
         RunLoop.main.add(timer, forMode: .common)
         keyKeepAliveTimer = timer

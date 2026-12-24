@@ -2,49 +2,6 @@ import Foundation
 import CryptoKit
 import BeamCore
 
-/// An iPad that scanned the QR code and waits for a click on the Mac.
-public struct PendingPairingRequest: Identifiable, Sendable {
-    public let id = UUID()
-    public let connectionID: ObjectIdentifier
-    public let clientDeviceID: String
-    public let clientDeviceName: String
-    private let answer: OnceContinuation<Bool>
-
-    public init(
-        connectionID: ObjectIdentifier,
-        clientDeviceID: String,
-        clientDeviceName: String,
-        continuation: CheckedContinuation<Bool, Never>
-    ) {
-        self.connectionID = connectionID
-        self.clientDeviceID = clientDeviceID
-        self.clientDeviceName = clientDeviceName
-        self.answer = OnceContinuation(continuation)
-    }
-
-    public func resolve(approved: Bool) {
-        answer.resume(returning: approved)
-    }
-}
-
-public protocol HostServerDelegate: AnyObject, Sendable {
-    func hostServerDidLog(_ message: String, level: BeamLogLevel)
-    func hostServerClientConnected(deviceName: String)
-    func hostServerClientDisconnected(reason: String)
-    func hostServerTelemetryUpdated(_ telemetry: StreamTelemetry)
-    func hostServerDidUpdateConfig(_ config: StreamConfig)
-    func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String)
-    func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?)
-    func hostServerPairingSessionConsumed()
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool
-    func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String)
-    func hostServerDidEncounterVersionMismatch(_ message: String)
-}
-
-public extension HostServerDelegate {
-    func hostServerDidEncounterVersionMismatch(_ message: String) {}
-}
-
 /// Host session orchestrator cleanly separated from `HostTransportLayer`.
 /// - Personal security: 256-bit CSPRNG 2-min single-use QR pairing + Mac approval;
 ///   single Keychain-backed registered device; strict pre-auth isolation (`HostAuthCoordinator`);
@@ -81,7 +38,7 @@ public final class HostServer: @unchecked Sendable {
 
     private let hostID: String
     private let hostName: String
-    internal var streamConfig: StreamConfig = StreamConfig.codingDefault()
+    internal var streamConfig = StreamConfig.codingDefault()
     internal var clientPixelSize: (width: Int, height: Int) = (
         StreamLimits.defaultClientWidthPx,
         StreamLimits.defaultClientHeightPx
@@ -262,7 +219,7 @@ public final class HostServer: @unchecked Sendable {
 
     /// Sends `.disconnect(reason:)` before closing TCP (waiting up to 0.3s for flush) and applies a 10s
     /// reconnect cooldown so iPad does not auto-reconnect after an explicit host disconnect or idle timeout.
-    public func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
+    func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
         let deviceID = authCoordinator.currentActiveClientID
         if recordManualCooldown {
             authCoordinator.recordManualHostDisconnect(deviceID: deviceID)
@@ -683,7 +640,7 @@ public final class HostServer: @unchecked Sendable {
             sendControlMessage(.hostNotice(notice))
         }
         let retry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try? await Task.sleep(for: .seconds(delay))
             if !Task.isCancelled { self?.refreshCapture() }
         }
         stateLock.withLock {
