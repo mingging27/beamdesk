@@ -106,6 +106,11 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
         }
     }
 
+    /// Forgets a frame that was not drawn yet but keeps the one on screen for redraws.
+    public func dropPending() {
+        lock.withLock { pendingSlot = nil }
+    }
+
     public func reset() {
         lock.withLock {
             drawScheduled = false

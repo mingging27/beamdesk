@@ -148,7 +148,6 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     private var authMode: HandshakeAuthMode = .registered
     private var activeAuthKeyData: Data? = nil
     private var e2eeSession: E2EESession? = nil
-    private var autoReconnectSuppressed: Bool = false
     private var keySaveErrorMessage: String? = nil
 
     public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
@@ -157,11 +156,9 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     }
 
     public var currentPhase: Phase { lock.withLock { phase } }
-    public var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
+    internal var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
-    public var hasActiveAuthKey: Bool { lock.withLock { activeAuthKeyData != nil } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
-    public var isAutoReconnectSuppressed: Bool { lock.withLock { autoReconnectSuppressed } }
     public var lastKeySaveError: String? { lock.withLock { keySaveErrorMessage } }
 
     /// Stores the active auth mode and 256-bit key in this single controller before initiating TCP connection.
@@ -169,7 +166,6 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         lock.withLock {
             self.authMode = authMode
             self.activeAuthKeyData = authKeyData
-            self.autoReconnectSuppressed = false
         }
     }
 
@@ -177,44 +173,6 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         lock.withLock {
             self.activeAuthKeyData = nil
         }
-    }
-
-    /// Called when the host explicitly sends `.disconnect(reason:)` or `.authError` (e.g. "맥에서 연결을 끊었습니다").
-    /// Suppresses automatic reconnects until the user initiates a new connection manually.
-    public func handleHostRejectionOrDisconnect(reason: String) {
-        lock.withLock {
-            self.autoReconnectSuppressed = true
-            self.e2eeSession = nil
-            self.phase = .failedKeepStoredKey(reason)
-        }
-        authCoordinator.reset()
-        transport.disconnect()
-    }
-
-    /// Evaluates whether an unexpected TCP close should trigger automatic reconnect.
-    public func shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: Bool, userRequestedDisconnect: Bool) -> Bool {
-        guard autoReconnectSettingEnabled, !userRequestedDisconnect else { return false }
-        return lock.withLock { !autoReconnectSuppressed }
-    }
-
-    /// Called when the iPad app returns to foreground. If absence exceeded the biometric lock window (10 min),
-    /// disconnects any live connection, clears transient session/key state, suppresses auto-reconnect, and returns `true`.
-    @discardableResult
-    public func handleForegroundReturn(unlockPolicy: BiometricUnlockPolicy) -> Bool {
-        guard unlockPolicy.didReturnToForeground() else { return false }
-        let shouldDisconnect: Bool = lock.withLock {
-            let hadSession = (phase != .idle) || (e2eeSession != nil)
-            self.autoReconnectSuppressed = true
-            self.e2eeSession = nil
-            self.activeAuthKeyData = nil
-            self.phase = .idle
-            return hadSession
-        }
-        authCoordinator.reset()
-        if shouldDisconnect {
-            transport.disconnect()
-        }
-        return true
     }
 
     /// Starts a fresh mutual-auth handshake over TCP using credentials previously stored via `configureCredentials`.
@@ -240,7 +198,6 @@ public final class ClientSecureSessionController: @unchecked Sendable {
             self.authMode = authMode
             self.activeAuthKeyData = authKeyData
             self.e2eeSession = nil
-            self.autoReconnectSuppressed = false
             self.phase = .awaitingServerHello
         }
         if let json = try? JSONEncoder().encode(hello) {
@@ -352,10 +309,12 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 
-    /// Decrypts a received `.encryptedControl` payload with the active E2EE session.
-    public func decryptControl(_ ciphertext: Data) -> Data? {
+    /// Decrypts and decodes a received `.encryptedControl` payload. Returns `nil` for anything the Mac did not send.
+    public func decryptControlMessage(_ ciphertext: Data) -> ControlMessage? {
         let session = lock.withLock { e2eeSession }
-        return try? session?.decryptControl(ciphertext)
+        guard let plaintext = try? session?.decryptControl(ciphertext),
+              plaintext.first == InnerPayloadType.controlJSON.rawValue else { return nil }
+        return try? ControlMessage.decodeJSON(plaintext.dropFirst())
     }
 
     /// Resets transient handshake/session state WITHOUT touching `keyStore`.

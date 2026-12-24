@@ -30,7 +30,6 @@ public struct ClientSettingsView: View {
                 Section("측정 HUD & 동기화") {
                     Toggle("화면 상단 측정 HUD 표시", isOn: $store.showMeasurementHUD)
                     Toggle("맥북 → iPad 클립보드 자동 수신 (iPad → 맥북은 버튼으로만 전송)", isOn: $store.autoClipboardSync)
-                    Toggle("네트워크 전환 시 자동 재연결", isOn: $store.autoReconnect)
                 }
 
                 Section("보안 정보") {

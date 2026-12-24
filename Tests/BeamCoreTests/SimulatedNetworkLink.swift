@@ -191,16 +191,13 @@ public final class SimulatedNetworkLink {
 
 /// Protocol-conforming fake `ClientTransportLayer` backed by `SimulatedNetworkLink` for deterministic testing.
 public final class FakeClientTransport: ClientTransportLayer, @unchecked Sendable {
-    public var onTCPReady: (@Sendable () -> Void)?
-    public var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
-    public var onTCPClosed: (@Sendable (String) -> Void)?
-    public var onUDPReady: (@Sendable () -> Void)?
+    public var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-    public var onUDPFailed: (@Sendable (String) -> Void)?
     public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
 
     private let link: SimulatedNetworkLink
     private var nowProvider: () -> TimeInterval
+    private var currentLink: ClientLinkID = 0
     public private(set) var isConnected: Bool = false
     public private(set) var isUDPStarted: Bool = false
 
@@ -209,14 +206,14 @@ public final class FakeClientTransport: ClientTransportLayer, @unchecked Sendabl
         self.nowProvider = nowProvider
     }
 
-    public func connect(address: String, port: UInt16, timeoutSeconds: Int) {
+    public func connect(link: ClientLinkID, address: String, port: UInt16) {
+        currentLink = link
         isConnected = true
-        onTCPReady?()
+        onEvent?(link, .tcpReady)
     }
 
     public func startUDP(address: String, port: UInt16) {
         isUDPStarted = true
-        onUDPReady?()
     }
 
     public func disconnect() {
@@ -239,7 +236,7 @@ public final class FakeClientTransport: ClientTransportLayer, @unchecked Sendabl
     public func pumpIncoming(upTo now: TimeInterval) {
         for pkt in link.hostToClientTCP.drainArrivals(upTo: now) {
             onBytesTransferred?(pkt.sizeBytes, 0)
-            onTCPPacket?(pkt.packet)
+            onEvent?(currentLink, .tcpPacket(pkt.packet))
         }
         for pkt in link.hostToClientUDP.drainArrivals(upTo: now) {
             onBytesTransferred?(pkt.sizeBytes, 0)

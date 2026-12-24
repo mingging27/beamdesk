@@ -240,6 +240,20 @@ final class FlowControlTests: XCTestCase {
 
     // MARK: - 8. Coalescing Draw Gate (Max 1 Pending Draw, Always Latest Frame)
 
+    func testDroppingThePendingFrameKeepsThePictureOnScreenRedrawable() {
+        let gate = CoalescingDrawGate<String>()
+        _ = gate.submit(payload: "shown", frameID: 1, hostTimestampUs: 0, ackedInputID: 0)
+        XCTAssertEqual(gate.consumeForDraw().freshSlot?.payload, "shown")
+        _ = gate.submit(payload: "from the old session", frameID: 2, hostTimestampUs: 0, ackedInputID: 0)
+
+        gate.dropPending()
+
+        let draw = gate.consumeForDraw()
+        XCTAssertNil(draw.freshSlot, "이전 세션의 프레임을 새 세션의 회신으로 세면 안 됩니다.")
+        XCTAssertEqual(draw.fallbackPayload, "shown", "재연결하는 동안에도 마지막 화면을 다시 그릴 수 있어야 합니다.")
+        XCTAssertTrue(gate.submit(payload: "new", frameID: 1, hostTimestampUs: 0, ackedInputID: 0).shouldScheduleDraw)
+    }
+
     func testCoalescingDrawGateLimitsPendingDrawToOneAndPreservesClickID() {
         let gate = CoalescingDrawGate<String>()
 
@@ -451,7 +465,7 @@ final class FlowControlTests: XCTestCase {
             }
         }
 
-        transport.connect(address: "100.64.0.1", port: BeamWire.defaultDirectPort, timeoutSeconds: 3)
+        transport.connect(link: 1, address: "100.64.0.1", port: BeamWire.defaultDirectPort)
         transport.startUDP(address: "100.64.0.1", port: BeamWire.defaultDirectPort)
 
         // Client sends UDP ACK -> Host receives via link

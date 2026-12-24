@@ -1,0 +1,218 @@
+import Foundation
+
+/// Carries out what `ClientLinkMachine` decides: drives the sockets, the login handshake and the UDP check, and
+/// reports back what happened.
+@MainActor
+public final class ClientConnection {
+    public nonisolated let transport: any ClientTransportLayer
+    public nonisolated let secureSession: ClientSecureSessionController
+
+    public private(set) var status: ClientLinkMachine.Status = .idle
+    public var onStatusChanged: ((ClientLinkMachine.Status) -> Void)?
+    /// Called before every login, so nothing of the previous session is left when the first packet arrives.
+    public var onSessionReset: (() -> Void)?
+    /// Every message of the logged-in Mac except `.disconnect`, which only shows up as a status.
+    public var onControlMessage: ((ControlMessage) -> Void)?
+    /// The permanent key that the Mac hands out once after pairing.
+    public var onDeviceKeyGranted: ((Data) -> Void)?
+
+    private let unlockPolicy: BiometricUnlockPolicy
+    private let deviceName: String
+    private var machine = ClientLinkMachine()
+    private var network = NetworkSnapshot(localAddresses: [], hasTailscaleAddress: false)
+    private var hostID = UUID()
+    private var clientDeviceID = ""
+    private var probeNonce: UInt64 = 0
+    private var ticker: DispatchSourceTimer?
+    private nonisolated let lastHeard = LastHeard()
+
+    public init(
+        transport: any ClientTransportLayer,
+        keyStore: any ClientDeviceKeyStorage,
+        unlockPolicy: BiometricUnlockPolicy,
+        deviceName: String
+    ) {
+        self.transport = transport
+        self.secureSession = ClientSecureSessionController(transport: transport, keyStore: keyStore)
+        self.unlockPolicy = unlockPolicy
+        self.deviceName = deviceName
+        transport.onEvent = { [weak self] link, event in
+            onMainQueue { [weak self] in self?.received(event, on: link) }
+        }
+    }
+
+    // MARK: - What the app asks for
+
+    public func connect(to target: ConnectTarget, hostID: UUID, clientDeviceID: String, authKey: Data) {
+        self.hostID = hostID
+        self.clientDeviceID = clientDeviceID
+        secureSession.configureCredentials(authMode: target.isPairing ? .pairing : .registered, authKeyData: authKey)
+        handle(.start(target, network))
+    }
+
+    /// Ends the session for good. The Mac is told, so that it does not wait for the iPad to come back.
+    public func stop() {
+        if status != .idle {
+            send(.disconnect(reason: "iPad에서 연결을 종료했습니다."))
+        }
+        handle(.stop)
+    }
+
+    public func networkChanged(_ network: NetworkSnapshot) {
+        self.network = network
+        handle(.networkChanged(network))
+    }
+
+    public func enteredBackground() {
+        unlockPolicy.didEnterBackground()
+        handle(.enteredBackground)
+    }
+
+    /// Returns `true` when the iPad was away for so long that Touch ID has to come first. The connection is closed
+    /// and the key forgotten by then.
+    public func returnedToForeground() -> Bool {
+        guard !unlockPolicy.didReturnToForeground() else {
+            handle(.stop)
+            secureSession.clearCachedAuthKey()
+            return true
+        }
+        handle(.returnedToForeground)
+        return false
+    }
+
+    public func send(_ message: ControlMessage) {
+        guard let inner = try? message.encodeInner() else { return }
+        secureSession.sendEncryptedControl(inner)
+    }
+
+    /// Call for every datagram that could be decrypted: only the paired Mac can produce one.
+    public nonisolated func heardFromMac(at now: TimeInterval) {
+        lastHeard.time = now
+    }
+
+    public nonisolated func udpProbeAnswered(nonce: UInt64) {
+        onMainQueue { [weak self] in
+            guard let self, nonce == self.probeNonce else { return }
+            self.handle(.udpAnswered(self.machine.currentLink))
+        }
+    }
+
+    // MARK: - Running the state machine
+
+    private func handle(_ event: ClientLinkMachine.Event) {
+        for action in machine.handle(event, at: ProcessInfo.processInfo.systemUptime) {
+            perform(action)
+        }
+        updateTicker()
+        if machine.status != status {
+            status = machine.status
+            onStatusChanged?(status)
+        }
+    }
+
+    private func perform(_ action: ClientLinkMachine.Action) {
+        switch action {
+        case let .open(link, route):
+            lastHeard.time = nil
+            transport.connect(link: link, address: route.address, port: route.port)
+        case .close:
+            transport.disconnect()
+            secureSession.reset()
+        case .beginHandshake:
+            onSessionReset?()
+            secureSession.beginHandshake(clientDeviceID: clientDeviceID)
+        case let .startUDP(route):
+            probeNonce = E2EESession.randomNonZeroUInt64()
+            transport.startUDP(address: route.address, port: route.port)
+        case .sendUDPProbe:
+            secureSession.sendEncryptedUDP(UDPProbeCodec.encodeProbe(nonce: probeNonce))
+        case .pauseStream, .resumeStream:
+            break
+        }
+    }
+
+    private func updateTicker() {
+        let isNeeded: Bool
+        switch machine.status {
+        case .idle, .failed: isNeeded = false
+        default: isNeeded = true
+        }
+        guard isNeeded != (ticker != nil) else { return }
+        ticker?.cancel()
+        ticker = nil
+        guard isNeeded else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.handle(.tick(lastHeardAt: self.lastHeard.time))
+            }
+        }
+        ticker = timer
+        timer.resume()
+    }
+
+    // MARK: - What arrives
+
+    private func received(_ event: ClientTransportEvent, on link: ClientLinkID) {
+        switch event {
+        case .tcpReady:
+            handle(.tcpReady(link))
+        case let .tcpPacket(packet):
+            if link == machine.currentLink { received(packet, on: link) }
+        case let .tcpClosed(reason), let .udpFailed(reason):
+            handle(.routeFailed(link, .unreachable(reason)))
+        case .versionMismatch:
+            handle(.routeFailed(link, .versionMismatch))
+        }
+    }
+
+    private func received(_ packet: OuterPacket, on link: ClientLinkID) {
+        switch packet.type {
+        case .serverHello:
+            guard secureSession.currentPhase == .awaitingServerHello else { return }
+            switch secureSession.handleServerHello(packet.payload, clientDeviceName: deviceName) {
+            case .sentAuthConfirm:
+                handle(.hostProved(link))
+            case let .abortedKeepStoredKey(reason):
+                handle(.routeFailed(link, .notOurMac(reason)))
+            }
+        case .authError:
+            // Not encrypted, so it means nothing once the session is.
+            guard !secureSession.isAuthenticated else { return }
+            handle(.routeFailed(link, .refused(String(decoding: packet.payload.prefix(500), as: UTF8.self))))
+        case .encryptedControl:
+            guard let message = secureSession.decryptControlMessage(packet.payload) else { return }
+            received(message, on: link)
+        default:
+            break
+        }
+    }
+
+    private func received(_ message: ControlMessage, on link: ClientLinkID) {
+        switch message {
+        case let .hostInfo(_, _, _, _, _, _, _, grantedKey):
+            if let key = secureSession.confirmHostInfoAuthenticated(hostID: hostID, grantedDeviceKey: grantedKey) {
+                onDeviceKeyGranted?(key)
+            }
+            onControlMessage?(message)
+            handle(.sessionAccepted(link))
+        case let .disconnect(reason):
+            handle(.hostEndedSession(link, reason: reason))
+        default:
+            onControlMessage?(message)
+        }
+    }
+}
+
+/// Written on the UDP queue and read on the main one.
+private final class LastHeard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: TimeInterval?
+
+    var time: TimeInterval? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}

@@ -120,36 +120,48 @@ final class SessionLifecycleTests: XCTestCase {
             return XCTFail("10초가 지난 뒤 사용자가 수동으로 다시 연결하면 성공해야 합니다 (실제: \(afterCooldown)).")
         }
 
-        // 4. Verify client-side auto-reconnect stops on host rejection/disconnect, but stays active on unexpected network drop
-        final class NoopTransport: ClientTransportLayer, @unchecked Sendable {
-            var onTCPReady: (@Sendable () -> Void)?
-            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
-            var onTCPClosed: (@Sendable (String) -> Void)?
-            var onUDPReady: (@Sendable () -> Void)?
-            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-            var onUDPFailed: (@Sendable (String) -> Void)?
-            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
-            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
-            func startUDP(address: String, port: UInt16) {}
-            func disconnect() {}
-            func sendTCP(_ packet: OuterPacket) {}
-            func sendUDP(_ packet: OuterPacket) {}
+        // 4. The iPad reopens a connection that dropped, but not one that the Mac ended or refused.
+        let target = ConnectTarget(directHost: "", tailscaleHost: "100.90.1.2", port: BeamWire.defaultDirectPort)
+        let network = NetworkSnapshot(isMetered: true, localAddresses: ["172.20.10.3"], hasTailscaleAddress: true)
+        func connectedMachine() -> ClientLinkMachine {
+            var machine = ClientLinkMachine()
+            _ = machine.handle(.start(target, network), at: 0)
+            for event: ClientLinkMachine.Event in [.tcpReady(1), .hostProved(1), .sessionAccepted(1), .udpAnswered(1)] {
+                _ = machine.handle(event, at: 0)
+            }
+            XCTAssertEqual(machine.status, .connected(.tailscale))
+            return machine
         }
-        final class NoopKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
-            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {}
-            func deleteDeviceKey(for hostID: UUID) {}
+        func opensAgain(_ machine: inout ClientLinkMachine) -> Bool {
+            (0..<600).contains { tick in
+                machine.handle(.tick(lastHeardAt: nil), at: 1 + Double(tick) * 0.1).contains {
+                    if case .open = $0 { return true }
+                    return false
+                }
+            }
         }
-        let clientCtrl = ClientSecureSessionController(transport: NoopTransport(), keyStore: NoopKeyStore())
-        _ = clientCtrl.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered, authKeyData: key.raw)
-        XCTAssertTrue(clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false))
-        clientCtrl.handleHostRejectionOrDisconnect(reason: "맥에서 연결을 끊었습니다")
-        XCTAssertFalse(
-            clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false),
-            "맥의 연결 종료 또는 거절을 받으면 iPad는 자동 재연결을 멈춰야 합니다."
-        )
-        // Starting a fresh manual connection re-enables auto-reconnect for future unexpected drops
-        _ = clientCtrl.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered, authKeyData: key.raw)
-        XCTAssertTrue(clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false))
+
+        var dropped = connectedMachine()
+        let reopening = dropped.handle(.routeFailed(1, .unreachable("끊김")), at: 0.5)
+        XCTAssertTrue(reopening.contains(.open(2, ConnectRoute(address: "100.90.1.2", port: BeamWire.defaultDirectPort, pathKind: .tailscale))))
+
+        var ended = connectedMachine()
+        _ = ended.handle(.hostEndedSession(1, reason: "맥에서 연결을 끊었습니다"), at: 0.5)
+        XCTAssertFalse(opensAgain(&ended), "맥의 연결 종료를 받으면 iPad는 자동 재연결을 멈춰야 합니다.")
+
+        var refused = ClientLinkMachine()
+        _ = refused.handle(.start(target, network), at: 0)
+        _ = refused.handle(.tcpReady(1), at: 0)
+        _ = refused.handle(.routeFailed(1, .refused("맥에서 연결을 끊었습니다")), at: 0.5)
+        XCTAssertFalse(opensAgain(&refused), "맥의 거절을 받으면 iPad는 자동 재연결을 멈춰야 합니다.")
+
+        // Starting a fresh manual connection re-enables auto-reconnect for future unexpected drops.
+        let manual = ended.handle(.start(target, network), at: 70)
+        XCTAssertEqual(manual.count, 1)
+        for event: ClientLinkMachine.Event in [.tcpReady(2), .hostProved(2), .sessionAccepted(2), .udpAnswered(2)] {
+            _ = ended.handle(event, at: 70)
+        }
+        XCTAssertFalse(ended.handle(.routeFailed(2, .unreachable("끊김")), at: 71).isEmpty)
     }
 
     // MARK: - S3: Disconnect before approval MUST NOT register new key, revoke old key, or leave a dead active session
@@ -242,97 +254,34 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(expiredApproval, [slowID], "승인 대기는 최대 60초 뒤 만료되어야 합니다.")
     }
 
-    // MARK: - S4: BiometricUnlockPolicy must use sleep-inclusive ContinuousClock & disconnect active session after >= 10 min
+    // MARK: - S4: BiometricUnlockPolicy must use sleep-inclusive ContinuousClock and lock after >= 10 min
+    // That the live connection is really closed is checked in
+    // ReconnectTests.testAfterTenMinutesAwayTheConnectionIsClosedUntilTouchID.
 
-    func testS4BiometricPolicyUsesSleepInclusiveClockAndDisconnectsActiveSessionAfter10MinAbsence() {
-        final class RecordingTransport: ClientTransportLayer, @unchecked Sendable {
-            var onTCPReady: (@Sendable () -> Void)?
-            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
-            var onTCPClosed: (@Sendable (String) -> Void)?
-            var onUDPReady: (@Sendable () -> Void)?
-            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-            var onUDPFailed: (@Sendable (String) -> Void)?
-            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
-            private let lock = NSLock()
-            private var _disconnectCount = 0
-            var disconnectCount: Int { lock.withLock { _disconnectCount } }
-            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
-            func startUDP(address: String, port: UInt16) {}
-            func disconnect() { lock.withLock { _disconnectCount += 1 } }
-            func sendTCP(_ packet: OuterPacket) {}
-            func sendUDP(_ packet: OuterPacket) {}
-        }
-        final class MemKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
-            private let lock = NSLock()
-            private var map: [UUID: String] = [:]
-            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) { lock.withLock { map[hostID] = keyBase64URL } }
-            func deleteDeviceKey(for hostID: UUID) { lock.withLock { _ = map.removeValue(forKey: hostID) } }
-        }
-
+    func testS4BiometricPolicyUsesSleepInclusiveClockAndLocksAfter10MinAbsence() {
         // 1. Verify the app's default BiometricUnlockPolicy uses ContinuousClock (ticks during iPad sleep), NOT systemUptime!
         let defaultPolicy = BiometricUnlockPolicy()
         XCTAssertEqual(defaultPolicy.clockSource, .continuousClock, "앱 기본 시계는 잠자는 동안에도 흐르는 ContinuousClock이어야 합니다.")
 
         // 2. Verify injected clock drives background/foreground checks without passing explicit `now:`
-        final class FakeClock: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: TimeInterval = 1_000.0
-            func read() -> TimeInterval { lock.withLock { value } }
-            func set(_ v: TimeInterval) { lock.withLock { value = v } }
-        }
-        let clock = FakeClock()
-        let policy = BiometricUnlockPolicy(reauthAfterBackgroundSeconds: 600.0) {
-            clock.read()
-        }
+        let clock = TestClock()
+        let policy = BiometricUnlockPolicy(reauthAfterBackgroundSeconds: 600.0) { clock.now }
         XCTAssertEqual(policy.clockSource, .injected)
         XCTAssertTrue(policy.requiresAuthentication())
-
-        let key = PairingKeyCodec.generate256BitKey()
-        let hostID = UUID()
-        let keyStore = MemKeyStore()
-        keyStore.saveDeviceKey(key.base64URL, for: hostID)
-
-        let host = HostAuthCoordinator(
-            hostID: hostID.uuidString,
-            registeredDevice: RegisteredDevice(id: "ipad-s4", name: "iPad", authKeyBase64URL: key.base64URL)
-        )
-        let transport = RecordingTransport()
-        let secureSession = ClientSecureSessionController(transport: transport, keyStore: keyStore)
-        let conn = DummyConn()
-        let connID = ObjectIdentifier(conn)
-        host.onTCPConnected(connID: connID, now: 1.0)
-
-        let hello = secureSession.beginHandshake(clientDeviceID: "ipad-s4", authMode: .registered, authKeyData: key.raw)
-        guard case let .sendServerHello(sh) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.60", connID: connID),
-              let shData = try? JSONEncoder().encode(sh),
-              case .sentAuthConfirm = secureSession.handleServerHello(shData, clientDeviceName: "iPad") else {
-            return XCTFail("Expected handshake to succeed")
-        }
-        _ = secureSession.confirmHostInfoAuthenticated(hostID: hostID, grantedDeviceKey: nil)
         policy.markUnlocked()
-        XCTAssertTrue(secureSession.isAuthenticated)
         XCTAssertFalse(policy.requiresAuthentication())
 
-        // Short background (< 10 min): keeps active session alive
+        // Short background (< 10 min)
         policy.didEnterBackground()
-        clock.set(1_500.0) // +500s
-        let shortReauth = secureSession.handleForegroundReturn(unlockPolicy: policy)
-        XCTAssertFalse(shortReauth, "10분 미만 자리 비움에서는 재인증이 필요 없어야 합니다.")
-        XCTAssertTrue(secureSession.isAuthenticated)
-        XCTAssertEqual(transport.disconnectCount, 0)
+        clock.advance(by: 500)
+        XCTAssertFalse(policy.didReturnToForeground(), "10분 미만 자리 비움에서는 재인증이 필요 없어야 합니다.")
+        XCTAssertFalse(policy.requiresAuthentication())
 
-        // Long sleep/background (>= 10 min): MUST disconnect live session and require Touch ID again!
+        // Long sleep/background (>= 10 min)
         policy.didEnterBackground()
-        clock.set(2_200.0) // +700s (simulated iPad sleep)
-        let longReauth = secureSession.handleForegroundReturn(unlockPolicy: policy)
-        XCTAssertTrue(longReauth, "10분 이상 자리 비움(잠자기 포함) 후 복귀 시 재인증이 필요합니다.")
+        clock.advance(by: 700) // simulated iPad sleep
+        XCTAssertTrue(policy.didReturnToForeground(), "10분 이상 자리 비움(잠자기 포함) 후 복귀 시 재인증이 필요합니다.")
         XCTAssertTrue(policy.requiresAuthentication())
-        XCTAssertFalse(secureSession.isAuthenticated, "10분 이상 지난 뒤 살아 있던 기존 연결은 반드시 끊어야 합니다.")
-        XCTAssertEqual(transport.disconnectCount, 1, "기존 TCP/UDP 연결을 실제로 끊어야 합니다.")
-        XCTAssertFalse(
-            secureSession.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false),
-            "재인증 대기 상태에서 자동 재연결로 우회하면 안 됩니다."
-        )
     }
 
     // MARK: - S5: Graceful termination waits for input release + server stop (bounded by 2s timeout)
@@ -406,24 +355,10 @@ final class SessionLifecycleTests: XCTestCase {
             }
             func deleteDeviceKey(for hostID: UUID) {}
         }
-        final class StubTransport: ClientTransportLayer, @unchecked Sendable {
-            var onTCPReady: (@Sendable () -> Void)?
-            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
-            var onTCPClosed: (@Sendable (String) -> Void)?
-            var onUDPReady: (@Sendable () -> Void)?
-            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-            var onUDPFailed: (@Sendable (String) -> Void)?
-            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
-            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
-            func startUDP(address: String, port: UInt16) {}
-            func disconnect() {}
-            func sendTCP(_ packet: OuterPacket) {}
-            func sendUDP(_ packet: OuterPacket) {}
-        }
 
         let host = HostAuthCoordinator(hostID: "mac-s6")
         let qr = host.pairingManager.beginPairing()
-        let client = ClientSecureSessionController(transport: StubTransport(), keyStore: FailingKeyStore())
+        let client = ClientSecureSessionController(transport: RecordingClientTransport(), keyStore: FailingKeyStore())
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
         host.onTCPConnected(connID: connID)

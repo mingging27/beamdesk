@@ -13,7 +13,7 @@
 		AA0000040000000000000001 /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* MetalVideoView.swift */; };
 		AA0000060000000000000001 /* AudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* AudioDecoder.swift */; };
 		AA0000070000000000000001 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* ClientSession.swift */; };
-		AA0000150000000000000001 /* ClientConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000001 /* ClientConnection.swift */; };
+		AA0000150000000000000001 /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000001 /* NetworkWatcher.swift */; };
 		AA0000160000000000000001 /* ClientClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000001 /* ClientClipboardSync.swift */; };
 		AA0000140000000000000001 /* DirectClientTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000001 /* DirectClientTransport.swift */; };
 		AA0000080000000000000001 /* RemoteInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* RemoteInputView.swift */; };
@@ -44,7 +44,7 @@
 		BB0000130000000000000001 /* ClientSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSettingsView.swift; sourceTree = "<group>"; };
 		BB0000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000150000000000000001 /* DirectClientTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectClientTransport.swift; sourceTree = "<group>"; };
-		BB0000160000000000000001 /* ClientConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientConnection.swift; sourceTree = "<group>"; };
+		BB0000160000000000000001 /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatcher.swift; sourceTree = "<group>"; };
 		BB0000170000000000000001 /* ClientClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientClipboardSync.swift; sourceTree = "<group>"; };
 		BB0000180000000000000001 /* RemoteHardwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHardwareKeyboard.swift; sourceTree = "<group>"; };
 		BB0000190000000000000001 /* RemoteSoftKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSoftKeyboard.swift; sourceTree = "<group>"; };
@@ -115,7 +115,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000070000000000000001 /* ClientSession.swift */,
-				BB0000160000000000000001 /* ClientConnection.swift */,
+				BB0000160000000000000001 /* NetworkWatcher.swift */,
 				BB0000170000000000000001 /* ClientClipboardSync.swift */,
 				BB0000150000000000000001 /* DirectClientTransport.swift */,
 			);
@@ -245,7 +245,7 @@
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
 				AA0000060000000000000001 /* AudioDecoder.swift in Sources */,
 				AA0000070000000000000001 /* ClientSession.swift in Sources */,
-				AA0000150000000000000001 /* ClientConnection.swift in Sources */,
+				AA0000150000000000000001 /* NetworkWatcher.swift in Sources */,
 				AA0000160000000000000001 /* ClientClipboardSync.swift in Sources */,
 				AA0000140000000000000001 /* DirectClientTransport.swift in Sources */,
 				AA0000080000000000000001 /* RemoteInputView.swift in Sources */,

@@ -223,7 +223,6 @@ public final class ClientSettingsStore: ObservableObject {
     @Published public var trackpadSensitivity: Double { didSet { UserDefaults.standard.set(trackpadSensitivity, forKey: Keys.trackpadSens) } }
     @Published public var hapticsEnabled: Bool { didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) } }
     @Published public var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
-    @Published public var autoReconnect: Bool { didSet { UserDefaults.standard.set(autoReconnect, forKey: Keys.autoReconnect) } }
     @Published public var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
     @Published private var registeredKeyHostIDs: Set<UUID> = []
 
@@ -237,7 +236,6 @@ public final class ClientSettingsStore: ObservableObject {
         static let trackpadSens = "beamdesk.ipad.trackpadSens"
         static let haptics = "beamdesk.ipad.haptics"
         static let autoClipboard = "beamdesk.ipad.autoClipboard"
-        static let autoReconnect = "beamdesk.ipad.autoReconnect"
         static let showHUD = "beamdesk.ipad.showMeasurementHUD"
     }
 
@@ -264,7 +262,6 @@ public final class ClientSettingsStore: ObservableObject {
         self.trackpadSensitivity = ud.object(forKey: Keys.trackpadSens) as? Double ?? 1.4
         self.hapticsEnabled = ud.object(forKey: Keys.haptics) as? Bool ?? true
         self.autoClipboardSync = ud.object(forKey: Keys.autoClipboard) as? Bool ?? true
-        self.autoReconnect = ud.object(forKey: Keys.autoReconnect) as? Bool ?? true
         self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
         // Query Keychain metadata ONCE at startup instead of on every SwiftUI body evaluation.
         self.registeredKeyHostIDs = Set(self.hosts.compactMap { KeychainStore.hasStoredDeviceKey(for: $0.id) ? $0.id : nil })

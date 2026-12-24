@@ -212,27 +212,29 @@ public final class SerializedControlSender: @unchecked Sendable {
     }
 }
 
+public enum ClientTransportEvent: Sendable, Equatable {
+    case tcpReady
+    case tcpPacket(OuterPacket)
+    /// Sent at most once per link: the connection failed, was closed, or could not reach the Mac.
+    case tcpClosed(reason: String)
+    case udpFailed(reason: String)
+    /// The other side runs a different protocol version, so nothing it sends can be understood.
+    case versionMismatch(received: UInt8)
+}
+
 /// Separated connection-layer abstraction for the iPad Client (TCP control + UDP media).
 public protocol ClientTransportLayer: AnyObject, Sendable {
-    var onTCPReady: (@Sendable () -> Void)? { get set }
-    var onTCPPacket: (@Sendable (OuterPacket) -> Void)? { get set }
-    var onTCPClosed: (@Sendable (String) -> Void)? { get set }
-    var onUDPReady: (@Sendable () -> Void)? { get set }
+    var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)? { get set }
+    /// Hot path, called for every datagram. A datagram from an old link cannot be decrypted with the current
+    /// session key, so it needs no link ID.
     var onUDPDatagram: (@Sendable (OuterPacket) -> Void)? { get set }
-    var onUDPFailed: (@Sendable (String) -> Void)? { get set }
-    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8) -> Void)? { get set }
     var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)? { get set }
 
-    func connect(address: String, port: UInt16, timeoutSeconds: Int)
+    /// Drops the previous link, if any, and opens TCP to `address`.
+    func connect(link: ClientLinkID, address: String, port: UInt16)
+    /// Adds the UDP path of the current link. Packets sent before it is ready are queued.
     func startUDP(address: String, port: UInt16)
     func disconnect()
     func sendTCP(_ packet: OuterPacket)
     func sendUDP(_ packet: OuterPacket)
-}
-
-public extension ClientTransportLayer {
-    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8) -> Void)? {
-        get { nil }
-        set {}
-    }
 }

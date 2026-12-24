@@ -4,16 +4,6 @@ import LocalAuthentication
 import BeamCore
 import BeamMedia
 
-public enum ClientConnectionState: Equatable {
-    case idle
-    case connecting(String)
-    case authenticating
-    case verifyingUDP(String)
-    case connected
-    case reconnecting(attempt: Int)
-    case failed(String)
-}
-
 /// Lock-protected telemetry counters shared between background media threads and `@MainActor` UI.
 private final class ClientTelemetryCounters: @unchecked Sendable {
     let lock = NSLock()
@@ -36,7 +26,7 @@ public final class ClientHUDState: ObservableObject {
 /// `ClientStreamReceiver`, `ClientClipboardSync`, and HUD measurement telemetry.
 @MainActor
 public final class ClientSession: ObservableObject {
-    @Published public var state: ClientConnectionState = .idle
+    @Published public private(set) var state: ClientLinkMachine.Status = .idle
     @Published public var hostName: String = ""
     @Published public var displays: [DisplayInfo] = []
     @Published public var activeConfig: StreamConfig = StreamConfig.codingDefault()
@@ -57,17 +47,23 @@ public final class ClientSession: ObservableObject {
     public var onResetLocalInputState: (() -> Void)?
 
     private let connection: ClientConnection
+    private var networkWatcher: NetworkWatcher?
     private let clipboardSync = ClientClipboardSync()
-    private nonisolated let unlockPolicy = BiometricUnlockPolicy()
+    private let unlockPolicy = BiometricUnlockPolicy()
     private nonisolated let streamReceiver = ClientStreamReceiver(maxBufferedFrames: 20)
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
     private nonisolated let counters = ClientTelemetryCounters()
     private nonisolated let inputRoutePolicy = InputRoutePolicy()
 
+    private var activeHost: SavedHost?
     private weak var activeSettings: ClientSettingsStore?
-    /// Volatile RAM cache of Touch ID-unlocked 256-bit keys; wiped automatically on >= 10 min background absence.
+    /// The key of a scanned QR code, kept until the Mac has replaced it with a permanent one, so that a failed first
+    /// attempt can be repeated without scanning again.
+    private var unusedPairingKey: Data?
+    /// Keys unlocked with Touch ID, only in memory; wiped after 10 minutes in the background.
     private var unlockedKeyCache: [UUID: Data] = [:]
+    private var needsUnlockWhenActive = false
     private var clientDeviceID: String = ""
     private var autoClipboardSyncEnabled: Bool = true
     private var connectAuthTask: Task<Void, Never>?
@@ -90,7 +86,12 @@ public final class ClientSession: ObservableObject {
         transport: any ClientTransportLayer = DirectClientTransport(),
         keyStore: any ClientDeviceKeyStorage = iOSClientKeychainAdapter()
     ) {
-        self.connection = ClientConnection(transport: transport, keyStore: keyStore)
+        self.connection = ClientConnection(
+            transport: transport,
+            keyStore: keyStore,
+            unlockPolicy: unlockPolicy,
+            deviceName: UIDevice.current.name
+        )
         do {
             self.metalRenderer = try MetalVideoRenderer(transformState: transformState)
             self.metalRendererError = nil
@@ -101,6 +102,9 @@ public final class ClientSession: ObservableObject {
         setupConnectionCallbacks()
         setupMediaOutputs()
         setupLifecycleObservers()
+        networkWatcher = NetworkWatcher { [weak self] snapshot in
+            self?.connection.networkChanged(snapshot)
+        }
     }
 
     deinit {
@@ -110,119 +114,98 @@ public final class ClientSession: ObservableObject {
     }
 
     public func connect(host: SavedHost, settings: ClientSettingsStore, oneTimePairingKey: Data? = nil) {
-        disconnect(userInitiated: false)
-        self.activeSettings = settings
-        self.hostName = host.name
-        self.clientDeviceID = settings.clientDeviceID
-        self.autoClipboardSyncEnabled = settings.autoClipboardSync
-        self.metrics.reset()
-        self.hudState.snapshot = MeasurementHUDSnapshot()
-
-        // 1. Fresh single-use QR scan: authenticate immediately with the ephemeral 256-bit QR key
-        if let qrKey = oneTimePairingKey, qrKey.count == PairingKeyCodec.keyByteLength {
-            UIApplication.shared.isIdleTimerDisabled = true
-            connection.beginConnect(
-                host: host,
-                clientDeviceID: settings.clientDeviceID,
-                autoReconnect: settings.autoReconnect,
-                authMode: .pairing,
-                authKeyData: qrKey
-            )
-            return
-        }
-
-        // 2. Registered host: protect Keychain key with Touch ID / iPad passcode on fresh launch or >= 10 min absence.
-        //    Short disconnects while already unlocked reuse the volatile RAM copy without re-prompting.
-        if !unlockPolicy.requiresAuthentication(), let cachedKey = unlockedKeyCache[host.id] {
-            UIApplication.shared.isIdleTimerDisabled = true
-            connection.beginConnect(
-                host: host,
-                clientDeviceID: settings.clientDeviceID,
-                autoReconnect: settings.autoReconnect,
-                authMode: .registered,
-                authKeyData: cachedKey
-            )
-            return
-        }
-
-        guard KeychainStore.hasStoredDeviceKey(for: host.id) else {
-            self.state = .failed("등록된 256비트 접속 키가 없습니다. 맥북에서 [페어링] QR을 스캔해 주세요.")
-            return
-        }
-
-        self.state = .authenticating
-        connectAuthTask?.cancel()
-        connectAuthTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let authCtx = LAContext()
-            authCtx.localizedFallbackTitle = "iPad 암호 사용"
-            var evalErr: NSError?
-            let canEval = authCtx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalErr)
-            if canEval {
-                do {
-                    let ok = try await authCtx.evaluatePolicy(
-                        .deviceOwnerAuthentication,
-                        localizedReason: "BeamDesk 원격 접속 키를 꺼내려면 Touch ID 또는 iPad 암호가 필요합니다."
-                    )
-                    guard ok, !Task.isCancelled else {
-                        self.state = .failed("Touch ID 또는 iPad 암호 인증이 취소되었습니다.")
-                        return
-                    }
-                } catch {
-                    self.state = .failed("기기 잠금 해제 인증에 실패했습니다.")
-                    return
-                }
-            }
-
-            guard !Task.isCancelled else { return }
-            guard let keyData = KeychainStore.loadDeviceKeyData(for: host.id, authContext: authCtx) else {
-                self.state = .failed("Keychain에서 256비트 접속 키를 불러오지 못했습니다. 다시 QR 페어링해 주세요.")
-                return
-            }
-
-            self.unlockPolicy.markUnlocked()
-            self.unlockedKeyCache[host.id] = keyData
-            UIApplication.shared.isIdleTimerDisabled = true
-            self.connection.beginConnect(
-                host: host,
-                clientDeviceID: settings.clientDeviceID,
-                autoReconnect: settings.autoReconnect,
-                authMode: .registered,
-                authKeyData: keyData
-            )
-        }
-    }
-
-    public func disconnect(userInitiated: Bool = true) {
         connectAuthTask?.cancel()
         connectAuthTask = nil
+        activeHost = host
+        activeSettings = settings
+        unusedPairingKey = oneTimePairingKey
+        hostName = host.name
+        clientDeviceID = settings.clientDeviceID
+        autoClipboardSyncEnabled = settings.autoClipboardSync
+        metrics.reset()
+        hudState.snapshot = MeasurementHUDSnapshot()
+        metalRenderer?.reset()
 
-        pingTimer?.invalidate(); pingTimer = nil
-        abrTimer?.invalidate(); abrTimer = nil
-        hudRefreshTimer?.invalidate(); hudRefreshTimer = nil
-        ackRetransmitTimer?.cancel(); ackRetransmitTimer = nil
-
-        connection.disconnect(userInitiated: userInitiated)
-        inputRoutePolicy.reset()
-        audioPlayer.stop()
-
-        if userInitiated {
-            UIApplication.shared.isIdleTimerDisabled = false
+        if let oneTimePairingKey {
+            openConnection(to: host, key: oneTimePairingKey, isPairing: true)
+        } else if !unlockPolicy.requiresAuthentication(), let key = unlockedKeyCache[host.id] {
+            openConnection(to: host, key: key, isPairing: false)
+        } else if KeychainStore.hasStoredDeviceKey(for: host.id) {
             state = .idle
+            connectAuthTask = Task { [weak self] in
+                await self?.unlockAndConnect(to: host)
+            }
+        } else {
+            state = .failed("이 iPad에 등록된 접속 키가 없습니다. 맥의 BeamDesk에서 QR을 띄우고 스캔해 주세요.")
         }
     }
 
-    /// Single reset path clearing every frame-numbered client component whenever a new E2EE session starts or disconnects.
-    private func resetMediaPipelineForNewSession() {
-        ackRetransmitTimer?.cancel()
-        ackRetransmitTimer = nil
+    /// Connects to the same Mac again after a failure.
+    public func reconnect() {
+        guard let activeHost, let activeSettings else { return }
+        connect(host: activeHost, settings: activeSettings, oneTimePairingKey: unusedPairingKey)
+    }
+
+    public func disconnect() {
+        connectAuthTask?.cancel()
+        connectAuthTask = nil
+        unusedPairingKey = nil
+        needsUnlockWhenActive = false
+        connection.stop()
+        state = .idle
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    private func unlockAndConnect(to host: SavedHost) async {
+        let context = LAContext()
+        context.localizedFallbackTitle = "iPad 암호 사용"
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) {
+            do {
+                _ = try await context.evaluatePolicy(
+                    .deviceOwnerAuthentication,
+                    localizedReason: "맥에 접속하는 키를 꺼내려면 Touch ID 또는 iPad 암호가 필요합니다."
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                state = .failed("잠금 해제가 취소되었습니다.")
+                return
+            }
+        }
+        guard !Task.isCancelled else { return }
+        guard let key = KeychainStore.loadDeviceKeyData(for: host.id, authContext: context) else {
+            state = .failed("저장된 접속 키를 꺼내지 못했습니다. 다시 시도해도 안 되면 QR로 다시 페어링해 주세요.")
+            return
+        }
+        unlockPolicy.markUnlocked()
+        unlockedKeyCache[host.id] = key
+        openConnection(to: host, key: key, isPairing: false)
+    }
+
+    private func openConnection(to host: SavedHost, key: Data, isPairing: Bool) {
+        connection.connect(
+            to: ConnectTarget(
+                directHost: host.directHost,
+                tailscaleHost: host.tailscaleHost,
+                port: host.port,
+                mode: host.connectionMode,
+                isPairing: isPairing
+            ),
+            hostID: host.id,
+            clientDeviceID: clientDeviceID,
+            authKey: key
+        )
+    }
+
+    /// Clears everything that counts frames, because every login starts a new frame numbering. The last picture
+    /// stays on screen until the new session has one.
+    private func resetForNewLogin() {
         counters.lock.withLock {
             counters.hostReportedInFlightFrames = 0
             counters.framesPresentedWindow = 0
             counters.bytesReceivedWindow = 0
         }
         streamReceiver.reset()
-        metalRenderer?.reset()
+        metalRenderer?.dropPendingFrame()
         metrics.resetFrameTracking()
     }
 
@@ -235,13 +218,13 @@ public final class ClientSession: ObservableObject {
     public func setHUDVisible(_ visible: Bool) {
         isHUDVisible = visible
         updateHUDRefreshTimer()
-        if visible && state == .connected {
+        if visible && state.isConnected {
             refreshHUDSnapshot()
         }
     }
 
     private func updateHUDRefreshTimer() {
-        guard isHUDVisible && state == .connected else {
+        guard isHUDVisible && state.isConnected else {
             hudRefreshTimer?.invalidate()
             hudRefreshTimer = nil
             return
@@ -259,7 +242,7 @@ public final class ClientSession: ObservableObject {
 
     public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
         // Never transmit input before mutual auth + UDP verification complete.
-        guard state == .connected, connection.secureSession.isAuthenticated else { return }
+        guard state.isConnected, connection.secureSession.isAuthenticated else { return }
         switch event {
         case .mouseDown, .keyDown, .systemShortcut:
             onBeforeNonTextInput?()
@@ -291,8 +274,8 @@ public final class ClientSession: ObservableObject {
     /// Instructs Mac to release every held mouse button and keyboard key immediately (e.g. when app goes to background).
     public func releaseAllRemoteInputs() {
         inputRoutePolicy.reset()
-        guard state == .connected else { return }
-        connection.sendControlMessage(.releaseAllInputs)
+        guard state.isConnected else { return }
+        connection.send(.releaseAllInputs)
     }
 
     public func nextMouseSequence() -> UInt32 {
@@ -306,28 +289,28 @@ public final class ClientSession: ObservableObject {
         let patch = StreamConfigPatch.diff(from: activeConfig, to: sanitized)
         guard !patch.isEmpty else { return }
         activeConfig = sanitized
-        connection.sendControlMessage(.updateConfigPatch(patch))
+        connection.send(.updateConfigPatch(patch))
     }
 
     public func applyQualityPreset(_ preset: QualityPreset) {
         let patch = preset.patch()
         activeConfig = patch.applied(to: activeConfig)
-        connection.sendControlMessage(.updateConfigPatch(patch))
+        connection.send(.updateConfigPatch(patch))
     }
 
     public func selectDisplay(_ displayID: UInt32) {
         guard activeConfig.displayID != displayID else { return }
         activeConfig.displayID = displayID
-        connection.sendControlMessage(.updateConfigPatch(StreamConfigPatch(displayID: displayID)))
+        connection.send(.updateConfigPatch(StreamConfigPatch(displayID: displayID)))
     }
 
     public func requestKeyframeNow() {
-        connection.sendControlMessage(.requestKeyframe)
+        connection.send(.requestKeyframe)
     }
 
     public func pushLocalClipboardNow() {
         if let notice = clipboardSync.pushLocalClipboard(
-            isConnected: state == .connected,
+            isConnected: state.isConnected,
             clientDeviceID: clientDeviceID,
             secureSession: connection.secureSession
         ) {
@@ -338,91 +321,77 @@ public final class ClientSession: ObservableObject {
     // MARK: - Connection Wiring & Control Dispatch
 
     private func setupConnectionCallbacks() {
-        let countersRef = self.counters
-        let metricsTracker = self.metrics
-        let receiver = self.streamReceiver
-
-        connection.onStateChanged = { [weak self] newState in
-            self?.state = newState
-            self?.updateHUDRefreshTimer()
+        connection.onStatusChanged = { [weak self] status in
+            self?.connectionStatusChanged(to: status)
         }
-        connection.onResetMediaPipeline = { [weak self] in
-            self?.resetMediaPipelineForNewSession()
+        connection.onSessionReset = { [weak self] in
+            self?.resetForNewLogin()
         }
         connection.onControlMessage = { [weak self] msg in
             self?.handleControlMessage(msg)
         }
-        connection.onUDPVerifiedConnected = { [weak self] in
-            self?.startTelemetryTimers()
+        connection.onDeviceKeyGranted = { [weak self] key in
+            self?.deviceKeyGranted(key)
         }
-        connection.setHotPathHandlers(
-            onEncryptedMedia: { ciphertext in
-                receiver.ingestEncryptedMedia(ciphertext)
-            },
-            onBytesTransferred: { rx, tx in
-                metricsTracker.recordBytes(rx: rx, tx: tx)
-                if rx > 0 {
-                    countersRef.lock.withLock { countersRef.bytesReceivedWindow += rx }
-                }
-            }
-        )
-        connection.requiresReauthentication = { [weak self] in
-            self?.unlockPolicy.requiresAuthentication() ?? true
+
+        let counters = self.counters
+        let metrics = self.metrics
+        let receiver = self.streamReceiver
+        connection.transport.onUDPDatagram = { packet in
+            if packet.type == .encryptedMedia { receiver.ingestEncryptedMedia(packet.payload) }
         }
-        connection.onRequestReauthentication = { [weak self] host in
-            guard let self else { return }
-            if let settings = self.activeSettings {
-                self.connect(host: host, settings: settings, oneTimePairingKey: nil)
-            } else {
-                self.state = .failed("Touch ID 또는 iPad 암호 인증이 필요합니다.")
+        connection.transport.onBytesTransferred = { rx, tx in
+            metrics.recordBytes(rx: rx, tx: tx)
+            if rx > 0 {
+                counters.lock.withLock { counters.bytesReceivedWindow += rx }
             }
+        }
+    }
+
+    private func connectionStatusChanged(to status: ClientLinkMachine.Status) {
+        let wasConnected = state.isConnected
+        state = status
+        if status.isConnected, !wasConnected {
+            startTelemetryTimers()
+            // The system may have thrown the picture away while the app was in the background.
+            metalRenderer?.requestRedraw()
+        } else if wasConnected, !status.isConnected {
+            stopTelemetryTimers()
+            inputRoutePolicy.reset()
+            onResetLocalInputState?()
+            audioPlayer.stop()
+        }
+        switch status {
+        case .idle, .failed: UIApplication.shared.isIdleTimerDisabled = false
+        default: UIApplication.shared.isIdleTimerDisabled = true
+        }
+    }
+
+    private func deviceKeyGranted(_ key: Data) {
+        guard let activeHost else { return }
+        unusedPairingKey = nil
+        unlockPolicy.markUnlocked()
+        unlockedKeyCache[activeHost.id] = key
+        securityAlertBanner = connection.secureSession.lastKeySaveError
+        if securityAlertBanner == nil {
+            activeSettings?.markDeviceKeyRegistered(for: activeHost.id)
         }
     }
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
-        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, udpPort, pathKind, grantedKey):
-            self.hostName = name
-            self.displays = displayList
-            self.activeConfig = cfg
-            self.connection.setActivePathKind(pathKind)
-            self.connection.resetReconnectAttempts()
-
-            if let host = connection.activeHost,
-               let decodedKey = connection.secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: grantedKey) {
-                self.unlockPolicy.markUnlocked()
-                self.unlockedKeyCache[host.id] = decodedKey
-                self.securityAlertBanner = connection.secureSession.lastKeySaveError
-                if let err = connection.secureSession.lastKeySaveError {
-                    NSLog("[BeamClient] Keychain key save failed: %@", err)
-                } else {
-                    self.activeSettings?.markDeviceKeyRegistered(for: host.id)
-                }
-            } else if let host = connection.activeHost {
-                _ = connection.secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: nil)
-                self.securityAlertBanner = nil
-            }
-
+        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, _, _, _):
+            hostName = name
+            displays = displayList
             let nativeBounds = UIScreen.main.nativeBounds
-            let pxW = Int(max(nativeBounds.width, nativeBounds.height).rounded())
-            let pxH = Int(min(nativeBounds.width, nativeBounds.height).rounded())
-            connection.sendControlMessage(.clientDisplayMetrics(widthPx: pxW, heightPx: pxH))
-
-            if cfg.audioEnabled {
-                audioPlayer.start(sampleRate: Double(audioSR), channels: UInt32(audioCh))
-            } else {
-                audioPlayer.stop()
-            }
-
-            connection.startUDP(port: udpPort, pathKind: pathKind)
+            connection.send(.clientDisplayMetrics(
+                widthPx: Int(max(nativeBounds.width, nativeBounds.height).rounded()),
+                heightPx: Int(min(nativeBounds.width, nativeBounds.height).rounded())
+            ))
+            applyHostConfig(cfg, audioSampleRate: audioSR, audioChannels: audioCh)
 
         case let .configSync(cfg, audioSR, audioCh):
-            self.activeConfig = cfg
-            if cfg.audioEnabled {
-                audioPlayer.start(sampleRate: Double(audioSR), channels: UInt32(audioCh))
-            } else {
-                audioPlayer.stop()
-            }
+            applyHostConfig(cfg, audioSampleRate: audioSR, audioChannels: audioCh)
 
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
@@ -449,13 +418,17 @@ public final class ClientSession: ObservableObject {
                 showClipboardNotice(notice)
             }
 
-        case let .disconnect(reason):
-            connection.handleHostDisconnectMessage(reason: reason)
-            inputRoutePolicy.reset()
-            audioPlayer.stop()
-
         default:
             break
+        }
+    }
+
+    private func applyHostConfig(_ config: StreamConfig, audioSampleRate: Int, audioChannels: Int) {
+        activeConfig = config
+        if config.audioEnabled {
+            audioPlayer.start(sampleRate: Double(audioSampleRate), channels: UInt32(audioChannels))
+        } else {
+            audioPlayer.stop()
         }
     }
 
@@ -470,19 +443,20 @@ public final class ClientSession: ObservableObject {
         let audio = self.audioPlayer
 
         receiver.sessionProvider = {
-            conn.currentE2EESession
+            conn.secureSession.currentSession
         }
         receiver.sendEncryptedUDP = { packet in
             conn.transport.sendUDP(packet)
         }
         receiver.onPacketArrival = { now in
+            conn.heardFromMac(at: now)
             metricsTracker.recordPacketArrival(at: now)
         }
         receiver.onAudioFrame = { audioPkt in
             audio.enqueue(audioPkt)
         }
         receiver.onUDPPathAck = { ackNonce in
-            conn.handleUDPPathAckNonce(ackNonce)
+            conn.udpProbeAnswered(nonce: ackNonce)
         }
         receiver.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
@@ -524,15 +498,14 @@ public final class ClientSession: ObservableObject {
     }
 
     private func startTelemetryTimers() {
-        pingTimer?.invalidate()
-        connection.sendControlMessage(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
+        stopTelemetryTimers()
+        connection.send(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
         pingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.connection.sendControlMessage(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
+                self?.connection.send(.ping(clientTimestampNs: DispatchTime.now().uptimeNanoseconds))
             }
         }
 
-        abrTimer?.invalidate()
         lastStatsDate = Date()
         abrTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -542,16 +515,21 @@ public final class ClientSession: ObservableObject {
 
         updateHUDRefreshTimer()
 
-        ackRetransmitTimer?.cancel()
         let retransmit = DispatchSource.makeTimerSource(queue: ackRetransmitQueue)
         retransmit.schedule(deadline: .now() + 0.1, repeating: 0.1)
-        let conn = self.connection
         let receiver = self.streamReceiver
         retransmit.setEventHandler {
-            receiver.pollPeriodicMaintenance(isPathVerified: conn.isUDPPathVerified)
+            receiver.pollPeriodicMaintenance()
         }
         retransmit.resume()
         ackRetransmitTimer = retransmit
+    }
+
+    private func stopTelemetryTimers() {
+        pingTimer?.invalidate(); pingTimer = nil
+        abrTimer?.invalidate(); abrTimer = nil
+        ackRetransmitTimer?.cancel(); ackRetransmitTimer = nil
+        updateHUDRefreshTimer()
     }
 
     private func publishTelemetryAndABR() {
@@ -576,7 +554,7 @@ public final class ClientSession: ObservableObject {
         metrics.checkPendingStall()
         refreshHUDSnapshot()
 
-        connection.sendControlMessage(.abrFeedback(
+        connection.send(.abrFeedback(
             rttMs: hudState.snapshot.rttMs,
             lossRate: lossStats.lossRate,
             receivedFPS: latestFPS,
@@ -591,9 +569,10 @@ public final class ClientSession: ObservableObject {
         let (hostInFlight, w, h) = counters.lock.withLock {
             (counters.hostReportedInFlightFrames, counters.latestWidth, counters.latestHeight)
         }
+        guard case let .connected(pathKind) = state else { return }
         let inFlight = max(hostInFlight, streamReceiver.localPendingCount)
         hudState.snapshot = metrics.snapshot(
-            pathKind: connection.activePathKind,
+            pathKind: pathKind,
             inFlightFrames: inFlight,
             fps: latestFPS,
             bitrateMbps: latestBitrateMbps,
@@ -604,56 +583,41 @@ public final class ClientSession: ObservableObject {
     }
 
     private func setupLifecycleObservers() {
-        let o1 = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.onResetLocalInputState?()
-                self?.releaseAllRemoteInputs()
-            }
-        }
-        let o2 = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.unlockPolicy.didEnterBackground()
-            }
-        }
-        let o3 = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                // Returning after >= 10 minutes away (including sleep): wipe RAM key cache, disconnect live session, and re-authenticate.
-                if self.connection.secureSession.handleForegroundReturn(unlockPolicy: self.unlockPolicy) {
-                    self.unlockedKeyCache.removeAll()
-                    self.connection.clearCachedAuthKey()
-                    let hadLiveConnection: Bool
-                    switch self.state {
-                    case .connected, .connecting, .authenticating, .verifyingUDP, .reconnecting:
-                        hadLiveConnection = true
-                    case .idle, .failed:
-                        hadLiveConnection = false
-                    }
-                    if hadLiveConnection {
-                        self.connection.markAuthAborted()
-                        self.disconnect(userInitiated: false)
-                        if let host = self.connection.activeHost, let settings = self.activeSettings {
-                            self.connect(host: host, settings: settings)
-                        } else {
-                            self.state = .idle
-                        }
-                    }
+        func observe(_ name: Notification.Name, _ handler: @escaping @MainActor @Sendable (ClientSession) -> Void) {
+            notificationObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if let self { handler(self) }
                 }
-            }
+            })
         }
-        notificationObservers = [o1, o2, o3]
+        observe(UIApplication.willResignActiveNotification) { session in
+            session.onResetLocalInputState?()
+            session.releaseAllRemoteInputs()
+        }
+        observe(UIApplication.didEnterBackgroundNotification) { session in
+            session.connection.enteredBackground()
+        }
+        observe(UIApplication.willEnterForegroundNotification) { session in
+            session.returnToForeground()
+        }
+        observe(UIApplication.didBecomeActiveNotification) { session in
+            // Touch ID can only be asked for once the app is active.
+            guard session.needsUnlockWhenActive else { return }
+            session.needsUnlockWhenActive = false
+            session.reconnect()
+        }
+    }
+
+    private func returnToForeground() {
+        let wasInUse: Bool
+        switch state {
+        case .idle, .failed: wasInUse = false
+        default: wasInUse = true
+        }
+        if connection.returnedToForeground() {
+            unlockedKeyCache.removeAll()
+            needsUnlockWhenActive = wasInUse
+        }
     }
 
     private func showClipboardNotice(_ text: String) {

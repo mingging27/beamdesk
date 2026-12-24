@@ -219,6 +219,11 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         drawGate.reset()
     }
 
+    /// Keeps the picture that is on screen, so it can still be redrawn while a connection is being reopened.
+    public func dropPendingFrame() {
+        drawGate.dropPending()
+    }
+
     public func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)

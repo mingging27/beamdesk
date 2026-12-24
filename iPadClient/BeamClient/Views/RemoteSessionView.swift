@@ -45,13 +45,25 @@ public struct RemoteSessionView: View {
                     .padding(.top, 10)
                     .padding(.horizontal, 16)
 
-                if store.showMeasurementHUD && session.state == .connected {
+                if store.showMeasurementHUD && session.state.isConnected {
                     HStack {
                         MeasurementHUDOverlayView(hudState: session.hudState)
                         Spacer()
                     }
                     .padding(.horizontal, 14)
                     .allowsHitTesting(false)
+                }
+
+                if let reconnectingText {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(reconnectingText)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if let alertMsg = session.securityAlertBanner {
@@ -86,7 +98,7 @@ public struct RemoteSessionView: View {
 
                 Spacer()
 
-                if showModifierBar && session.state == .connected {
+                if showModifierBar && session.state.isConnected {
                     virtualModifierBar
                         .padding(.horizontal, 12)
                         .padding(.bottom, 10)
@@ -101,9 +113,10 @@ public struct RemoteSessionView: View {
                 metalErrorOverlay(reason: metalErr)
             }
 
-            // 5. Connection / UDP Verification / Error Overlay
-            if session.state != .connected {
-                connectionOverlay
+            // 5. First connection and errors. While reconnecting the last picture stays visible instead.
+            switch session.state {
+            case .idle, .connecting, .failed: connectionOverlay
+            case .connected, .reconnecting, .waitingForNetwork, .paused: EmptyView()
             }
         }
         .statusBarHidden(true)
@@ -112,11 +125,13 @@ public struct RemoteSessionView: View {
             inputMode = store.defaultInputMode
             session.setHUDVisible(store.showMeasurementHUD || showStatsSheet)
             session.connect(host: host, settings: store, oneTimePairingKey: oneTimePairingKey)
-            store.markConnected(host.id)
         }
         .onDisappear {
             session.setHUDVisible(false)
-            session.disconnect(userInitiated: true)
+            session.disconnect()
+        }
+        .onChange(of: session.state.isConnected) { _, isConnected in
+            if isConnected { store.markConnected(host.id) }
         }
         .onChange(of: store.showMeasurementHUD) { _, _ in
             session.setHUDVisible(store.showMeasurementHUD || showStatsSheet)
@@ -136,7 +151,7 @@ public struct RemoteSessionView: View {
         HStack(spacing: 8) {
             if isHUDExpanded {
                 hudButton(icon: "xmark.circle.fill", tint: .red) {
-                    session.disconnect(userInitiated: true)
+                    session.disconnect()
                     onExit()
                 }
 
@@ -364,7 +379,7 @@ public struct RemoteSessionView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 460)
                 Button("홈으로") {
-                    session.disconnect(userInitiated: true)
+                    session.disconnect()
                     onExit()
                 }
                 .buttonStyle(.borderedProminent)
@@ -374,27 +389,23 @@ public struct RemoteSessionView: View {
         }
     }
 
-    // MARK: - Connection & UDP Verification Overlay
+    // MARK: - Connection Status
+
+    /// Shown in a small label over the last picture.
+    private var reconnectingText: String? {
+        switch session.state {
+        case .reconnecting(.homeWiFi): return "다시 연결하는 중 (집 Wi-Fi)"
+        case .reconnecting(.tailscale): return "다시 연결하는 중 (Tailscale)"
+        case .waitingForNetwork: return "네트워크를 기다리는 중"
+        case .idle, .connecting, .connected, .paused, .failed: return nil
+        }
+    }
 
     private var connectionOverlay: some View {
         ZStack {
             Color.black.opacity(0.75).ignoresSafeArea()
             VStack(spacing: 18) {
                 switch session.state {
-                case let .connecting(msg):
-                    ProgressView().scaleEffect(1.4).tint(.white)
-                    Text(msg).font(.headline).foregroundStyle(.white)
-                case .authenticating:
-                    ProgressView().scaleEffect(1.4).tint(.green)
-                    Text("X25519 + AES-256-GCM 암호화 인증 중...").font(.headline).foregroundStyle(.white)
-                    Text("신규 기기인 경우 맥북 화면에서 승인을 눌러주세요").font(.caption).foregroundStyle(.white.opacity(0.75))
-                case let .verifyingUDP(msg):
-                    ProgressView().scaleEffect(1.4).tint(.cyan)
-                    Text(msg).font(.headline).foregroundStyle(.white)
-                    Text("영상은 UDP 전용으로 전송됩니다. UDP 도달 확인 후 화면이 표시됩니다.").font(.caption).foregroundStyle(.white.opacity(0.75))
-                case let .reconnecting(attempt):
-                    ProgressView().scaleEffect(1.4).tint(.orange)
-                    Text("자동 재연결 중 (\(attempt)/5)").font(.headline).foregroundStyle(.white)
                 case let .failed(reason):
                     Image(systemName: "wifi.exclamationmark")
                         .font(.system(size: 44))
@@ -403,23 +414,41 @@ public struct RemoteSessionView: View {
                     Text(reason)
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 400)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: 420)
                     HStack(spacing: 14) {
                         Button("홈으로") { onExit() }
                             .buttonStyle(.bordered)
                             .tint(.white)
-                        Button("다시 연결") {
-                            session.connect(host: host, settings: store)
-                        }
-                        .buttonStyle(.borderedProminent)
+                        Button("다시 연결") { session.reconnect() }
+                            .buttonStyle(.borderedProminent)
                     }
+                case let .connecting(path, step):
+                    ProgressView().scaleEffect(1.4).tint(.white)
+                    Text(connectingText(path, step)).font(.headline).foregroundStyle(.white)
+                    Button("취소") {
+                        session.disconnect()
+                        onExit()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
                 default:
-                    EmptyView()
+                    ProgressView().scaleEffect(1.4).tint(.white)
+                    Text("Touch ID로 잠금을 풀어 주세요").font(.headline).foregroundStyle(.white)
                 }
             }
             .padding(28)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private func connectingText(_ path: TransportPathKind, _ step: ClientLinkMachine.Step) -> String {
+        let name = path == .homeWiFi ? "집 Wi-Fi" : "Tailscale"
+        switch step {
+        case .reaching: return "\(name)로 맥을 찾는 중"
+        case .authenticating: return "암호화된 연결을 만드는 중"
+        case .waitingForApproval: return "맥 화면에서 [승인]을 눌러 주세요"
+        case .checkingUDP: return "영상 통로를 확인하는 중"
         }
     }
 }

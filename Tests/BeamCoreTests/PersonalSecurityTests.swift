@@ -659,39 +659,6 @@ final class PersonalSecurityTests: XCTestCase {
 
     // MARK: - 9. (, #7): Fake Mac Zero-Leak Abort, MITM Public-Key Swap, Full Pre-Auth Wire Privacy
 
-    private final class RecordingClientTransport: ClientTransportLayer, @unchecked Sendable {
-        private let lock = NSLock()
-        public var onTCPReady: (@Sendable () -> Void)?
-        public var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
-        public var onTCPClosed: (@Sendable (String) -> Void)?
-        public var onUDPReady: (@Sendable () -> Void)?
-        public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-        public var onUDPFailed: (@Sendable (String) -> Void)?
-        public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
-
-        private var _sentTCP: [OuterPacket] = []
-        private var _sentUDP: [OuterPacket] = []
-        private var _disconnectCount: Int = 0
-
-        public var sentTCPPackets: [OuterPacket] { lock.withLock { _sentTCP } }
-        public var sentUDPPackets: [OuterPacket] { lock.withLock { _sentUDP } }
-        public var disconnectCallCount: Int { lock.withLock { _disconnectCount } }
-
-        public func resetRecorded() {
-            lock.withLock {
-                _sentTCP.removeAll()
-                _sentUDP.removeAll()
-                _disconnectCount = 0
-            }
-        }
-
-        public func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
-        public func startUDP(address: String, port: UInt16) {}
-        public func disconnect() { lock.withLock { _disconnectCount += 1 } }
-        public func sendTCP(_ packet: OuterPacket) { lock.withLock { _sentTCP.append(packet) } }
-        public func sendUDP(_ packet: OuterPacket) { lock.withLock { _sentUDP.append(packet) } }
-    }
-
     private final class SpyClientKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
         private let lock = NSLock()
         private var keys: [UUID: String] = [:]

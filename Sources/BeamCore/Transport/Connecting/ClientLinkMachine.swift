@@ -27,6 +27,11 @@ public struct ClientLinkMachine: Sendable {
         /// The app is in the background.
         case paused
         case failed(String)
+
+        public var isConnected: Bool {
+            if case .connected = self { return true }
+            return false
+        }
     }
 
     public enum RouteFailure: Equatable, Sendable {
