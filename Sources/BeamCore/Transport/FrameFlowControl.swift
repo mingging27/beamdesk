@@ -1532,10 +1532,6 @@ public final class DroppedFrameRetryController: @unchecked Sendable {
                 retryDueAt = nil
                 pendingRetryEpoch = 0
             }
-            if epoch >= latestCaptureEpoch {
-                carriedInputIDs.removeAll(keepingCapacity: true)
-                carriedAckedInputID = 0
-            }
         }
     }
 

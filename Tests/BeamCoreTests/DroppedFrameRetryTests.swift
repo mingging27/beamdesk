@@ -104,6 +104,14 @@ final class DroppedFrameRetryTests: XCTestCase {
         XCTAssertNil(retry.nextRetryDueAt(), "33ms 안에 새 캡처가 오면 이전 드롭 재시도를 취소해야 합니다.")
         XCTAssertEqual(cap4.capturedInputIDs, [20, 21], "새 캡처가 오면 직전 드롭된 입력 ID를 이어받아야 합니다.")
         XCTAssertEqual(cap4.ackedInputID, 21)
+
+        // Out-of-order drop: cap5 drops AFTER cap6 arrived, then cap6 encodes -> cap5's carried input ID MUST survive to cap7!
+        let cap5 = retry.onNewCapture(capturedInputIDs: [30], ackedInputID: 30)
+        let cap6 = retry.onNewCapture(capturedInputIDs: [31], ackedInputID: 31)
+        XCTAssertFalse(retry.onFrameDropped(epoch: cap5.epoch, capturedInputIDs: [30], ackedInputID: 30, now: 5.010))
+        retry.onFrameEncoded(epoch: cap6.epoch)
+        let cap7 = retry.onNewCapture(capturedInputIDs: [32], ackedInputID: 32)
+        XCTAssertEqual(cap7.capturedInputIDs, [30, 32], "비동기 드롭 콜백이 다음 캡처 뒤 도착해도 carriedInputIDs가 유실되면 안 됩니다.")
     }
 
     /// [0].2: Retry respects the 1-frame waiting slot and in-flight limit when the pipe is full.
