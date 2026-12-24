@@ -441,7 +441,9 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     private func currentByteLimitLocked(now: TimeInterval) -> Int? {
-        guard linkEstimator.isRecentlyQueued(now: now), let bps = linkEstimator.capacityBytesPerSec(now: now), bps > 0 else { return nil }
+        guard linkEstimator.isRecentlyQueued(now: now), let capacity = linkEstimator.capacityBytesPerSec(now: now) else { return nil }
+        // While somebody types, little gets through because little is sent. That says nothing about the line.
+        let bps = max(capacity, Double(StreamLimits.minBitrateKbps) * 125)
         let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, linkEstimator.baseRTTMs(now: now))) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))
