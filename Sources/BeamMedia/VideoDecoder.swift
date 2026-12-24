@@ -122,16 +122,6 @@ public final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    private func drainLoop() {
-        while let entry = queueGate.popNext() {
-            decodeLocked(
-                entry.item.frame,
-                reassemblyMs: entry.item.reassemblyMs,
-                completedAt: entry.item.completedAt
-            )
-        }
-    }
-
     /// Every later frame refers to the broken one, so a keyframe is always needed.
     private func notifyDecodeError(frameID: UInt32) {
         let droppedQueued = queueGate.markDecodeError().droppedFrameIDs
@@ -139,159 +129,106 @@ public final class VideoDecoder: @unchecked Sendable {
         abortHandler?([frameID] + droppedQueued, [.abandoned, .decodeError], true)
     }
 
-    private func decodeLocked(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
-        let payload = frame.payload
-        guard !payload.isEmpty else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
-        }
+    // MARK: - On `decodeQueue`
 
-        let s = payload.startIndex
-        let paramSetCount = Int(payload[s])
-        var offset = 1
-        var paramSets: [Data] = []
+    private struct UndecodableFrame: Error {}
 
-        if paramSetCount > 0 {
-            paramSets.reserveCapacity(paramSetCount)
-            for _ in 0..<paramSetCount {
-                guard let len = payload.readBigEndianUInt16(at: offset) else {
-                    notifyDecodeError(frameID: frame.frameID)
-                    return
-                }
-                let nextOffset = offset + 2 + Int(len)
-                guard nextOffset <= payload.count else {
-                    notifyDecodeError(frameID: frame.frameID)
-                    return
-                }
-                paramSets.append(payload.subdata(in: (s + offset + 2)..<(s + nextOffset)))
-                offset = nextOffset
-            }
-
-            if paramSets != lastParamSets || currentCodec != frame.codec || session == nil {
-                if !recreateSession(codec: frame.codec, paramSets: paramSets) {
-                    notifyDecodeError(frameID: frame.frameID)
-                    return
-                }
+    private func drainLoop() {
+        while let entry = queueGate.popNext() {
+            do {
+                try submit(entry.item)
+            } catch {
+                notifyDecodeError(frameID: entry.frameID)
             }
         }
+    }
 
-        guard let session, let formatDesc, offset < payload.count else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
+    private func submit(_ item: PendingDecodeFrame) throws {
+        let frame = item.frame
+        guard let (parameterSets, picture) = VideoPayload.split(frame.payload) else { throw UndecodableFrame() }
+        if !parameterSets.isEmpty, parameterSets != lastParamSets || currentCodec != frame.codec || session == nil {
+            try makeSession(codec: frame.codec, parameterSets: parameterSets)
         }
+        guard let session, let formatDesc else { throw UndecodableFrame() }
+        let sampleBuffer = try Self.sampleBuffer(holding: picture, format: formatDesc, timestampUs: frame.timestampUs)
 
-        let sampleData = payload.subdata(in: (s + offset)..<payload.endIndex)
-        guard !sampleData.isEmpty else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
+        let handler = handlerLock.withLock { self.onDecodedFrame }
+        let startedNs = DispatchTime.now().uptimeNanoseconds
+        let status = VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [._1xRealTimePlayback],
+            infoFlagsOut: nil
+        ) { [weak self] status, _, imageBuffer, _, _ in
+            guard status == noErr, let imageBuffer else {
+                self?.notifyDecodeError(frameID: frame.frameID)
+                return
+            }
+            handler?(imageBuffer, DecodedFrameMetadata(
+                frameID: frame.frameID,
+                ackedInputID: frame.ackedInputID,
+                encodeMs: Double(frame.encodeTimeUs) / 1_000,
+                reassemblyMs: item.reassemblyMs,
+                decodeMs: Double(DispatchTime.now().uptimeNanoseconds - startedNs) / 1_000_000,
+                hostTimestampUs: frame.timestampUs,
+                frameCompletedAt: item.completedAt,
+                decodedAt: ProcessInfo.processInfo.systemUptime,
+                width: Int(frame.width),
+                height: Int(frame.height)
+            ))
         }
+        if status == kVTInvalidSessionErr {
+            invalidateLocked()
+        }
+        guard status == noErr else { throw UndecodableFrame() }
+    }
 
-        var blockBuffer: CMBlockBuffer?
-        let statusCreate = CMBlockBufferCreateWithMemoryBlock(
+    private static func sampleBuffer(holding picture: Data, format: CMVideoFormatDescription, timestampUs: UInt64) throws -> CMSampleBuffer {
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
             memoryBlock: nil,
-            blockLength: sampleData.count,
+            blockLength: picture.count,
             blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil,
             offsetToData: 0,
-            dataLength: sampleData.count,
+            dataLength: picture.count,
             flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        guard statusCreate == kCMBlockBufferNoErr, let blockBuffer else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
-        }
+            blockBufferOut: &block
+        ) == kCMBlockBufferNoErr, let block else { throw UndecodableFrame() }
 
-        let copyStatus = sampleData.withUnsafeBytes { raw -> OSStatus in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: blockBuffer,
-                offsetIntoDestination: 0,
-                dataLength: sampleData.count
-            )
+        let copyStatus = picture.withUnsafeBytes { bytes in
+            CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: picture.count)
         }
-        guard copyStatus == kCMBlockBufferNoErr else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
-        }
+        guard copyStatus == kCMBlockBufferNoErr else { throw UndecodableFrame() }
 
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: CMTime(value: CMTimeValue(frame.timestampUs), timescale: 1_000_000),
+            presentationTimeStamp: CMTime(value: CMTimeValue(timestampUs), timescale: 1_000_000),
             decodeTimeStamp: .invalid
         )
-        var sampleSize = sampleData.count
+        var size = picture.count
         var sampleBuffer: CMSampleBuffer?
-        let sampleStatus = CMSampleBufferCreateReady(
+        guard CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault,
-            dataBuffer: blockBuffer,
-            formatDescription: formatDesc,
+            dataBuffer: block,
+            formatDescription: format,
             sampleCount: 1,
             sampleTimingEntryCount: 1,
             sampleTimingArray: &timing,
             sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
+            sampleSizeArray: &size,
             sampleBufferOut: &sampleBuffer
-        )
-        guard sampleStatus == noErr, let sampleBuffer else {
-            notifyDecodeError(frameID: frame.frameID)
-            return
-        }
-
-        let decodeStartNs = DispatchTime.now().uptimeNanoseconds
-        let handler = handlerLock.withLock { self.onDecodedFrame }
-        let encodeMs = Double(frame.encodeTimeUs) / 1_000.0
-        let frameID = frame.frameID
-        let ackedInputID = frame.ackedInputID
-        let hostTsUs = frame.timestampUs
-        let w = Int(frame.width)
-        let h = Int(frame.height)
-
-        var infoFlags = VTDecodeInfoFlags()
-        let decodeStatus = VTDecompressionSessionDecodeFrame(
-            session,
-            sampleBuffer: sampleBuffer,
-            flags: [._1xRealTimePlayback],
-            infoFlagsOut: &infoFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
-            guard status == noErr, let pixelBuffer = imageBuffer else {
-                self?.notifyDecodeError(frameID: frameID)
-                return
-            }
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000.0
-            let decodedAt = ProcessInfo.processInfo.systemUptime
-            let meta = DecodedFrameMetadata(
-                frameID: frameID,
-                ackedInputID: ackedInputID,
-                encodeMs: encodeMs,
-                reassemblyMs: reassemblyMs,
-                decodeMs: elapsedMs,
-                hostTimestampUs: hostTsUs,
-                frameCompletedAt: completedAt,
-                decodedAt: decodedAt,
-                width: w,
-                height: h
-            )
-            handler?(pixelBuffer, meta)
-        }
-
-        if decodeStatus != noErr {
-            if decodeStatus == kVTInvalidSessionErr {
-                invalidateLocked()
-            }
-            notifyDecodeError(frameID: frameID)
-        }
+        ) == noErr, let sampleBuffer else { throw UndecodableFrame() }
+        return sampleBuffer
     }
 
-    private func recreateSession(codec: VideoCodec, paramSets: [Data]) -> Bool {
+    private func makeSession(codec: VideoCodec, parameterSets: [Data]) throws {
         invalidateLocked()
-        guard !paramSets.isEmpty else { return false }
 
-        var newDesc: CMVideoFormatDescription?
-        let sizes = paramSets.map(\.count)
-        let status: OSStatus = withUnsafePointers(to: paramSets) { pointers in
+        var newFormat: CMVideoFormatDescription?
+        let sizes = parameterSets.map(\.count)
+        let formatStatus: OSStatus = withUnsafePointers(to: parameterSets) { pointers in
             if codec == .hevc {
                 return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                     allocator: kCFAllocatorDefault,
@@ -300,7 +237,7 @@ public final class VideoDecoder: @unchecked Sendable {
                     parameterSetSizes: sizes,
                     nalUnitHeaderLength: 4,
                     extensions: nil,
-                    formatDescriptionOut: &newDesc
+                    formatDescriptionOut: &newFormat
                 )
             } else {
                 return CMVideoFormatDescriptionCreateFromH264ParameterSets(
@@ -309,37 +246,32 @@ public final class VideoDecoder: @unchecked Sendable {
                     parameterSetPointers: pointers,
                     parameterSetSizes: sizes,
                     nalUnitHeaderLength: 4,
-                    formatDescriptionOut: &newDesc
+                    formatDescriptionOut: &newFormat
                 )
             }
         }
+        guard formatStatus == noErr, let newFormat else { throw UndecodableFrame() }
 
-        guard status == noErr, let desc = newDesc else { return false }
-
-        let destAttrs: [CFString: Any] = [
+        let imageBufferAttrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey: true,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
         ]
-
         var newSession: VTDecompressionSession?
-        let createStatus = VTDecompressionSessionCreate(
+        guard VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
-            formatDescription: desc,
+            formatDescription: newFormat,
             decoderSpecification: nil,
-            imageBufferAttributes: destAttrs as CFDictionary,
+            imageBufferAttributes: imageBufferAttrs as CFDictionary,
             outputCallback: nil,
             decompressionSessionOut: &newSession
-        )
-        guard createStatus == noErr, let created = newSession else { return false }
+        ) == noErr, let newSession else { throw UndecodableFrame() }
+        VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
 
-        VTSessionSetProperty(created, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-
-        self.formatDesc = desc
-        self.session = created
-        self.currentCodec = codec
-        self.lastParamSets = paramSets
-        return true
+        formatDesc = newFormat
+        session = newSession
+        currentCodec = codec
+        lastParamSets = parameterSets
     }
 
     private func invalidateLocked() {

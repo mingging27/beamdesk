@@ -435,20 +435,13 @@ public final class VideoEncoder: @unchecked Sendable {
         return first[kCMSampleAttachmentKey_NotSync] as? Bool != true
     }
 
-    /// `[parameter set count:1]`, then `[length:2][parameter set]` for each of them, then the compressed picture.
     private static func payload(of sampleBuffer: CMSampleBuffer, isKeyframe: Bool, codec: VideoCodec) -> Data? {
         guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
         let pictureBytes = CMBlockBufferGetDataLength(block)
         guard pictureBytes > 0 else { return nil }
 
         let format = isKeyframe ? CMSampleBufferGetFormatDescription(sampleBuffer) : nil
-        let parameterSets = format.map { Self.parameterSets(in: $0, codec: codec).prefix(255) } ?? []
-        var payload = Data([UInt8(parameterSets.count)])
-        for parameterSet in parameterSets {
-            payload.appendBigEndian(UInt16(parameterSet.count))
-            payload.append(parameterSet)
-        }
-
+        var payload = VideoPayload.header(parameterSets: format.map { parameterSets(in: $0, codec: codec) } ?? [])
         let headerBytes = payload.count
         payload.append(Data(count: pictureBytes))
         let status = payload.withUnsafeMutableBytes { bytes in

@@ -232,7 +232,7 @@ final class QualityControllerTests: XCTestCase {
             }
         }
         let tenMinMark = 36_000.0 * frameInterval
-        XCTAssertEqual(reassembler.recentLossRate(now: tenMinMark), 0.0, accuracy: 0.001)
+        XCTAssertEqual(reassembler.recentLossStats(now: tenMinMark).lossRate, 0.0, accuracy: 0.001)
 
         // Sudden TOTAL LOSS starting right after 10 minutes (at t = 600.0s)!
         // Case A: Client detects via Host latestFrameNotice gap within 1s -> 1s sliding loss rate jumps cleanly
@@ -241,7 +241,7 @@ final class QualityControllerTests: XCTestCase {
         _ = reassembler.reconcileLatestHostFrame(hostLatestFrameID: 36_020, now: noticeT1)
         let gapRes = reassembler.reconcileLatestHostFrame(hostLatestFrameID: 36_020, now: noticeT2)
         XCTAssertTrue(gapRes.shouldRequestKeyframe, "10분 정상 후 전체 손실 시 1초 안에 키프레임 요청이 발생해야 합니다.")
-        let lossAtPlus0_9s = reassembler.recentLossRate(now: tenMinMark + 0.90)
+        let lossAtPlus0_9s = reassembler.recentLossStats(now: tenMinMark + 0.90).lossRate
         XCTAssertGreaterThan(lossAtPlus0_9s, 0.20, "10분 정상 후 전체 손실이 1초 안에 최근 1초 손실률에 반영되어야 합니다 (실측: \(lossAtPlus0_9s)).")
 
         // Case B: Even if ALL UDP packets (both video and notices) vanish 100%, Host detects ACK blackout within <= 1.0s!
@@ -401,7 +401,7 @@ final class QualityControllerTests: XCTestCase {
                 let ack = try XCTUnwrap(FrameAckPacket.decodeBody(plain.dropFirst()))
                 let res = flow.onFrameAck(ack, now: arrived.deliverAt)
                 if res.accepted {
-                    _ = qc.evaluate(now: arrived.deliverAt, lossRate1s: reassembler.recentLossRate(now: arrived.deliverAt))
+                    _ = qc.evaluate(now: arrived.deliverAt, lossRate1s: reassembler.recentLossStats(now: arrived.deliverAt).lossRate)
                     if res.shouldDrainPendingSlot, let cap = pendingCap {
                         pendingCap = nil
                         try sendFrame(capturedAt: cap, fromPending: true, at: arrived.deliverAt)
