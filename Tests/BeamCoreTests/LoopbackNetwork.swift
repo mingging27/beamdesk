@@ -239,7 +239,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     }
 
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier, completion: (@Sendable () -> Void)?) {
-        completion?()
+        defer { completion?() }
         guard let network, let socket = lock.withLock({ dead.contains(connectionID) ? nil : tcp[connectionID]?.socket }) else { return }
         network.send(.tcpDown) { [weak network] in network?.client.receivedTCP(packet, on: socket) }
     }
