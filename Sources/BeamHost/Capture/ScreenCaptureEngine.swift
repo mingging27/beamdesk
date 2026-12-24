@@ -21,6 +21,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     private struct PendingCaptureSlot {
         let pixelBuffer: CVPixelBuffer
         let pts: CMTime
+        var epoch: UInt64
         var capturedInputIDs: [UInt32]
         var ackedInputID: UInt32
     }
@@ -42,10 +43,11 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     private var activePipelineGeneration: UInt64 = 0
     private var isPipelineActive: Bool = false
     private var pendingSlot: PendingCaptureSlot?
-    private var lastCapturedBuffer: (pixelBuffer: CVPixelBuffer, pts: CMTime)?
+    private var lastCapturedBuffer: (pixelBuffer: CVPixelBuffer, pts: CMTime, epoch: UInt64)?
     private var lastKeyframeReencodeAt: TimeInterval = 0
     private var lastLiveCaptureAt: TimeInterval = 0
-    private var carryOverDroppedInputIDs: [UInt32] = []
+    private let droppedRetry = DroppedFrameRetryController(retryIntervalSeconds: 0.033)
+    private var droppedRetryTimer: DispatchSourceTimer?
 
     public override init() {
         super.init()
@@ -272,7 +274,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.isPipelineActive = true
             self.pendingSlot = nil
             self.lastCapturedBuffer = nil
-            self.carryOverDroppedInputIDs.removeAll()
+            self.droppedRetry.reset()
+            self.cancelDroppedRetryTimerOnVideoQueue()
         }
     }
 
@@ -282,7 +285,8 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.isPipelineActive = false
             self.pendingSlot = nil
             self.lastCapturedBuffer = nil
-            self.carryOverDroppedInputIDs.removeAll()
+            self.droppedRetry.reset()
+            self.cancelDroppedRetryTimerOnVideoQueue()
         }
         // 2. Stop live SCStream (if active)
         if let active = stream {
@@ -344,6 +348,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 self.encodeSlotOnVideoQueue(
                     pixelBuffer: slot.pixelBuffer,
                     pts: slot.pts,
+                    captureEpoch: slot.epoch,
                     ackedInputID: slot.ackedInputID,
                     capturedInputIDs: slot.capturedInputIDs,
                     fromPendingSlot: true,
@@ -356,6 +361,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 self.encodeSlotOnVideoQueue(
                     pixelBuffer: last.pixelBuffer,
                     pts: last.pts,
+                    captureEpoch: last.epoch,
                     ackedInputID: 0,
                     capturedInputIDs: [],
                     fromPendingSlot: false,
@@ -392,6 +398,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.encodeSlotOnVideoQueue(
                 pixelBuffer: last.pixelBuffer,
                 pts: last.pts,
+                captureEpoch: 0,
                 ackedInputID: 0,
                 capturedInputIDs: [],
                 fromPendingSlot: false,
@@ -419,6 +426,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.encodeSlotOnVideoQueue(
                 pixelBuffer: slot.pixelBuffer,
                 pts: slot.pts,
+                captureEpoch: slot.epoch,
                 ackedInputID: slot.ackedInputID,
                 capturedInputIDs: slot.capturedInputIDs,
                 fromPendingSlot: true,
@@ -438,6 +446,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 self.encodeSlotOnVideoQueue(
                     pixelBuffer: slot.pixelBuffer,
                     pts: slot.pts,
+                    captureEpoch: slot.epoch,
                     ackedInputID: slot.ackedInputID,
                     capturedInputIDs: slot.capturedInputIDs,
                     fromPendingSlot: true,
@@ -448,6 +457,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 self.encodeSlotOnVideoQueue(
                     pixelBuffer: last.pixelBuffer,
                     pts: last.pts,
+                    captureEpoch: last.epoch,
                     ackedInputID: 0,
                     capturedInputIDs: [],
                     fromPendingSlot: false,
@@ -562,17 +572,22 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         now: TimeInterval
     ) {
         lastLiveCaptureAt = now
-        lastCapturedBuffer = (pixelBuffer: pixelBuffer, pts: pts)
         sharpener?.onScreenChanged(now: now, dirtyAreaRatio: dirtyAreaRatio)
 
         let captured = inputCaptureTracker?.onFrameCaptured(at: now)
-        var newCapturedIDs = carryOverDroppedInputIDs + (captured?.resolution.capturedInputIDs ?? [])
-        carryOverDroppedInputIDs.removeAll()
-        var newAckedID = max(newCapturedIDs.max() ?? 0, captured?.resolution.ackedInputID ?? 0)
+        let rawCapturedIDs = captured?.resolution.capturedInputIDs ?? []
+        let rawAckedID = max(rawCapturedIDs.max() ?? 0, captured?.resolution.ackedInputID ?? 0)
         let expiredIDs = captured?.expiredNoChangeIDs ?? []
         if !expiredIDs.isEmpty {
             onFrameCaptured?(0, 0, [], expiredIDs)
         }
+
+        cancelDroppedRetryTimerOnVideoQueue()
+        let captureState = droppedRetry.onNewCapture(capturedInputIDs: rawCapturedIDs, ackedInputID: rawAckedID)
+        let captureEpoch = captureState.epoch
+        var newCapturedIDs = captureState.capturedInputIDs
+        var newAckedID = captureState.ackedInputID
+        lastCapturedBuffer = (pixelBuffer: pixelBuffer, pts: pts, epoch: captureEpoch)
 
         let sendingKey = isSendingKeyframeProvider?() ?? false
         if let flow = flowController {
@@ -586,6 +601,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 encodeSlotOnVideoQueue(
                     pixelBuffer: pixelBuffer,
                     pts: pts,
+                    captureEpoch: captureEpoch,
                     ackedInputID: newAckedID,
                     capturedInputIDs: newCapturedIDs,
                     fromPendingSlot: false,
@@ -598,6 +614,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 pendingSlot = PendingCaptureSlot(
                     pixelBuffer: pixelBuffer,
                     pts: pts,
+                    epoch: captureEpoch,
                     capturedInputIDs: mergedIDs,
                     ackedInputID: mergedAck
                 )
@@ -606,6 +623,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             encodeSlotOnVideoQueue(
                 pixelBuffer: pixelBuffer,
                 pts: pts,
+                captureEpoch: captureEpoch,
                 ackedInputID: newAckedID,
                 capturedInputIDs: newCapturedIDs,
                 fromPendingSlot: false,
@@ -614,9 +632,75 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         }
     }
 
+    private func cancelDroppedRetryTimerOnVideoQueue() {
+        droppedRetryTimer?.cancel()
+        droppedRetryTimer = nil
+    }
+
+    private func scheduleDroppedRetryTimerOnVideoQueue(expectedGen: UInt64) {
+        guard isPipelineActive, activePipelineGeneration == expectedGen else { return }
+        guard let dueAt = droppedRetry.nextRetryDueAt() else { return }
+        cancelDroppedRetryTimerOnVideoQueue()
+
+        let delaySec = max(0.001, dueAt - ProcessInfo.processInfo.systemUptime)
+        let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+        timer.schedule(deadline: .now() + delaySec)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.cancelDroppedRetryTimerOnVideoQueue()
+            guard self.isPipelineActive, self.activePipelineGeneration == expectedGen else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let action = self.droppedRetry.popRetryIfDue(now: now),
+                  let last = self.lastCapturedBuffer,
+                  last.epoch == action.epoch else {
+                return
+            }
+
+            let sendingKey = self.isSendingKeyframeProvider?() ?? false
+            if let flow = self.flowController {
+                if self.pendingSlot == nil && flow.canEncodeNow(now: now, isSendingKeyframe: sendingKey) {
+                    self.encodeSlotOnVideoQueue(
+                        pixelBuffer: last.pixelBuffer,
+                        pts: last.pts,
+                        captureEpoch: action.epoch,
+                        ackedInputID: action.ackedInputID,
+                        capturedInputIDs: action.capturedInputIDs,
+                        fromPendingSlot: false,
+                        isRecoveryKeyframe: false
+                    )
+                } else {
+                    // Respect the single waiting slot & in-flight limit: store into pendingSlot so ACK drain sends it.
+                    _ = flow.onCaptureArrival(now: now, isSendingKeyframe: sendingKey)
+                    let mergedIDs = (self.pendingSlot?.capturedInputIDs ?? []) + action.capturedInputIDs
+                    let mergedAck = max(self.pendingSlot?.ackedInputID ?? 0, action.ackedInputID)
+                    self.pendingSlot = PendingCaptureSlot(
+                        pixelBuffer: last.pixelBuffer,
+                        pts: last.pts,
+                        epoch: action.epoch,
+                        capturedInputIDs: mergedIDs,
+                        ackedInputID: mergedAck
+                    )
+                }
+            } else {
+                self.encodeSlotOnVideoQueue(
+                    pixelBuffer: last.pixelBuffer,
+                    pts: last.pts,
+                    captureEpoch: action.epoch,
+                    ackedInputID: action.ackedInputID,
+                    capturedInputIDs: action.capturedInputIDs,
+                    fromPendingSlot: false,
+                    isRecoveryKeyframe: false
+                )
+            }
+        }
+        timer.resume()
+        droppedRetryTimer = timer
+    }
+
     private func encodeSlotOnVideoQueue(
         pixelBuffer: CVPixelBuffer,
         pts: CMTime,
+        captureEpoch: UInt64,
         ackedInputID: UInt32,
         capturedInputIDs: [UInt32],
         fromPendingSlot: Bool,
@@ -633,6 +717,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             return
         }
 
+        let retryRef = self.droppedRetry
         videoEncoder.encode(
             pixelBuffer: pixelBuffer,
             presentationTimeStamp: pts,
@@ -642,13 +727,31 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             isRecoveryKeyframe: isRecoveryKeyframe,
             rateBudget: rateBudget,
             pipelineGeneration: gen,
-            onEncoded: onEncoded,
+            onEncoded: { [weak self] in
+                if captureEpoch > 0 {
+                    retryRef.onFrameEncoded(epoch: captureEpoch)
+                    self?.videoQueue.async { [weak self] in
+                        if self?.droppedRetry.nextRetryDueAt() == nil {
+                            self?.cancelDroppedRetryTimerOnVideoQueue()
+                        }
+                    }
+                }
+                onEncoded?()
+            },
             onDropped: { [weak self] droppedIDs, dropGen in
                 onNotEncoded?()
                 flow?.didDropBeforeOutput(generation: dropGen)
-                if !droppedIDs.isEmpty {
-                    self?.videoQueue.async {
-                        self?.carryOverDroppedInputIDs.append(contentsOf: droppedIDs)
+                if captureEpoch > 0 {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if retryRef.onFrameDropped(
+                        epoch: captureEpoch,
+                        capturedInputIDs: droppedIDs,
+                        ackedInputID: ackedInputID,
+                        now: now
+                    ) {
+                        self?.videoQueue.async { [weak self] in
+                            self?.scheduleDroppedRetryTimerOnVideoQueue(expectedGen: dropGen)
+                        }
                     }
                 }
             }
