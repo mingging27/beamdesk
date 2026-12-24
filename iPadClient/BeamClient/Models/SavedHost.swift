@@ -3,14 +3,8 @@ import Security
 import LocalAuthentication
 import BeamCore
 
-public enum ConnectionMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case auto = "auto"
-    case homeWiFi = "homeWiFi"
-    case tailscale = "tailscale"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
+extension ConnectionMode {
+    var displayName: String {
         switch self {
         case .auto: return "자동 (집 Wi-Fi / Tailscale)"
         case .homeWiFi: return "집 Wi-Fi 직접 연결"
