@@ -77,7 +77,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 | 맥 클립보드 동기화와 접근 | [ClipboardMonitor.swift](Sources/BeamHostKit/Input/ClipboardMonitor.swift), [PasteboardAccess.swift](Sources/BeamHostKit/Input/PasteboardAccess.swift) |
 | 패킷 형식, 프로토콜 버전 불일치 | [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift), [ControlMessage.swift](Sources/BeamCore/Protocol/ControlMessage.swift), [InputEvent.swift](Sources/BeamCore/Protocol/InputEvent.swift), [StreamConfig.swift](Sources/BeamCore/Protocol/StreamConfig.swift) |
 | 실제 접속이 느릴 때 원인 찾기 | `.build/connection-log`의 기록(왕복 시간, 단계별 지연, 잃은 조각, Tailscale 직접/중계): [ConnectionReport.swift](Sources/BeamCore/Metrics/ConnectionReport.swift), [ConnectionLog.swift](Sources/BeamHostKit/Diagnostics/ConnectionLog.swift), [TailscaleRoute.swift](Sources/BeamHostKit/Diagnostics/TailscaleRoute.swift) |
-| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [InputCaptureTracker.swift](Sources/BeamCore/Metrics/InputCaptureTracker.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift) |
+| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [InputCaptureTracker.swift](Sources/BeamCore/Metrics/InputCaptureTracker.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift), [PipelineUDPCheck.swift](Sources/BeamSelfCheck/PipelineUDPCheck.swift) |
 
 ---
 
