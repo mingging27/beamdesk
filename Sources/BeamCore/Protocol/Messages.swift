@@ -515,6 +515,11 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         lossSampleCount1s: Int = 0
     )
     case clipboardUpdate(text: String, originID: String)
+    /// Insert `text` at the Mac's cursor in one piece. The same `id` again means that the answer got lost, not that the
+    /// text should be inserted twice.
+    case pasteText(id: UUID, text: String, pressReturn: Bool)
+    /// `failure` tells the user what went wrong; `nil` means that the text was pasted.
+    case pasteResult(id: UUID, failure: String?)
     case releaseAllInputs
     case disconnect(reason: String)
 

@@ -1,5 +1,5 @@
 import Foundation
-import CoreGraphics
+import ApplicationServices
 import AppKit
 import BeamCore
 
@@ -7,6 +7,10 @@ import BeamCore
 public protocol RemoteInputInjecting: AnyObject, Sendable {
     func updateDisplay(displayID: UInt32)
     func handle(_ event: InputEvent)
+    /// Inserts `text` in one piece at the cursor and then presses Return if asked to. Returns what went wrong, or `nil`.
+    /// A repeated `id` is the same request again, whose answer got lost.
+    @MainActor
+    func paste(id: UUID, text: String, pressReturn: Bool) async -> String?
     /// Releases every held mouse button and key.
     func releaseAllAndReset()
 }
@@ -34,6 +38,9 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private var momentum: ScrollMomentum?
     private var momentumTimer: DispatchSourceTimer?
     private let eventSource: CGEventSource?
+    @MainActor private lazy var textPaster = TextPaster(pasteboard: SystemPasteboard()) { [weak self] macKeyCode, modifiers in
+        self?.postKeyCombo(keyCode: CGKeyCode(macKeyCode), flags: self?.cgEventFlags(from: modifiers) ?? [])
+    }
 
     public init() {
         self.eventSource = CGEventSource(stateID: .hidSystemState)
@@ -118,6 +125,13 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         case let .systemShortcut(action):
             handleSystemShortcut(action)
         }
+    }
+
+    @MainActor
+    public func paste(id: UUID, text: String, pressReturn: Bool) async -> String? {
+        guard AXIsProcessTrusted() else { return "맥에서 BeamDesk의 '손쉬운 사용' 권한이 꺼져 있어 글을 넣을 수 없습니다." }
+        stopMomentum()
+        return await textPaster.paste(id: id, text: text, pressReturn: pressReturn)
     }
 
     private func mapNormalizedPoint(normX: Float, normY: Float) -> CGPoint {

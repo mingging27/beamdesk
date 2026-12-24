@@ -155,12 +155,29 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
 
 /// Remembers the input that reached the Mac and which buttons are still down.
 final class FakeInput: RemoteInputInjecting, @unchecked Sendable {
+    struct Paste: Equatable {
+        let text: String
+        let pressReturn: Bool
+    }
+
     private let lock = NSLock()
     private var _events: [InputEvent] = []
     private var _isMouseDown = false
+    private var _pastes: [Paste] = []
+    private var pasteFailure: String?
 
     var events: [InputEvent] { lock.withLock { _events } }
     var isMouseDown: Bool { lock.withLock { _isMouseDown } }
+    var pastes: [Paste] { lock.withLock { _pastes } }
+
+    func setPasteFailure(_ failure: String?) { lock.withLock { pasteFailure = failure } }
+
+    func paste(id: UUID, text: String, pressReturn: Bool) async -> String? {
+        lock.withLock {
+            _pastes.append(Paste(text: text, pressReturn: pressReturn))
+            return pasteFailure
+        }
+    }
 
     func updateDisplay(displayID: UInt32) {}
 

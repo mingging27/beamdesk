@@ -38,11 +38,15 @@ extension HostServer {
         }
     }
 
-    internal func injectAndTrack(_ tracked: TrackedInputPacket) {
+    private func noteUserInput() {
         let now = ProcessInfo.processInfo.systemUptime
-        // Never log keystrokes or unicode input contents for user privacy.
         idleDisconnectTracker.onUserInput(at: now)
         mediaPipeline.sharpener.onUserInput(now: now)
+    }
+
+    internal func injectAndTrack(_ tracked: TrackedInputPacket) {
+        // Never log keystrokes or unicode input contents for user privacy.
+        noteUserInput()
         inputInjector.handle(tracked.event)
         if tracked.inputID != 0 && tracked.event.isMeasurableClickOrKey {
             inputCaptureTracker.recordInjectedInput(inputID: tracked.inputID)
@@ -101,6 +105,13 @@ extension HostServer {
             let enabled = stateLock.withLock { self.streamConfig.clipboardSyncEnabled }
             if enabled {
                 delegate?.hostServerDidReceiveRemoteClipboard(text, originID: originID)
+            }
+
+        case let .pasteText(id, text, pressReturn):
+            noteUserInput()
+            Task { [weak self, inputInjector] in
+                let failure = await inputInjector.paste(id: id, text: text, pressReturn: pressReturn)
+                self?.sendControlMessage(.pasteResult(id: id, failure: failure))
             }
 
         case .releaseAllInputs:
