@@ -2,6 +2,7 @@ import UIKit
 import BeamCore
 
 /// External hardware keyboard handling for `RemoteInputSurfaceView`:
+/// - Caps Lock, the 한/영 key and a lone tap on the right ⌘ switch the Mac between Korean and English
 /// - Coding shortcut priority (`UIKeyCommand.wantsPriorityOverSystemBehavior`)
 /// - `pressesBegan` / `pressesEnded` / `pressesCancelled` with held-key deduplication
 /// - 0.1s `.common` RunLoop `keyHoldKeepAlive` heartbeats for Mac-side key repeat
@@ -72,7 +73,12 @@ extension RemoteInputSurfaceView {
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
-            if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
+            let hidUsage = Int(key.keyCode.rawValue)
+            if KeyCodeMap.switchesInputSource(hidUsage: hidUsage) {
+                session?.sendInput(.systemShortcut(.switchInputSource), occurredAt: eventTimestamp)
+                handled = true
+            } else if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: hidUsage) {
+                languageKeyTap.keyDown(macCode, at: press.timestamp)
                 let mods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
                 if shortcutDeduplicator.onPressesBegan(macKeyCode: macCode, modifiers: mods) {
                     session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: eventTimestamp)
@@ -88,9 +94,15 @@ extension RemoteInputSurfaceView {
         var handled = false
         for press in presses {
             guard let key = press.key else { continue }
-            if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
+            let hidUsage = Int(key.keyCode.rawValue)
+            if KeyCodeMap.switchesInputSource(hidUsage: hidUsage) {
+                handled = true
+            } else if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: hidUsage) {
                 if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode) {
                     session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
+                }
+                if languageKeyTap.keyUp(macCode, at: press.timestamp) {
+                    session?.sendInput(.systemShortcut(.switchInputSource))
                 }
                 if !stickyModifiers.isEmpty {
                     stickyModifiers = []

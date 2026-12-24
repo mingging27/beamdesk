@@ -355,6 +355,48 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(KeyCodeMap.macKeyCode(fromHIDUsage: 0x2B), KeyCodeMap.macKeyTab)
     }
 
+    /// The Mac does not react to a Caps Lock that comes from an app, so neither key may be sent as a key.
+    func testCapsLockAndTheKoreanKeySwitchTheLanguageInsteadOfBeingTyped() {
+        for hidUsage in [0x39, 0x90] {
+            XCTAssertTrue(KeyCodeMap.switchesInputSource(hidUsage: hidUsage))
+            XCTAssertNil(KeyCodeMap.macKeyCode(fromHIDUsage: hidUsage))
+        }
+        XCTAssertFalse(KeyCodeMap.switchesInputSource(hidUsage: 0x2C), "스페이스바는 글자입니다.")
+    }
+
+    /// On a Korean K380 the 한/영 key is the right ⌘ of an iPad.
+    func testTheRightCommandKeyAloneIsTheKoreanKey() {
+        let command = KeyCodeMap.macKeyRightCommand
+        var tap = LoneKeyTap(macKeyCode: command)
+        tap.keyDown(command, at: 10)
+        XCTAssertTrue(tap.keyUp(command, at: 10.12))
+        XCTAssertFalse(tap.keyUp(command, at: 10.13), "한 번 누르면 한 번만 바뀝니다.")
+    }
+
+    func testTheRightCommandKeyIsStillAModifier() {
+        let command = KeyCodeMap.macKeyRightCommand
+        var tap = LoneKeyTap(macKeyCode: command)
+
+        tap.keyDown(command, at: 10)
+        tap.keyDown(KeyCodeMap.macKeyS, at: 10.05)
+        XCTAssertFalse(tap.keyUp(KeyCodeMap.macKeyS, at: 10.1))
+        XCTAssertFalse(tap.keyUp(command, at: 10.15), "⌘S")
+
+        tap.keyDown(command, at: 20)
+        tap.somethingElseHappened()
+        XCTAssertFalse(tap.keyUp(command, at: 20.1), "⌘를 누르고 클릭")
+
+        tap.keyDown(command, at: 30)
+        XCTAssertFalse(tap.keyUp(command, at: 30.6), "누르고 있다가 마음을 바꿈")
+
+        tap.keyDown(KeyCodeMap.macKeyS, at: 40)
+        tap.keyDown(command, at: 40.05)
+        XCTAssertFalse(tap.keyUp(command, at: 40.1), "다른 키를 누른 채로")
+        XCTAssertFalse(tap.keyUp(KeyCodeMap.macKeyS, at: 40.15))
+        tap.keyDown(command, at: 50)
+        XCTAssertTrue(tap.keyUp(command, at: 50.1))
+    }
+
     // MARK: - Scrolling
 
     func testScrollEventsCarryTheirPosition() {

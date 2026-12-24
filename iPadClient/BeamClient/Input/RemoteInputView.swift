@@ -107,6 +107,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
     internal let shortcutDeduplicator = KeyboardShortcutDeduplicator()
+    internal var languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
     internal var keyKeepAliveTimer: Timer?
 
     internal let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
@@ -162,6 +163,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         keyKeepAliveTimer?.invalidate()
         keyKeepAliveTimer = nil
         shortcutDeduplicator.reset()
+        languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
         isDirectDragging = false
         isIndirectDragging = false
         isTrackpadDragging = false
@@ -257,6 +259,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        languageKeyTap.somethingElseHappened()
         let activeCount = event?.allTouches?.filter { $0.phase == .began || $0.phase == .moved || $0.phase == .stationary }.count ?? touches.count
 
         if let firstTouch = touches.min(by: { $0.timestamp < $1.timestamp }) {
@@ -477,6 +480,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var scrollScale: CGFloat { naturalScrolling ? scrollGain : -scrollGain }
 
     private func scrollMac(dx: CGFloat, dy: CGFloat, at anchor: CGPoint) {
+        languageKeyTap.somethingElseHappened()
         session?.sendInput(.scroll(
             dx: Float(dx * scrollScale),
             dy: Float(dy * scrollScale),

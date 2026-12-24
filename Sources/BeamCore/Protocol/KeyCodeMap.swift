@@ -37,6 +37,7 @@ public enum KeyCodeMap {
     public static let macKeyB: UInt16 = 0x0B
     public static let macKeySlash: UInt16 = 0x2C
     public static let macKeyGrave: UInt16 = 0x32
+    public static let macKeyRightCommand: UInt16 = 0x36
 
     /// macOS virtual key codes for pure modifier keys (tracked & released, never auto-repeated).
     public static let modifierKeyCodes: Set<UInt16> = [
@@ -70,6 +71,12 @@ public enum KeyCodeMap {
     /// Converts USB HID usage code (`UIKeyboardHIDUsage.rawValue`) -> macOS `CGKeyCode`.
     public static func macKeyCode(fromHIDUsage hid: Int) -> UInt16? {
         hidToMac[hid]
+    }
+
+    /// Caps Lock, as on a Mac that is set up for Korean, and the 한/영 key (LANG1). They have no Mac key code here, because
+    /// macOS ignores both when an app presses them.
+    public static func switchesInputSource(hidUsage: Int) -> Bool {
+        hidUsage == 0x39 || hidUsage == 0x90
     }
 
     /// Converts a lowercase single ASCII character (from soft keyboard + sticky modifiers) -> macOS `CGKeyCode`.
@@ -146,7 +153,6 @@ public enum KeyCodeMap {
         0x36: 0x2B, // ,
         0x37: 0x2F, // .
         0x38: 0x2C, // /
-        0x39: 0x39, // Caps Lock
 
         // Function keys F1-F12
         0x3A: 0x7A, // F1
@@ -181,10 +187,8 @@ public enum KeyCodeMap {
         0xE4: 0x3E, // Right Control
         0xE5: 0x3C, // Right Shift
         0xE6: 0x3D, // Right Option/Alt
-        0xE7: 0x36, // Right Command/GUI
+        0xE7: macKeyRightCommand,
 
-        // Korean / Language Keys
-        0x90: 0x39, // LANG1 (Hangul/English -> map to CapsLock/InputSwitch)
-        0x91: 0x66  // LANG2 (Hanja/Eisu)
+        0x91: 0x66 // LANG2 (한자)
     ]
 }
