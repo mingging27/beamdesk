@@ -53,13 +53,21 @@
 | B-1 | RustDesk vs 1단계 기준 지연 비교 | **미확인** | 같은 집 Wi-Fi에서 Mac과 iPad Air 4를 나란히 두고, VS Code에서 커서 이동·탭 전환·스크롤 클릭을 240fps 슬로모션으로 촬영(10회 이상). 손가락이 화면에 닿는 프레임부터 iPad 화면 변화 프레임까지 측정 | 기준값 기록 완료(수치 비교용). 1단계 측정 전에는 "지연 해결" 판정 금지 | 1단계 (`BeamDesk-fix`) |
 | B-2 | HUD 측정값과 240fps 영상 측정값 일치 | **미확인** | 1단계(또는 v1.0) 앱에서 동일 동작을 240fps 슬로모션으로 촬영하며 화면 상단 HUD의 `클릭→표시` 값과 영상 실측값 비교 | HUD 측정값이 240fps 영상 실측값과 일관된 범위(±30ms 이내, 2단계 이후 손가락 닿는 시각 기준) | 1단계(`LatencyMetrics.swift`), 2단계(`RemoteFingers.swift`, `TouchTimestampResolver.swift`) |
 
+### 지금까지 실기에서 잰 값 (`클릭→표시`)
+
+| 날짜 | 버전 | 네트워크 | p50 | p95 | 횟수 | 비고 |
+|---|---|---|---|---|---|---|
+| 2026-12-24 | `050d81b` | 집 Wi-Fi | 173ms | 440ms | 129 | 표시 시각을 실제보다 늦게 재던 버전이라 조금 크게 나온 값 |
+| 2026-12-24 | `050d81b` | 폰 핫스팟 + Tailscale | 147ms | 380ms | 200 | 위와 같음 |
+| 2026-12-24 | `c1c7361` | 집 Wi-Fi | 92ms | 약 204ms | 322 | `.build/connection-log`에서 계산. 5초마다의 값을 합친 것이라 p95는 어림값 |
+
 ---
 
 ## 1단계: 단순화와 측정
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
-| S1-1 | Apple Development 서명 및 권한 유지 | **미확인** | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
+| S1-1 | Apple Development 서명 및 권한 유지 | **확인됨** (2026-12-24, `install.sh`로 새로 빌드한 `c1c7361`이 권한을 다시 묻지 않고 화면·입력 동작) | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
 | S1-2 | UDP 전용 스트리밍 및 UDP 차단 시 원인 표시 | **미확인** | ① 정상 집 Wi-Fi에서 접속해 UDP 확인 후 스트리밍 시작 확인 ② 호스트 UDP 포트(47920)를 임시 차단하거나 도달 불가 상태에서 접속 시도 | ① UDP 확인 완료 후에만 화면 표시 ② TCP 영상 폴백 없이 iPad 화면에 UDP 경로 실패 원인이 표시됨 | 1단계 (`TransportLayer.swift` `HostStreamGate`, `HostServer.swift`, `ClientConnection.swift`) |
 | S1-3 | 집 Wi-Fi 접속 허용 토글 및 타 Wi-Fi 이동 시 자동 꺼짐 | **미확인** | ① 맥 호스트에서 "집 Wi-Fi 접속"을 끄고 Wi-Fi 사설 IP로 접속 시도 → 거절 확인 ② 집 Wi-Fi 켠 상태에서 맥을 폰 핫스팟 등 다른 공유기로 전환 | ① 집 Wi-Fi IP 접속 거절(Tailscale만 허용) ② 다른 Wi-Fi(라우터/게이트웨이 변경) 감지 시 "집 Wi-Fi 접속" 토글이 자동으로 꺼짐 | 1단계 (`HostBindPolicy.swift`, `WiFiSignatureReader.swift`, `DirectHostTransport.swift`) |
 | S1-4 | 코딩 기본 화질 (iPad Air 4 맞춤 · 60fps · 12Mbps · 무음) | **미확인** | 기본 "코딩" 설정으로 연결해 HUD의 해상도·FPS·비트레이트 확인 및 VS Code 14px 코드·한글 주석 가독성 확인 | 맥 화면 비율 유지, 긴 변 ≤ 2360px(확대 없음), 최대 60fps, 상한 12Mbps, 오디오 꺼짐 | 1단계 (`StreamConfig.swift` `CodingResolutionCalculator`, `StreamLimits.swift`, `ScreenCaptureEngine.swift`) |
@@ -114,7 +122,7 @@
 | S4-5 | iPad 화면 키보드 한글 입력 자모 분리 방지 | **미확인** | iPad 화면 키보드(두벌식)로 VS Code/터미널에 `"안녕하세요 한글 주석 테스트"` 및 Enter·Backspace 입력 | 자모 분리(`ㅇㅏㄴㄴㅕㅇ`)나 마지막 글자 누락 없이 정상 조합되어 입력되고 Enter 전 마지막 음절도 누락 없음 | 4단계 (`SoftKeyboardIMEProcessor.swift`, `RemoteSoftKeyboard.swift`) |
 | S4-6 | 외장 키보드 키 반복 및 0.3초 무신호 자동 정지 | **미확인** | 외장 키보드에서 방향키(←/→/↑/↓), Backspace, 일반 글자를 2초간 누르고 있다가 뗌. 입력 중 의도적으로 연결/포커스 전환(`pressesCancelled`) 유도 | macOS와 유사하게 0.4초 후 부드럽게 반복되며, 키를 떼거나 취소/끊김 시 0.3초 이내 반복이 즉시 멈추고 키가 풀림 | 4단계 (`MacKeyRepeatController.swift`, `InputInjector.swift`, `RemoteHardwareKeyboard.swift`) |
 | S4-7 | 코딩 단축키 전달 및 특수키 바 버튼 동작 | **미확인** | 외장 키보드로 `⌘P, ⌘⇧P, ⌘S, ⌘W, ⌘F, ⌘⇧F, ⌘/, ⌘D, ⌘B, ⌘Z, ⌘⇧Z, ⌃\`, ⌥방향키, ⌘방향키, Esc, Tab, ⇧Tab` 실행 및 특수키 바 버튼(`한/영`, `Spotlight` 포함) 동작 확인 | iPadOS 우선권 허용 단축키가 맥 VS Code에 전달되며, iPadOS가 가로채는 `⌃Space`·`Spotlight`(⌘Space)·`⌘W`(멀티윈도우 상황 등)는 특수키 바 버튼으로 확실히 실행됨 | 4단계 (`CodingShortcutCatalog.swift`, `RemoteHardwareKeyboard.swift`, `RemoteSessionView.swift`) |
-| S4-8 | 외장 키보드 한/영 전환 | **미확인** (맥이 단축키를 찾아 누르는 부분은 자동 테스트 통과) | VS Code에서 ① Caps Lock ② 한/영 키(K380은 오른쪽 ⌘) ③ 오른쪽 ⌘ 톡 치기로 각각 다섯 번씩 바꾸며, 누르자마자 `한글`과 `abc`를 번갈아 빠르게 입력. 이어서 오른쪽 `⌘C`, `⌘V` | 누를 때마다 정확히 한 번 바뀌고 바꾼 직후 첫 글자부터 맞는 언어로 들어감. 대문자로 고정되지 않음. 오른쪽 ⌘를 단축키로 쓸 때는 바뀌지 않음 | `RemoteHardwareKeyboard.swift`, `KeyCodeMap.swift`, `LoneKeyTap.swift`, `SystemHotKey.swift`, `InputInjector.swift` |
+| S4-8 | 외장 키보드 한/영 전환 | **① 확인됨** (2026-12-24, K380, 집 Wi-Fi), 나머지 미확인 | VS Code에서 ① Caps Lock ② 한/영 키(K380은 오른쪽 ⌘) ③ 오른쪽 ⌘ 톡 치기로 각각 다섯 번씩 바꾸며, 누르자마자 `한글`과 `abc`를 번갈아 빠르게 입력. 이어서 오른쪽 `⌘C`, `⌘V` | 누를 때마다 정확히 한 번 바뀌고 바꾼 직후 첫 글자부터 맞는 언어로 들어감. 대문자로 고정되지 않음. 오른쪽 ⌘를 단축키로 쓸 때는 바뀌지 않음 | `RemoteHardwareKeyboard.swift`, `KeyCodeMap.swift`, `LoneKeyTap.swift`, `SystemHotKey.swift`, `InputInjector.swift` |
 | S4-9 | 외장 마우스 | **미확인** (버튼 판정은 자동 테스트 통과) | VS Code에서 ① 버튼을 누른 채 떼지 않고 커서가 옮겨지는지 보기 ② 누른 채 끌어 글자 선택, 두 번 클릭한 채 끌어 단어 선택 ③ 오른쪽 클릭, 가운데 버튼으로 탭 닫기 ④ `⌘`를 누른 채 클릭(정의로 이동)한 뒤 `⌘`를 떼고 클릭 ⑤ 0.5초 넘게 누르고 있기 ⑥ Finder에서 폴더 두 번 클릭 | 떼기 전에 눌리는 순간 바로 반응함. 끌기는 누른 글자부터 선택됨. `⌘`를 뗀 뒤의 클릭은 보통 클릭임. 오래 눌러도 오른쪽 클릭이 되지 않음. 폴더가 열림 | `RemoteMouse.swift`, `MouseButtons.swift`, `InputInjector.swift` |
 | S4.1-1 | 연속 60fps 저지연 인코딩 및 동적 해상도/비트레이트 전환 무교착 | **미확인** | 60fps 스크롤 중 iPad 설정에서 해상도/FPS/비트레이트를 수차례 연속 변경하고 연결 해제·재접속 반복 | 인코더 교착·화면 멈춤 없이 매 전환 후 1초 이내 새 화면 표시, 정지 시 HUD `전송중` 0장 복귀, 인코딩 시간 p50 ≤ 17ms | 4.1단계 (`VideoEncoder.swift`, `ScreenCaptureEngine.swift`, `PipelineRestartCoalescer.swift`) |
 | S4.1-2 | 한글 입력 도중 클릭/방향키/단축키 전환 시 Backspace 미전송 | **미확인** | iPad 화면 키보드로 `"하"` 입력 직후 조합을 끝내지 않고 다른 줄을 클릭한 뒤 `"ㄴ"` 입력 (방향키·단축키 전환도 동일 확인) | 클릭 전 `"하"`가 정상 확정되고, 클릭 후 `"ㄴ"` 입력 시 엉뚱한 위치에 Backspace가 전송되지 않음 | 4.1단계 (`SoftKeyboardIMEProcessor.swift`, `RemoteSoftKeyboard.swift`, `RemoteInputView.swift`) |
