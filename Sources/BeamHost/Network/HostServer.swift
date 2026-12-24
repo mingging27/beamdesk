@@ -179,6 +179,11 @@ public final class HostServer: @unchecked Sendable {
         captureEngine.updateFPS(sanitized.fps)
         captureEngine.updateBitrate(kbps: sanitized.targetBitrateKbps)
 
+        // Mac is the single source of truth: push authoritative config to iPad on every change.
+        if authCoordinator.currentActiveTCPConnID != nil {
+            sendControlMessage(.configSync(activeConfig: sanitized, audioSampleRate: 48_000, audioChannels: 2))
+        }
+
         if needsRestart {
             scheduleCapturePipelineRestart()
         }
@@ -561,9 +566,14 @@ public final class HostServer: @unchecked Sendable {
         case .requestKeyframe:
             captureEngine.requestKeyframe()
 
+        case let .updateConfigPatch(patch):
+            let merged = stateLock.withLock { patch.applied(to: self.streamConfig) }
+            updateStreamConfig(merged)
+            delegate?.hostServerDidUpdateConfig(merged)
+
         case let .updateConfig(newConfig):
-            delegate?.hostServerDidUpdateConfig(newConfig)
             updateStreamConfig(newConfig)
+            delegate?.hostServerDidUpdateConfig(newConfig)
 
         case let .abrFeedback(_, lossRate, receivedFPS, decodeMs, fecRecovered, _, lossSampleCount1s):
             let inFlight = flowController.inFlightCount

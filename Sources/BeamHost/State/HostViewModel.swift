@@ -43,7 +43,9 @@ public final class HostViewModel: ObservableObject {
             if let data = try? JSONEncoder().encode(streamConfig) {
                 UserDefaults.standard.set(data, forKey: Keys.streamConfig)
             }
-            server?.updateStreamConfig(streamConfig)
+            if !isApplyingServerConfig {
+                server?.updateStreamConfig(streamConfig)
+            }
         }
     }
 
@@ -102,6 +104,7 @@ public final class HostViewModel: ObservableObject {
     private var bridgeDelegate: HostDelegateBridge?
     private var pairingCountdownTimer: Timer?
     private var approvalTimeoutTask: Task<Void, Never>?
+    private var isApplyingServerConfig: Bool = false
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
@@ -512,6 +515,13 @@ public final class HostViewModel: ObservableObject {
         clipboardMonitor.applyRemoteText(text, originID: originID)
     }
 
+    fileprivate func applyServerUpdatedConfig(_ config: StreamConfig) {
+        guard streamConfig != config else { return }
+        isApplyingServerConfig = true
+        defer { isApplyingServerConfig = false }
+        streamConfig = config
+    }
+
     fileprivate func handleRegisteredDeviceUpdated(_ device: RegisteredDevice?) {
         self.registeredDevice = device
         if let device {
@@ -629,10 +639,7 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
 
     func hostServerDidUpdateConfig(_ config: StreamConfig) {
         Task { @MainActor [weak self] in
-            guard let vm = self?.viewModel else { return }
-            if vm.streamConfig != config {
-                vm.streamConfig = config
-            }
+            self?.viewModel?.applyServerUpdatedConfig(config)
         }
     }
 

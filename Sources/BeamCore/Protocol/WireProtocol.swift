@@ -4,7 +4,7 @@ import Foundation
 public enum BeamWire {
     public static let magic0: UInt8 = 0x42 // 'B'
     public static let magic1: UInt8 = 0x4D // 'M'
-    public static let protocolVersion: UInt8 = 4
+    public static let protocolVersion: UInt8 = 5
     public static let defaultDirectPort: UInt16 = 47920
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
     public static let maxPreAuthTCPBytes: Int = 4 * 1024 // 4 KB strict ceiling before auth completes

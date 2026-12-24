@@ -622,4 +622,46 @@ final class Step5_3BugFixTests: XCTestCase {
         let snap = metrics.snapshot(now: 20.07, pathKind: .homeWiFi, inFlightFrames: 0, fps: 60, bitrateMbps: 4, codec: .hevc, width: 2360, height: 1534)
         XCTAssertEqual(snap.pendingCapturedClickCount, 0, "측정기 프레임 번호가 리셋되어 새 세션 #1 클릭이 정상 완료되어야 합니다.")
     }
+
+    // MARK: - Other Bug #2: Mac is single config owner; pushes configSync to iPad; iPad sends partial patch; updateStreamConfig called once
+
+    func testOtherBug2MacAuthoritativeConfigSyncAndPartialClientPatchWithoutClobberOrDoubleApply() throws {
+        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 5, "설정 동기화 메시지 추가에 따라 프로토콜 버전을 5 이상으로 올려야 합니다.")
+
+        // Mac starts with coding default, then Mac user turns audio ON and changes bitrate to 8 Mbps
+        var macConfig = StreamConfig.codingDefault()
+        macConfig.displayID = 1
+        macConfig.audioEnabled = true
+        macConfig.targetBitrateKbps = 8_000
+
+        // iPad only switches display to #2 -> sends a partial patch with ONLY displayID set
+        let displayPatch = StreamConfigPatch(displayID: 2)
+        XCTAssertEqual(displayPatch.displayID, 2)
+        XCTAssertNil(displayPatch.audioEnabled)
+        XCTAssertNil(displayPatch.targetBitrateKbps)
+
+        // Wire round-trip for partial patch and authoritative configSync
+        let patchMsg = ControlMessage.updateConfigPatch(displayPatch)
+        let patchInner = try patchMsg.encodeInner()
+        let decodedPatch = try ControlMessage.decodeJSON(patchInner.dropFirst())
+        XCTAssertEqual(decodedPatch, patchMsg)
+
+        let merged = displayPatch.applied(to: macConfig)
+        XCTAssertEqual(merged.displayID, 2)
+        XCTAssertTrue(merged.audioEnabled, "iPad가 디스플레이만 바꿨을 때 맥의 오디오 설정을 덮어쓰면 안 됩니다.")
+        XCTAssertEqual(merged.targetBitrateKbps, 8_000, "iPad가 디스플레이만 바꿨을 때 맥의 비트레이트를 덮어쓰면 안 됩니다.")
+
+        let syncMsg = ControlMessage.configSync(activeConfig: merged, audioSampleRate: 48_000, audioChannels: 2)
+        let syncInner = try syncMsg.encodeInner()
+        let decodedSync = try ControlMessage.decodeJSON(syncInner.dropFirst())
+        XCTAssertEqual(decodedSync, syncMsg)
+
+        // Diff helper emits only changed fields
+        var edited = merged
+        edited.fps = 30
+        let diff = StreamConfigPatch.diff(from: merged, to: edited)
+        XCTAssertEqual(diff.fps, 30)
+        XCTAssertNil(diff.displayID)
+        XCTAssertNil(diff.audioEnabled)
+    }
 }

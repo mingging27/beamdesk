@@ -95,18 +95,22 @@ public enum QualityPreset: String, Codable, CaseIterable, Sendable, Identifiable
     }
 
     public func apply(to base: StreamConfig) -> StreamConfig {
-        var cfg = base
+        patch().applied(to: base)
+    }
+
+    public func patch() -> StreamConfigPatch {
         switch self {
         case .coding:
-            cfg.codec = .hevc
-            cfg.fps = 60
-            cfg.resolutionPreset = .codingFit
-            cfg.targetBitrateKbps = 12_000
-            cfg.adaptiveBitrate = true
-            cfg.fecEnabled = true
-            cfg.audioEnabled = false
+            return StreamConfigPatch(
+                codec: .hevc,
+                fps: 60,
+                resolutionPreset: .codingFit,
+                targetBitrateKbps: 12_000,
+                adaptiveBitrate: true,
+                fecEnabled: true,
+                audioEnabled: false
+            )
         }
-        return cfg
     }
 }
 
@@ -171,6 +175,80 @@ public struct StreamConfig: Codable, Equatable, Sendable {
 
     public static func codingDefault() -> StreamConfig {
         StreamConfig()
+    }
+}
+
+/// Partial update sent by iPad so client requests change only targeted fields without clobbering Mac-owned settings.
+public struct StreamConfigPatch: Codable, Equatable, Sendable {
+    public var displayID: UInt32?
+    public var codec: VideoCodec?
+    public var fps: Int?
+    public var resolutionPreset: ResolutionPreset?
+    public var targetBitrateKbps: Int?
+    public var adaptiveBitrate: Bool?
+    public var fecEnabled: Bool?
+    public var audioEnabled: Bool?
+    public var clipboardSyncEnabled: Bool?
+    public var showCursor: Bool?
+
+    public init(
+        displayID: UInt32? = nil,
+        codec: VideoCodec? = nil,
+        fps: Int? = nil,
+        resolutionPreset: ResolutionPreset? = nil,
+        targetBitrateKbps: Int? = nil,
+        adaptiveBitrate: Bool? = nil,
+        fecEnabled: Bool? = nil,
+        audioEnabled: Bool? = nil,
+        clipboardSyncEnabled: Bool? = nil,
+        showCursor: Bool? = nil
+    ) {
+        self.displayID = displayID
+        self.codec = codec
+        self.fps = fps
+        self.resolutionPreset = resolutionPreset
+        self.targetBitrateKbps = targetBitrateKbps
+        self.adaptiveBitrate = adaptiveBitrate
+        self.fecEnabled = fecEnabled
+        self.audioEnabled = audioEnabled
+        self.clipboardSyncEnabled = clipboardSyncEnabled
+        self.showCursor = showCursor
+    }
+
+    public var isEmpty: Bool {
+        displayID == nil && codec == nil && fps == nil && resolutionPreset == nil &&
+        targetBitrateKbps == nil && adaptiveBitrate == nil && fecEnabled == nil &&
+        audioEnabled == nil && clipboardSyncEnabled == nil && showCursor == nil
+    }
+
+    public func applied(to current: StreamConfig) -> StreamConfig {
+        var out = current
+        if let displayID { out.displayID = displayID }
+        if let codec { out.codec = codec }
+        if let fps { out.fps = min(60, max(15, fps)) }
+        if let resolutionPreset { out.resolutionPreset = resolutionPreset }
+        if let targetBitrateKbps { out.targetBitrateKbps = targetBitrateKbps }
+        if let adaptiveBitrate { out.adaptiveBitrate = adaptiveBitrate }
+        if let fecEnabled { out.fecEnabled = fecEnabled }
+        if let audioEnabled { out.audioEnabled = audioEnabled }
+        if let clipboardSyncEnabled { out.clipboardSyncEnabled = clipboardSyncEnabled }
+        if let showCursor { out.showCursor = showCursor }
+        return out
+    }
+
+    public static func diff(from old: StreamConfig, to new: StreamConfig) -> StreamConfigPatch {
+        StreamConfigPatch(
+            displayID: old.displayID != new.displayID ? new.displayID : nil,
+            codec: old.codec != new.codec ? new.codec : nil,
+            fps: old.fps != new.fps ? new.fps : nil,
+            resolutionPreset: old.resolutionPreset != new.resolutionPreset ? new.resolutionPreset : nil,
+            targetBitrateKbps: old.targetBitrateKbps != new.targetBitrateKbps ? new.targetBitrateKbps : nil,
+            adaptiveBitrate: old.adaptiveBitrate != new.adaptiveBitrate ? new.adaptiveBitrate : nil,
+            fecEnabled: old.fecEnabled != new.fecEnabled ? new.fecEnabled : nil,
+            audioEnabled: old.audioEnabled != new.audioEnabled ? new.audioEnabled : nil,
+            clipboardSyncEnabled: old.clipboardSyncEnabled != new.clipboardSyncEnabled ? new.clipboardSyncEnabled : nil,
+            showCursor: old.showCursor != new.showCursor ? new.showCursor : nil
+        )
     }
 }
 
@@ -388,6 +466,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case clientDisplayMetrics(widthPx: Int, heightPx: Int)
     case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32)
     case updateConfig(StreamConfig)
+    case updateConfigPatch(StreamConfigPatch)
+    case configSync(activeConfig: StreamConfig, audioSampleRate: Int, audioChannels: Int)
     case requestKeyframe
     case ping(clientTimestampNs: UInt64)
     case pong(clientTimestampNs: UInt64, serverTimestampNs: UInt64, hostInFlightFrames: Int)

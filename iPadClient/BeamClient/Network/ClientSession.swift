@@ -299,19 +299,22 @@ public final class ClientSession: ObservableObject {
     public func updateStreamConfig(_ config: StreamConfig) {
         var sanitized = config
         sanitized.fps = max(15, min(60, config.fps))
+        let patch = StreamConfigPatch.diff(from: activeConfig, to: sanitized)
+        guard !patch.isEmpty else { return }
         activeConfig = sanitized
-        sendControlMessage(.updateConfig(sanitized))
+        sendControlMessage(.updateConfigPatch(patch))
     }
 
     public func applyQualityPreset(_ preset: QualityPreset) {
-        let updated = preset.apply(to: activeConfig)
-        updateStreamConfig(updated)
+        let patch = preset.patch()
+        activeConfig = patch.applied(to: activeConfig)
+        sendControlMessage(.updateConfigPatch(patch))
     }
 
     public func selectDisplay(_ displayID: UInt32) {
-        var updated = activeConfig
-        updated.displayID = displayID
-        updateStreamConfig(updated)
+        guard activeConfig.displayID != displayID else { return }
+        activeConfig.displayID = displayID
+        sendControlMessage(.updateConfigPatch(StreamConfigPatch(displayID: displayID)))
     }
 
     public func requestKeyframeNow() {
@@ -584,6 +587,14 @@ public final class ClientSession: ObservableObject {
 
             self.state = .verifyingUDP("\(pathKind.rawValue) UDP 경로 확인 중...")
             transport.startUDP(address: activeTargetAddress, port: udpPort)
+
+        case let .configSync(cfg, audioSR, audioCh):
+            self.activeConfig = cfg
+            if cfg.audioEnabled {
+                audioPlayer.start(sampleRate: Double(audioSR), channels: UInt32(audioCh))
+            } else {
+                audioPlayer.stop()
+            }
 
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
