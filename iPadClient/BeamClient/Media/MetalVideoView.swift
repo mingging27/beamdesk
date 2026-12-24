@@ -355,9 +355,9 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         encoder.endEncoding()
         if let metaToReport {
             let callback = self.onFramePresented
-            drawable.addPresentedHandler { _ in
-                let presentedAt = ProcessInfo.processInfo.systemUptime
-                callback(metaToReport, presentedAt)
+            drawable.addPresentedHandler { shown in
+                // The handler runs a little later than the picture appears. 0 means that iPadOS skipped this drawable.
+                callback(metaToReport, shown.presentedTime > 0 ? shown.presentedTime : ProcessInfo.processInfo.systemUptime)
             }
         }
         cmdBuf.present(drawable)
