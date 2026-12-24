@@ -258,7 +258,7 @@ public final class ClientSettingsStore: ObservableObject {
         self.pinchZoomEnabled = ud.object(forKey: Keys.pinchZoom) as? Bool ?? false
         self.hapticsEnabled = ud.object(forKey: Keys.haptics) as? Bool ?? true
         self.autoClipboardSync = ud.object(forKey: Keys.autoClipboard) as? Bool ?? true
-        self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
+        self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? false
         // Query Keychain metadata ONCE at startup instead of on every SwiftUI body evaluation.
         self.registeredKeyHostIDs = Set(self.hosts.compactMap { KeychainStore.hasStoredDeviceKey(for: $0.id) ? $0.id : nil })
     }
