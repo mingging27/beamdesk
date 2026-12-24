@@ -114,26 +114,12 @@ extension HostServer {
         }
     }
 
-    internal func sendControlMessageAndWait(_ msg: ControlMessage, timeoutSeconds: Double = 0.3) async {
+    /// Returns once the message has left the Mac, or after 0.3 seconds when it cannot.
+    internal func sendControlMessageAndWait(_ msg: ControlMessage) async {
         guard let inner = try? msg.encodeInner() else { return }
-        final class OnceResume: @unchecked Sendable {
-            private let lock = NSLock()
-            private var resumed = false
-            func tryResume() -> Bool {
-                lock.withLock {
-                    guard !resumed else { return false }
-                    resumed = true
-                    return true
-                }
-            }
-        }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let once = OnceResume()
-            let finish: @Sendable () -> Void = {
-                if once.tryResume() {
-                    continuation.resume()
-                }
-            }
+            let once = OnceContinuation(continuation)
+            let finish: @Sendable () -> Void = { once.resume(returning: ()) }
             controlSender.encryptAndSend(
                 sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
                 innerData: inner,
@@ -146,7 +132,7 @@ extension HostServer {
                 },
                 onSkipped: finish
             )
-            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + max(0.05, timeoutSeconds), execute: finish)
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.3, execute: finish)
         }
     }
 

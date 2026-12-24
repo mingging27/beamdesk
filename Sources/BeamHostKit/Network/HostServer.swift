@@ -2,28 +2,13 @@ import Foundation
 import CryptoKit
 import BeamCore
 
+/// An iPad that scanned the QR code and waits for a click on the Mac.
 public struct PendingPairingRequest: Identifiable, Sendable {
-    private final class OnceResolver: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Bool, Never>?
-        init(_ continuation: CheckedContinuation<Bool, Never>) {
-            self.continuation = continuation
-        }
-        func resolve(_ approved: Bool) {
-            let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
-                let c = continuation
-                continuation = nil
-                return c
-            }
-            cont?.resume(returning: approved)
-        }
-    }
-
-    public let id: UUID
+    public let id = UUID()
     public let connectionID: ObjectIdentifier
     public let clientDeviceID: String
     public let clientDeviceName: String
-    private let resolver: OnceResolver
+    private let answer: OnceContinuation<Bool>
 
     public init(
         connectionID: ObjectIdentifier,
@@ -31,15 +16,14 @@ public struct PendingPairingRequest: Identifiable, Sendable {
         clientDeviceName: String,
         continuation: CheckedContinuation<Bool, Never>
     ) {
-        self.id = UUID()
         self.connectionID = connectionID
         self.clientDeviceID = clientDeviceID
         self.clientDeviceName = clientDeviceName
-        self.resolver = OnceResolver(continuation)
+        self.answer = OnceContinuation(continuation)
     }
 
     public func resolve(approved: Bool) {
-        resolver.resolve(approved)
+        answer.resume(returning: approved)
     }
 }
 
@@ -250,7 +234,7 @@ public final class HostServer: @unchecked Sendable {
     public func stop(sayingGoodbye goodbye: String? = nil) async {
         inputInjector.releaseAllAndReset()
         if let goodbye, authCoordinator.currentActiveTCPConnID != nil {
-            await sendControlMessageAndWait(.disconnect(reason: goodbye), timeoutSeconds: 0.3)
+            await sendControlMessageAndWait(.disconnect(reason: goodbye))
         }
         stopNoChangeSweepTimer()
         cancelPairing()
@@ -273,7 +257,7 @@ public final class HostServer: @unchecked Sendable {
         if recordManualCooldown {
             authCoordinator.recordManualHostDisconnect(deviceID: deviceID)
         }
-        await sendControlMessageAndWait(.disconnect(reason: reason), timeoutSeconds: 0.3)
+        await sendControlMessageAndWait(.disconnect(reason: reason))
         endSession(reason: reason) { authCoordinator.clearActiveSession() }
     }
 
