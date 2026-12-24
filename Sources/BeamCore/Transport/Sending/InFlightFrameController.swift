@@ -4,7 +4,7 @@ import Foundation
 /// - Counts in-flight frames strictly via an explicit unacknowledged frame map (NEVER `sentID - ackedID`).
 /// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)**
 ///   of RTT samples in the last 10s, capped at 200ms (preventing self-induced queueing delay from inflating the window).
-/// - Additional byte-in-flight cap: `measuredThroughputBytesPerSec * (baseRTT + 60ms)`, while ALWAYS allowing at least 2 frames.
+/// - Additional byte-in-flight cap: what the line can carry in `baseRTT + 60ms`, while ALWAYS allowing at least 2 frames.
 /// - Pre-encode gate: when at/above limit, caller does NOT encode and overwrites a single waiting slot;
 ///   already-encoded frames are never dropped.
 /// - On ACK arrival, immediately signals draining the waiting slot so the final static scene is always sent.
@@ -441,8 +441,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     private func currentByteLimitLocked(now: TimeInterval) -> Int? {
-        guard let bps = linkEstimator.measuredThroughputBytesPerSec, bps > 0 else { return nil }
-        guard linkEstimator.isRecentlyQueued(now: now) else { return nil }
+        guard linkEstimator.isRecentlyQueued(now: now), let bps = linkEstimator.capacityBytesPerSec(now: now), bps > 0 else { return nil }
         let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, linkEstimator.baseRTTMs(now: now))) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))

@@ -23,6 +23,14 @@ final class TypingDelayTests: XCTestCase {
         check(TypingSimulation(.scrolling, on: .init(lossRate: 0.003, outageRate: 0.01), seconds: 40).run(), p95: 250, p99: 350)
     }
 
+    /// Measured on a phone hotspot: about one packet in 200 got lost, and scrolling showed only 18 pictures a second.
+    func testAFewLostPacketsDoNotMakeScrollingChoppy() {
+        let hotspot = TypingSimulation.Network(oneWay: 0.021, jitter: 0.01, lossRate: 0.006, outageRate: 0.004)
+        let result = TypingSimulation(.scrolling, on: hotspot, fps: 60, seconds: 40).run()
+        check(result, p95: 120, p99: 160)
+        XCTAssertGreaterThan(result.picturesPerSecond, 50, result.summary)
+    }
+
     /// Nothing can be shown during a stall, but nothing should be added to it either.
     func testStallsAddNothingButTheirOwnLength() {
         let stalls = TypingSimulation.Network(stallEvery: 4, stallLength: 0.4)

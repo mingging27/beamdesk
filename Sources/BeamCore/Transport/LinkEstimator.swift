@@ -167,6 +167,24 @@ public final class LinkEstimator: @unchecked Sendable {
         lock.withLock { (now - lastQueueingObservedAt) <= 1.0 }
     }
 
+    /// What the line can carry. While packets queue, that is exactly what gets through now. Otherwise less was sent than
+    /// possible, and the most that got through in the last 10 seconds is the best guess.
+    func capacityBytesPerSec(now: TimeInterval) -> Double? {
+        lock.withLock {
+            pruneThroughputLocked(now: now)
+            if hasStandingQueueLocked(now: now) { return measuredThroughputBps }
+            return throughputWindow10s.map(\.bytesPerSec).max() ?? measuredThroughputBps
+        }
+    }
+
+    /// Whether every one of the latest frames was late. A single lost packet delays only its own frame and those that
+    /// wait for it.
+    private func hasStandingQueueLocked(now: TimeInterval) -> Bool {
+        let latest = rttWindow1s.suffix(3)
+        guard latest.count == 3, let quickest = latest.map(\.rttMs).min() else { return false }
+        return quickest >= currentBaseRTTLocked(now: now) + 25
+    }
+
     /// Pacing bandwidth for keyframe sharding: uses peak 10s delivery rate on clean links so quiet screens
     /// never slow keyframe pacing, and switches to recent throughput under congestion.
     func pacingBandwidthBytesPerSec(
