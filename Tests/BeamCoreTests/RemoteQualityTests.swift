@@ -167,7 +167,7 @@ final class RemoteQualityTests: XCTestCase {
     func testAConnectionThatIsAlreadyStrugglingClimbsStepByStepInstead() {
         let (pipeline, decisions) = started(path: .tailscale)
         for step in 0..<4 {
-            pipeline.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 30, now: 8 + Double(step) * 0.5)
+            pipeline.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 300, now: 8 + Double(step) * 0.5)
         }
         let struggling = pipeline.effectiveConfig.config.targetBitrateKbps
         XCTAssertLessThan(struggling, 3_000)
@@ -179,7 +179,7 @@ final class RemoteQualityTests: XCTestCase {
         XCTAssertEqual(decisions().count, before)
 
         // Clean from here on: the ordinary recovery may now go beyond the careful start.
-        pipeline.updateClientLossReport(lossRate1s: 0, sampleCount1s: 30, now: 20)
+        pipeline.updateClientLossReport(lossRate1s: 0, sampleCount1s: 300, now: 20)
         for frameID: UInt32 in 1...30 {
             let sentAt = 20 + Double(frameID) * 1.1
             pipeline.flowController.didSubmitFrame(frameID: frameID, now: sentAt)
@@ -204,11 +204,11 @@ final class RemoteQualityTests: XCTestCase {
 
     func testQualityStaysPutWhenAdaptiveQualityIsOff() {
         let (pipeline, decisions) = started(StreamConfig(adaptiveBitrate: false), path: .homeWiFi)
-        pipeline.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 30, now: 1)
+        pipeline.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 300, now: 1)
         XCTAssertTrue(decisions().isEmpty, "자동 화질을 껐으면 손실이 있어도 화질을 바꾸면 안 됩니다.")
 
         let (adaptive, adaptiveDecisions) = started(path: .homeWiFi)
-        adaptive.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 30, now: 1)
+        adaptive.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 300, now: 1)
         XCTAssertEqual(adaptiveDecisions().map(\.fpsChanged), [true])
     }
 

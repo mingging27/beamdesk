@@ -50,6 +50,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 - **끊김 감지**는 0.1초마다 오가는 UDP 신호(`LinkPing`/`LinkPong`)로 한다. 핫스팟에서 실측한 0.3~1.4초 멈춤은 끊김으로 보지 않는다. 입력이 있는 동안과 그 뒤 1.5초는 0.025초마다 보내서 폰의 무선이 잠들지 않게 한다.
 - **맥은 `ClientPresence`로 iPad를 본다.** 3초 동안 조용하면 눌린 버튼을 놓고 전송을 쉬고, 60초면 세션을 끝낸다.
 - **밖(Tailscale)에서는 `RemoteQuality`가 상한을 정한다.** `LinkSettling`이 안정됐다고 볼 때까지는 15fps·3Mbps이고, 그 안에서 `CodingQualityController`가 조절한다.
+- **느린 회선에서는 실제로 전달된 양에 맞춰 멈춰 선다.** 회선이 가득 차면(화면이 기다리고 패킷이 밀리면) 그때 전달된 양의 85%까지 화질을 내리고 머문다. 8초 뒤에 다시 올려 보고, 또 가득 차면 다음 시도까지 두 배로 기다린다(`LineLimit`). 타자처럼 조금만 보낼 때의 손실과 지연으로는 화질을 내리지 않는다.
 
 ---
 

@@ -710,7 +710,7 @@ final class QualityControllerTests: XCTestCase {
         var t = 1.0
         for _ in 0..<25 {
             t += 0.40
-            let dec = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5)
+            let dec = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 300, deferredCaptureRatio1s: 0.5)
             if dec.targetFPS == StreamLimits.minFPS { sawFPS15 = true }
             if dec.targetLongEdge < StreamLimits.codingMaxLongEdge && dec.targetFPS > StreamLimits.minFPS {
                 resolutionDroppedBeforeFPS15 = true
@@ -749,7 +749,7 @@ final class QualityControllerTests: XCTestCase {
             XCTAssertTrue(flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: sentAt))
             _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: UInt32(i)), now: sentAt + 0.020)
         }
-        XCTAssertEqual(estimator.observedBaseRTTMs(now: 2.0) ?? 0, 20.0, accuracy: 2.0)
+        XCTAssertEqual(estimator.baseRTTMs(now: 2.0), 20.0, accuracy: 2.0)
 
         // Now inject standing queue delay (120ms for 0.6s) through flowController ONLY; qc must detect delay congestion directly from shared LinkEstimator!
         var congested = false

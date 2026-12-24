@@ -7,10 +7,16 @@ public final class LinkEstimator: @unchecked Sendable {
     static let recentRTTWindowSeconds: TimeInterval = 1.0
     static let baseRTTCacheTTLSeconds: TimeInterval = 0.1
 
-    public struct RecentRTTStats: Equatable, Sendable {
-        let minRTTMs: Double?
-        public let sampleCount: Int
-        let windowSpan: TimeInterval
+    /// What the latest acknowledgements say about the line.
+    struct Condition {
+        /// Even the quickest of the latest frames took longer than usual, so packets have to queue on the way.
+        var isQueueing = false
+        /// Even the quickest frame of the last second took much longer than usual.
+        var isEverythingLate = false
+        /// The quickest frame of the last second took hardly longer than usual.
+        var isBackToNormal = true
+        /// The most that got through in the last second. Less than the line can carry when less was sent.
+        var deliveredKbps: Double?
     }
 
     private let lock = NSLock()
@@ -121,10 +127,6 @@ public final class LinkEstimator: @unchecked Sendable {
         lock.withLock { measuredThroughputBps }
     }
 
-    var measuredThroughputKbps: Double? {
-        lock.withLock { measuredThroughputBps.map { ($0 * 8.0) / 1_000.0 } }
-    }
-
     /// The usual round trip while nothing waits: the lower 10% (p10) in the quietest of the last 10 seconds, or
     /// `defaultInitialRTTMs` before any sample arrives.
     func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
@@ -134,33 +136,27 @@ public final class LinkEstimator: @unchecked Sendable {
         }
     }
 
-    /// Like `baseRTTMs`, or `nil` if no samples exist yet.
-    func observedBaseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
+    func condition(now: TimeInterval) -> Condition {
         lock.withLock {
             pruneWindowsLocked(now: now)
-            guard !rttWindow10s.isEmpty else { return nil }
-            return currentBaseRTTLocked(now: now)
-        }
-    }
-
-    /// Lowest RTT, sample count, and time span over the last 1 second (excluding stall-burst packets).
-    func recent1sRTTStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RecentRTTStats {
-        lock.withLock {
-            pruneWindowsLocked(now: now)
-            let minMs = rttWindow1s.map(\.rttMs).min()
-            let span: TimeInterval
-            if let first = rttWindow1s.first?.time, let last = rttWindow1s.last?.time {
-                span = last - first
-            } else {
-                span = 0
+            var condition = Condition(deliveredKbps: mostDeliveredLocked(inLast: 1, now: now).map { $0 * 8 / 1_000 })
+            guard let quickest = rttWindow1s.map(\.rttMs).min() else { return condition }
+            let usual = currentBaseRTTLocked(now: now)
+            condition.isBackToNormal = quickest <= usual + max(25, 0.30 * usual)
+            // Packets that piled up during a stall arrive late all at once; that is not congestion.
+            if now - stallEndedAt >= 0.60 {
+                condition.isQueueing = isEveryRTTLocked(ofLast: 0.4, spanning: 0.25, above: usual + 10, now: now)
+                condition.isEverythingLate = isEveryRTTLocked(ofLast: 1, spanning: 0.45, above: usual + max(50, 0.45 * usual), now: now)
             }
-            return RecentRTTStats(minRTTMs: minMs, sampleCount: rttWindow1s.count, windowSpan: span)
+            return condition
         }
     }
 
-    /// Packets that piled up during a stall arrive late all at once; that is not congestion.
-    func isInPostStallGrace(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        lock.withLock { (now - stallEndedAt) < 0.60 }
+    /// False when there are too few round trips to tell.
+    private func isEveryRTTLocked(ofLast seconds: TimeInterval, spanning span: TimeInterval, above limitMs: Double, now: TimeInterval) -> Bool {
+        let latest = rttWindow1s.filter { $0.time >= now - seconds }
+        guard latest.count >= 4, let first = latest.first, let last = latest.last, last.time - first.time >= span else { return false }
+        return latest.allSatisfy { $0.rttMs > limitMs }
     }
 
     /// Whether packets waited in a queue somewhere on the way during the last second.
@@ -168,14 +164,15 @@ public final class LinkEstimator: @unchecked Sendable {
         lock.withLock { (now - lastQueueingObservedAt) <= 1.0 }
     }
 
-    /// What the line can carry. While packets queue, that is exactly what gets through now. Otherwise less was sent than
-    /// possible, and the most that got through in the last 10 seconds is the best guess.
+    /// What the line can carry. While packets queue, that is what gets through now. Otherwise less was sent than possible,
+    /// and the most that got through in the last 10 seconds is the best guess.
     func capacityBytesPerSec(now: TimeInterval) -> Double? {
-        lock.withLock {
-            pruneThroughputLocked(now: now)
-            if hasStandingQueueLocked(now: now) { return measuredThroughputBps }
-            return throughputWindow10s.map(\.bytesPerSec).max() ?? measuredThroughputBps
-        }
+        lock.withLock { mostDeliveredLocked(inLast: hasStandingQueueLocked(now: now) ? 1 : Self.rttWindowSeconds, now: now) }
+    }
+
+    private func mostDeliveredLocked(inLast seconds: TimeInterval, now: TimeInterval) -> Double? {
+        pruneThroughputLocked(now: now)
+        return throughputWindow10s.filter { $0.time >= now - seconds }.map(\.bytesPerSec).max() ?? measuredThroughputBps
     }
 
     /// Whether every one of the latest frames was late. A single lost packet delays only its own frame and those that

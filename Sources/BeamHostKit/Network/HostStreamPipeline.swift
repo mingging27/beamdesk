@@ -277,7 +277,8 @@ public final class HostStreamPipeline: @unchecked Sendable {
         return result
     }
 
-    /// Updates recent 1s loss telemetry reported by the client and reacts immediately if severe loss (>= 5% over >= 20 samples).
+    /// Notes how many packets of the last second got lost. If those are many, acknowledgements may get lost as well, so
+    /// this does not wait for the next one.
     public func updateClientLossReport(
         lossRate1s: Double,
         sampleCount1s: Int,
@@ -287,7 +288,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             self.latestClientLossRate1s = lossRate1s
             self.latestClientLossSampleCount1s = sampleCount1s
         }
-        if sampleCount1s >= 20 && lossRate1s >= 0.05 {
+        if lossRate1s >= 0.05 {
             evaluateAndApplyQuality(now: now)
         }
     }
