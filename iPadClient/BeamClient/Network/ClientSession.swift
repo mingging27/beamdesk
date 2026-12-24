@@ -93,7 +93,12 @@ public final class ClientSession: ObservableObject {
             deviceName: UIDevice.current.name
         )
         do {
-            self.metalRenderer = try MetalVideoRenderer(transformState: transformState)
+            self.metalRenderer = try Self.makeRenderer(
+                transformState: transformState,
+                receiver: streamReceiver,
+                metrics: metrics,
+                counters: counters
+            )
             self.metalRendererError = nil
         } catch {
             self.metalRenderer = nil
@@ -436,8 +441,7 @@ public final class ClientSession: ObservableObject {
 
     private func setupMediaOutputs() {
         let renderer = self.metalRenderer
-        let metricsTracker = self.metrics
-        let countersRef = self.counters
+        let metrics = self.metrics
         let receiver = self.streamReceiver
         let conn = self.connection
         let audio = self.audioPlayer
@@ -450,7 +454,7 @@ public final class ClientSession: ObservableObject {
         }
         receiver.onPacketArrival = { now in
             conn.heardFromMac(at: now)
-            metricsTracker.recordPacketArrival(at: now)
+            metrics.recordPacketArrival(at: now)
         }
         receiver.onAudioFrame = { audioPkt in
             audio.enqueue(audioPkt)
@@ -470,31 +474,39 @@ public final class ClientSession: ObservableObject {
                 receiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs, flags: [.abandoned])
             }
         }
+    }
 
-        renderer?.onFrameSuperseded = { frameID, hostTs in
-            receiver.markFrameSuperseded(frameID: frameID, hostTimestampUs: hostTs)
-        }
-
-        renderer?.onFramePresented = { meta, presentedAt in
-            let presentWaitMs = max(0, (presentedAt - meta.decodedAt) * 1_000.0)
-            metricsTracker.onFramePresented(
-                frameID: meta.frameID,
-                ackedInputID: meta.ackedInputID,
-                encodeMs: meta.encodeMs,
-                reassemblyMs: meta.reassemblyMs,
-                decodeMs: meta.decodeMs,
-                presentWaitMs: presentWaitMs,
-                hostTimestampUs: meta.hostTimestampUs,
-                frameCompletedAt: meta.frameCompletedAt,
-                presentedAt: presentedAt
-            )
-            countersRef.lock.withLock {
-                countersRef.framesPresentedWindow += 1
-                countersRef.latestWidth = meta.width
-                countersRef.latestHeight = meta.height
+    private static func makeRenderer(
+        transformState: ViewportTransformState,
+        receiver: ClientStreamReceiver,
+        metrics: LatencyMetricsTracker,
+        counters: ClientTelemetryCounters
+    ) throws -> MetalVideoRenderer {
+        try MetalVideoRenderer(
+            transformState: transformState,
+            onFramePresented: { meta, presentedAt in
+                metrics.onFramePresented(
+                    frameID: meta.frameID,
+                    ackedInputID: meta.ackedInputID,
+                    encodeMs: meta.encodeMs,
+                    reassemblyMs: meta.reassemblyMs,
+                    decodeMs: meta.decodeMs,
+                    presentWaitMs: max(0, (presentedAt - meta.decodedAt) * 1_000),
+                    hostTimestampUs: meta.hostTimestampUs,
+                    frameCompletedAt: meta.frameCompletedAt,
+                    presentedAt: presentedAt
+                )
+                counters.lock.withLock {
+                    counters.framesPresentedWindow += 1
+                    counters.latestWidth = meta.width
+                    counters.latestHeight = meta.height
+                }
+                receiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
+            },
+            onFrameSuperseded: { frameID, hostTimestampUs in
+                receiver.markFrameSuperseded(frameID: frameID, hostTimestampUs: hostTimestampUs)
             }
-            receiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
-        }
+        )
     }
 
     private func startTelemetryTimers() {

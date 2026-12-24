@@ -137,10 +137,14 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
     private weak var mtkView: MTKView?
 
     public let transformState: ViewportTransformState
-    public var onFramePresented: (@Sendable (DecodedFrameMetadata, TimeInterval) -> Void)?
-    public var onFrameSuperseded: (@Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void)?
+    private let onFramePresented: @Sendable (DecodedFrameMetadata, TimeInterval) -> Void
+    private let onFrameSuperseded: @Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void
 
-    public init(transformState: ViewportTransformState) throws {
+    public init(
+        transformState: ViewportTransformState,
+        onFramePresented: @escaping @Sendable (DecodedFrameMetadata, TimeInterval) -> Void,
+        onFrameSuperseded: @escaping @Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void
+    ) throws {
         guard let dev = MTLCreateSystemDefaultDevice() else {
             throw MetalRendererError.noMetalDevice
         }
@@ -200,6 +204,8 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         self.pipelineState = pipeline
         self.textureCache = cache
         self.transformState = transformState
+        self.onFramePresented = onFramePresented
+        self.onFrameSuperseded = onFrameSuperseded
         super.init()
     }
 
@@ -215,16 +221,17 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         self.mtkView = view
     }
 
-    public func reset() {
+    public nonisolated func reset() {
         drawGate.reset()
     }
 
     /// Keeps the picture that is on screen, so it can still be redrawn while a connection is being reopened.
-    public func dropPendingFrame() {
+    public nonisolated func dropPendingFrame() {
         drawGate.dropPending()
     }
 
-    public func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
+    /// Called on the decoder's own queue; only the drawing itself happens on the main one.
+    public nonisolated func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         transformState.setVideoSize(width: w, height: h)
@@ -238,7 +245,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         )
 
         if let supersededID = outcome.supersededFrameID {
-            onFrameSuperseded?(supersededID, outcome.supersededHostTimestampUs)
+            onFrameSuperseded(supersededID, outcome.supersededHostTimestampUs)
         }
 
         if outcome.shouldScheduleDraw {
@@ -248,7 +255,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    public func requestRedraw() {
+    public nonisolated func requestRedraw() {
         if drawGate.requestRedraw() {
             DispatchQueue.main.async { [weak self] in
                 self?.performScheduledDraw()
@@ -262,7 +269,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
         } else {
             let (freshSlot, _) = drawGate.consumeForDraw()
             if let freshSlot {
-                onFrameSuperseded?(freshSlot.frameID, freshSlot.hostTimestampUs)
+                onFrameSuperseded(freshSlot.frameID, freshSlot.hostTimestampUs)
             }
         }
     }
@@ -279,7 +286,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
               let cmdBuf = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: renderPassDesc) else {
             if let freshSlot {
-                onFrameSuperseded?(freshSlot.frameID, freshSlot.hostTimestampUs)
+                onFrameSuperseded(freshSlot.frameID, freshSlot.hostTimestampUs)
             }
             return
         }
@@ -350,7 +357,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
             let callback = self.onFramePresented
             drawable.addPresentedHandler { _ in
                 let presentedAt = ProcessInfo.processInfo.systemUptime
-                callback?(metaToReport, presentedAt)
+                callback(metaToReport, presentedAt)
             }
         }
         cmdBuf.present(drawable)
