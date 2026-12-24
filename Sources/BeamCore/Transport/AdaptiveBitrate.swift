@@ -165,15 +165,12 @@ public final class CodingQualityController: @unchecked Sendable {
     public private(set) var fecEnabled: Bool
     public private(set) var fecGroupSize: Int = 8
 
-    // UDP ACK timing windows (strictly excluding stall-burst packets)
-    private var rttWindow1s: [(time: TimeInterval, rttMs: Double)] = []
-    private var baseRTTWindow10s: [(time: TimeInterval, rttMs: Double)] = []
-    private var lastAckAt: TimeInterval? = nil
-    private var stallEndedAt: TimeInterval = -.infinity
+    public let linkEstimator: LinkEstimator
+    private let ownsLinkEstimator: Bool
+
     private var lastBackoffAt: TimeInterval = -.infinity
     private var lastCongestionAt: TimeInterval = -.infinity
     private var lastRecoveryStepAt: TimeInterval = -.infinity
-    private var lastMeasuredThroughputKbps: Double? = nil
     private var sustainedDeficitStartAt: TimeInterval? = nil
 
     public init(
@@ -183,8 +180,16 @@ public final class CodingQualityController: @unchecked Sendable {
         maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
         nativeLongEdge: Int = StreamLimits.codingMaxLongEdge,
         minLongEdge: Int = StreamLimits.codingMinLongEdge,
-        fecEnabled: Bool = true
+        fecEnabled: Bool = true,
+        linkEstimator: LinkEstimator? = nil
     ) {
+        if let shared = linkEstimator {
+            self.linkEstimator = shared
+            self.ownsLinkEstimator = false
+        } else {
+            self.linkEstimator = LinkEstimator()
+            self.ownsLinkEstimator = true
+        }
         self.minBitrateKbps = max(StreamLimits.minBitrateKbps, minBitrateKbps)
         self.maxBitrateKbps = max(self.minBitrateKbps, maxBitrateKbps)
         self.maxFPS = StreamLimits.clampFPS(initialFPS)
@@ -205,6 +210,9 @@ public final class CodingQualityController: @unchecked Sendable {
         nativeLongEdge: Int? = nil,
         fecEnabled: Bool? = nil
     ) {
+        if ownsLinkEstimator {
+            linkEstimator.reset()
+        }
         lock.withLock {
             if let maxB = maxBitrateKbps { self.maxBitrateKbps = max(minBitrateKbps, maxB) }
             if let f = fps { self.maxFPS = StreamLimits.clampFPS(f) }
@@ -218,14 +226,9 @@ public final class CodingQualityController: @unchecked Sendable {
             self.currentLongEdge = self.maxLongEdge
             self.fecGroupSize = 8
 
-            rttWindow1s.removeAll()
-            baseRTTWindow10s.removeAll()
-            lastAckAt = nil
-            stallEndedAt = -.infinity
             lastBackoffAt = -.infinity
             lastCongestionAt = -.infinity
             lastRecoveryStepAt = -.infinity
-            lastMeasuredThroughputKbps = nil
             sustainedDeficitStartAt = nil
         }
     }
@@ -281,42 +284,22 @@ public final class CodingQualityController: @unchecked Sendable {
 
     private var lastCongestionState: Bool = false
 
-    /// Records a clean UDP `FrameAckPacket` delivery.
-    /// Automatically detects radio/network stalls (`gap >= 0.25s`) and excludes stall-caught burst packets (`frameSentAt <= stallEndedAt`).
+    /// Records a UDP ACK sample when driving `CodingQualityController` standalone (without a shared `LinkEstimator`).
     public func recordUDPAck(
         rttMs: Double,
         frameSentAt: TimeInterval,
         throughputBytesPerSec: Double? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
-        guard rttMs >= 0 else { return }
-        lock.withLock {
-            if let prev = lastAckAt,
-               (now - prev) >= Self.stallGapThresholdSeconds,
-               (now - frameSentAt) >= Self.stallGapThresholdSeconds {
-                stallEndedAt = now
-            }
-            lastAckAt = now
-
-            // Packets transmitted before a stall ended carry the radio pause time, NOT standing bandwidth congestion!
-            if frameSentAt <= stallEndedAt {
-                return
-            }
-
-            if let bps = throughputBytesPerSec, bps > 0 {
-                lastMeasuredThroughputKbps = (bps * 8.0) / 1_000.0
-            }
-
-            rttWindow1s.append((time: now, rttMs: rttMs))
-            baseRTTWindow10s.append((time: now, rttMs: rttMs))
-            pruneWindowsLocked(now: now)
-        }
+        linkEstimator.recordStandaloneAck(
+            rttMs: rttMs,
+            frameSentAt: frameSentAt,
+            throughputBytesPerSec: throughputBytesPerSec,
+            now: now
+        )
     }
 
-    /// Evaluates congestion and slow recovery using UDP-ACK metrics and 1-second sliding loss rate.
-    /// - `deferredCaptureRatio1s`: fraction of captures deferred by transmit gating in the last 1s;
-    ///   throughput-based congestion ONLY activates when `deferredCaptureRatio1s >= 0.30` (never during sparse typing).
-    /// - `lossSampleCount1s`: number of frames in the last 1s window; loss rate is ignored for quality reduction when `< 20`.
+    /// Evaluates congestion and slow recovery using shared `LinkEstimator` metrics and 1-second sliding loss rate.
     public func evaluate(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         lossRate1s: Double = 0,
@@ -325,53 +308,46 @@ public final class CodingQualityController: @unchecked Sendable {
         throughputBytesPerSec: Double? = nil,
         isAckStalled: Bool = false
     ) -> CodingQualityDecision {
-        lock.withLock {
-            pruneWindowsLocked(now: now)
-            if let bps = throughputBytesPerSec, bps > 0 {
-                lastMeasuredThroughputKbps = (bps * 8.0) / 1_000.0
-            }
+        if let bps = throughputBytesPerSec, bps > 0, ownsLinkEstimator {
+            linkEstimator.recordExternalThroughput(bytesPerSec: bps, now: now)
+        }
+        let baseRTTMs = linkEstimator.observedBaseRTTMs(now: now)
+        let recent1s = linkEstimator.recent1sRTTStats(now: now)
+        let inPostStallGrace = linkEstimator.isInPostStallGrace(now: now)
+        let measuredThroughputKbps: Double? = {
+            if let bps = throughputBytesPerSec, bps > 0 { return (bps * 8.0) / 1_000.0 }
+            return linkEstimator.measuredThroughputKbps
+        }()
 
+        return lock.withLock {
             let oldFPS = currentFPS
             let oldBitrate = currentBitrateKbps
             let oldPerFrameQuality = perFrameQualityKbps
             let oldLongEdge = currentLongEdge
 
-            // 1. Compute base RTT (lower 10% over last 10s) and lowest RTT over the last 1 second
-            let baseRTTMs: Double? = {
-                guard !baseRTTWindow10s.isEmpty else { return nil }
-                let sorted = baseRTTWindow10s.map(\.rttMs).sorted()
-                return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
-            }()
-
-            let minRTT1s: Double? = rttWindow1s.map(\.rttMs).min()
-            let windowSpan1s: TimeInterval = {
-                guard let first = rttWindow1s.first?.time, let last = rttWindow1s.last?.time else { return 0 }
-                return last - first
-            }()
-
-            let inPostStallGrace = (now - stallEndedAt) < 0.60
+            let minRTT1s = recent1s.minRTTMs
+            let windowSpan1s = recent1s.windowSpan
 
             // Delay congestion ONLY when the LOWEST delay in the last 1s rose together above baseRTT + margin
             let delayCongested: Bool = {
                 guard !inPostStallGrace,
                       let base = baseRTTMs, let min1s = minRTT1s,
-                      rttWindow1s.count >= 4, windowSpan1s >= 0.45 else {
+                      recent1s.sampleCount >= 4, windowSpan1s >= 0.45 else {
                     return false
                 }
                 let margin = max(35.0, base * 0.45)
                 return min1s > (base + margin)
             }()
 
-            // Sustained transmit-limit backpressure (ONLY when >= 30% of captures in the last 1s were actually deferred
-            // to the waiting slot by our in-flight limiter — never triggers during quiet/sparse typing!)
+            // Sustained transmit-limit backpressure (ONLY when >= 30% of captures in the last 1s were actually deferred)
             let throughputCongested: Bool = {
                 guard !inPostStallGrace,
                       deferredCaptureRatio1s >= 0.30,
-                      let measuredKbps = lastMeasuredThroughputKbps,
+                      let measuredKbps = measuredThroughputKbps,
                       let base = baseRTTMs,
                       let min1s = minRTT1s,
                       (min1s - base) >= 10.0,
-                      rttWindow1s.count >= 4,
+                      recent1s.sampleCount >= 4,
                       windowSpan1s >= 0.45 else {
                     sustainedDeficitStartAt = nil
                     return false
@@ -396,13 +372,11 @@ public final class CodingQualityController: @unchecked Sendable {
 
             if isCongested {
                 lastCongestionAt = now
-                // Fast reaction: act immediately on first congestion, then every 0.35s while still congested
                 if (now - lastBackoffAt) >= 0.35 {
                     lastBackoffAt = now
-                    applyCodingBackoffLocked(lossRate1s: effectiveLoss1s)
+                    applyCodingBackoffLocked(lossRate1s: effectiveLoss1s, measuredThroughputKbps: measuredThroughputKbps)
                 }
             } else {
-                // Slow recovery: require >= 2.0s since last congestion, clean 1s loss (< 1%), and at most 1 step per 1.0s
                 let isCleanDelay: Bool = {
                     guard let base = baseRTTMs, let min1s = minRTT1s else { return true }
                     return min1s <= (base + max(25.0, base * 0.30))
@@ -429,10 +403,7 @@ public final class CodingQualityController: @unchecked Sendable {
         }
     }
 
-    /// Strict Coding-mode reduction order: **FPS → Per-Frame Bitrate → Resolution (min 1920)**.
-    /// When FPS steps down (60 → 45 → 30), effective `AverageBitRate` scales proportionally with FPS
-    /// so each frame retains identical crisp text quality while actually relieving link congestion.
-    private func applyCodingBackoffLocked(lossRate1s: Double) {
+    private func applyCodingBackoffLocked(lossRate1s: Double, measuredThroughputKbps: Double?) {
         if lossRate1s >= 0.05 {
             fecEnabled = true
             fecGroupSize = 4
@@ -449,7 +420,7 @@ public final class CodingQualityController: @unchecked Sendable {
         // Stage 2: Reduce per-frame Bitrate second (down to minBitrateKbps = 1200)
         if currentBitrateKbps > minBitrateKbps {
             var nextBitrate = Int(Double(currentBitrateKbps) * 0.65)
-            if let measuredKbps = lastMeasuredThroughputKbps, measuredKbps > 0 {
+            if let measuredKbps = measuredThroughputKbps, measuredKbps > 0 {
                 let throughputTarget = Int(measuredKbps * 0.80)
                 nextBitrate = min(nextBitrate, throughputTarget)
             }
@@ -526,22 +497,6 @@ public final class CodingQualityController: @unchecked Sendable {
             )
             currentBitrateKbps = nextBitrate
             perFrameQualityKbps = maxBitrateKbps
-        }
-    }
-
-    private func pruneWindowsLocked(now: TimeInterval) {
-        let cutoff1s = now - 1.0
-        if let idx1 = rttWindow1s.firstIndex(where: { $0.time >= cutoff1s }) {
-            if idx1 > 0 { rttWindow1s.removeFirst(idx1) }
-        } else if !rttWindow1s.isEmpty {
-            rttWindow1s.removeAll(keepingCapacity: true)
-        }
-
-        let cutoff10s = now - 10.0
-        if let idx10 = baseRTTWindow10s.firstIndex(where: { $0.time >= cutoff10s }) {
-            if idx10 > 0 { baseRTTWindow10s.removeFirst(idx10) }
-        } else if !baseRTTWindow10s.isEmpty {
-            baseRTTWindow10s.removeAll(keepingCapacity: true)
         }
     }
 }

@@ -221,8 +221,8 @@ public final class InFlightFrameController: @unchecked Sendable {
     public static let alwaysAllowedMinFrames: Int = 2
 
     private let lock = NSLock()
+    public let linkEstimator: LinkEstimator
     private var targetFPS: Int
-    private let defaultInitialRTTMs: Double
     private let ackStallTimeoutSeconds: TimeInterval
     private let recoveryKeyframeIntervalSeconds: TimeInterval
 
@@ -234,21 +234,11 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var activePipelineGeneration: UInt64 = 0
     private var highestSentFrameID: UInt32 = 0
     private var highestAckedFrameID: UInt32 = 0
-    private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
-    private var cachedBaseRTTMs: Double? = nil
-    private var cachedBaseRTTAt: TimeInterval = -.infinity
-    private var cachedBaseRTTSampleCount: Int = 0
-    private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
     private var captureDecisions1s: [(time: TimeInterval, deferred: Bool)] = []
     private var deliveredBytesTotal: UInt64 = 0
-    private var measuredThroughputBps: Double? = nil
     private var lastKnownFrameBytes: Int = 0
 
     private var hasPendingFrame: Bool = false
-    private var lastAckReceivedAt: TimeInterval? = nil
-    private var consecutiveQueuedAcks: Int = 0
-    private var lastQueueingObservedAt: TimeInterval = -.infinity
-    private var stallEndedAt: TimeInterval = -.infinity
     private var lastRecoveryKeyframeAt: TimeInterval? = nil
     private var isInAckStallRecovery: Bool = false
 
@@ -256,10 +246,11 @@ public final class InFlightFrameController: @unchecked Sendable {
         targetFPS: Int = StreamLimits.maxFPS,
         defaultInitialRTTMs: Double = 30.0,
         ackStallTimeoutSeconds: TimeInterval = 1.0,
-        recoveryKeyframeIntervalSeconds: TimeInterval = 1.0
+        recoveryKeyframeIntervalSeconds: TimeInterval = 1.0,
+        linkEstimator: LinkEstimator? = nil
     ) {
+        self.linkEstimator = linkEstimator ?? LinkEstimator(defaultInitialRTTMs: defaultInitialRTTMs)
         self.targetFPS = max(1, min(StreamLimits.maxFPS, targetFPS))
-        self.defaultInitialRTTMs = max(0, min(Self.maxEffectiveRTTMs, defaultInitialRTTMs))
         self.ackStallTimeoutSeconds = max(0.2, ackStallTimeoutSeconds)
         self.recoveryKeyframeIntervalSeconds = max(0.25, recoveryKeyframeIntervalSeconds)
     }
@@ -279,26 +270,17 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Full session reset — call ONLY when a client session connects or disconnects (NOT on mid-session config updates).
     public func reset() {
+        linkEstimator.reset()
         lock.withLock {
             unackedFrames.removeAll()
             pendingEncodeCount = 0
             activePipelineGeneration &+= 1
             highestSentFrameID = 0
             highestAckedFrameID = 0
-            rttSamples.removeAll()
-            cachedBaseRTTMs = nil
-            cachedBaseRTTAt = -.infinity
-            cachedBaseRTTSampleCount = 0
-            throughputWindow10s.removeAll()
             captureDecisions1s.removeAll()
             deliveredBytesTotal = 0
-            measuredThroughputBps = nil
             lastKnownFrameBytes = 0
             hasPendingFrame = false
-            lastAckReceivedAt = nil
-            consecutiveQueuedAcks = 0
-            lastQueueingObservedAt = -.infinity
-            stallEndedAt = -.infinity
             lastRecoveryKeyframeAt = nil
             isInAckStallRecovery = false
         }
@@ -347,35 +329,19 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     public var measuredThroughputBytesPerSec: Double? {
-        lock.withLock { measuredThroughputBps }
+        linkEstimator.measuredThroughputBytesPerSec
     }
 
-    /// Peak measured throughput over the last 10 seconds (used for keyframe pacing when uncongested so quiet intervals don't slow pacing).
     public func peakThroughputBytesPerSec10s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
-        lock.withLock {
-            pruneThroughputWindowLocked(now: now)
-            return throughputWindow10s.map(\.bytesPerSec).max() ?? measuredThroughputBps
-        }
+        linkEstimator.peakThroughputBytesPerSec10s(now: now)
     }
 
-    /// Bandwidth to use for keyframe pacing: 10s peak when NOT congested, recent measured rate ONLY when congested.
     public func pacingBandwidthBytesPerSec(
         isCongested: Bool,
         fallbackKbps: Int,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Double {
-        let fallbackBps = max(125_000.0, Double(fallbackKbps) * 125.0)
-        return lock.withLock {
-            pruneThroughputWindowLocked(now: now)
-            if isCongested {
-                return measuredThroughputBps ?? fallbackBps
-            }
-            let peak10s = throughputWindow10s.map(\.bytesPerSec).max() ?? 0
-            let recent = measuredThroughputBps ?? 0
-            // When NOT congested, never pace slower than the quality controller's active bitrate
-            // merely because recent 10s consisted of small app-limited P-frames.
-            return max(fallbackBps, max(peak10s, recent))
-        }
+        linkEstimator.pacingBandwidthBytesPerSec(isCongested: isCongested, fallbackKbps: fallbackKbps, now: now)
     }
 
     /// Target maximum keyframe size (`<= 0.5s` of current bandwidth, targeting `~0.20s` capped at 150 KB
@@ -429,32 +395,22 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT (cached for 0.1s).
     public func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
-        lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
-            return currentBaseRTTLocked(now: now)
-        }
+        linkEstimator.baseRTTMs(now: now)
     }
 
     /// Median (p50) RTT over the last 10 seconds (diagnostic/telemetry helper).
     public func medianRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
-        lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
-            guard !rttSamples.isEmpty else { return defaultInitialRTTMs }
-            let sorted = rttSamples.map(\.rttMs).sorted()
-            return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.50)
-        }
+        linkEstimator.medianRTTMs(now: now)
     }
 
     public func currentLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
             return currentLimitLocked(now: now)
         }
     }
 
     public func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
         lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
             return currentByteLimitLocked(now: now)
         }
     }
@@ -466,7 +422,6 @@ public final class InFlightFrameController: @unchecked Sendable {
     ) -> Bool {
         guard !isSendingKeyframe else { return false }
         return lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
             return canSendMoreLocked(now: now)
         }
     }
@@ -479,7 +434,6 @@ public final class InFlightFrameController: @unchecked Sendable {
         isSendingKeyframe: Bool = false
     ) -> CaptureDecision {
         lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
             pruneCaptureDecisionsLocked(now: now)
             if isSendingKeyframe {
                 // Deferrals caused solely by ordered keyframe transmission are excluded from `deferredCaptureRatio1s`
@@ -524,8 +478,9 @@ public final class InFlightFrameController: @unchecked Sendable {
                 lastKnownFrameBytes = wireBytes
             }
             let frameInterval = 1.0 / Double(max(1, targetFPS))
-            let wasIdle = unackedFrames.isEmpty && (lastAckReceivedAt == nil || (now - lastAckReceivedAt!) > frameInterval * 2.5)
-            let deliveredTimeAnchor = wasIdle ? now : (lastAckReceivedAt ?? now)
+            let lastAckAt = linkEstimator.lastAckTime
+            let wasIdle = unackedFrames.isEmpty && (lastAckAt == nil || (now - lastAckAt!) > frameInterval * 2.5)
+            let deliveredTimeAnchor = wasIdle ? now : (lastAckAt ?? now)
 
             unackedFrames[frameID] = UnackedFrame(
                 sentAt: now,
@@ -574,14 +529,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> AckResult {
         lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
-
             guard ack.latestProcessedFrameID > highestAckedFrameID,
                   ack.latestProcessedFrameID <= highestSentFrameID else {
                 return AckResult(
                     accepted: false,
                     measuredRTTMs: nil,
-                    measuredThroughputBytesPerSec: measuredThroughputBps,
+                    measuredThroughputBytesPerSec: linkEstimator.measuredThroughputBytesPerSec,
                     shouldDrainPendingSlot: false,
                     inFlightCount: unackedFrames.count,
                     inFlightBytes: currentInFlightBytesLocked(),
@@ -594,19 +547,11 @@ public final class InFlightFrameController: @unchecked Sendable {
             let wasStalled = isInAckStallRecovery
             let ackedEntries = unackedFrames.filter { $0.key <= ack.latestProcessedFrameID }
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
-
-            // Detect radio/network stall release: >= 250ms silent ACK gap AND the oldest ACKed frame was actually
-            // in flight across that >= 250ms stall (distinguishes real radio pauses from quiet typing gaps).
             let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
-            if let prevAck = lastAckReceivedAt,
-               (now - prevAck) >= StreamLimits.stallGapThresholdSeconds,
-               let oldestSent = oldestAckedSentAt,
-               (now - oldestSent) >= StreamLimits.stallGapThresholdSeconds {
-                stallEndedAt = now
-            }
 
             var measuredRTT: Double? = nil
             var ackedSentAt: TimeInterval? = nil
+            var sampleBps: Double? = nil
             let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
 
             if isCleanDelivery {
@@ -616,58 +561,26 @@ public final class InFlightFrameController: @unchecked Sendable {
 
                 if let ackedTarget = ackedEntries[ack.latestProcessedFrameID] {
                     ackedSentAt = ackedTarget.sentAt
-                    let rttMs = max(0.0, (now - ackedTarget.sentAt) * 1_000.0)
-                    measuredRTT = rttMs
-
-                    // Exclude packets caught inside a radio stall burst from RTT/throughput estimators
-                    // so burst-after-stall never inflates baseRTT or poisons measured bandwidth!
-                    let caughtInStall = ackedTarget.sentAt <= stallEndedAt
-                    if !caughtInStall {
-                        let baseBeforeSample = currentBaseRTTLocked(now: now)
-                        rttSamples.append((time: now, rttMs: rttMs))
-                        if rttSamples.count > 1024 {
-                            rttSamples.removeFirst(rttSamples.count - 1024)
-                        }
-                        let queueDelay = rttMs - baseBeforeSample
-                        if queueDelay >= 15.0 {
-                            consecutiveQueuedAcks += 1
-                            if consecutiveQueuedAcks >= 2 {
-                                lastQueueingObservedAt = now
-                            }
-                        } else if queueDelay >= 8.0 && (now - lastQueueingObservedAt) <= 1.0 {
-                            // Keep byte cap engaged while link remains slightly queued under active gating
-                            lastQueueingObservedAt = now
-                        } else {
-                            consecutiveQueuedAcks = 0
-                        }
-
-                        // Measure recent delivery throughput when frames were genuinely flowing (not idle/app-limited)
-                        if !ackedTarget.wasAppLimited && deliveredBytesTotal > ackedTarget.deliveredBytesAtSend {
-                            let deliveredDelta = Double(deliveredBytesTotal - ackedTarget.deliveredBytesAtSend)
-                            let dt = now - ackedTarget.deliveredTimeAtSend
-                            if dt >= 0.004 && deliveredDelta > 0 {
-                                let sampleBps = deliveredDelta / dt
-                                if let prev = measuredThroughputBps {
-                                    if sampleBps < prev {
-                                        measuredThroughputBps = prev * 0.35 + sampleBps * 0.65
-                                    } else {
-                                        measuredThroughputBps = prev * 0.70 + sampleBps * 0.30
-                                    }
-                                } else {
-                                    measuredThroughputBps = sampleBps
-                                }
-                                if let latestBps = measuredThroughputBps {
-                                    throughputWindow10s.append((time: now, bytesPerSec: latestBps))
-                                    pruneThroughputWindowLocked(now: now)
-                                }
-                            }
+                    measuredRTT = max(0.0, (now - ackedTarget.sentAt) * 1_000.0)
+                    if !ackedTarget.wasAppLimited && deliveredBytesTotal > ackedTarget.deliveredBytesAtSend {
+                        let deliveredDelta = Double(deliveredBytesTotal - ackedTarget.deliveredBytesAtSend)
+                        let dt = now - ackedTarget.deliveredTimeAtSend
+                        if dt >= 0.004 && deliveredDelta > 0 {
+                            sampleBps = deliveredDelta / dt
                         }
                     }
                 }
             }
 
+            linkEstimator.recordAckDelivery(
+                rttMs: measuredRTT,
+                frameSentAt: ackedSentAt,
+                oldestAckedSentAt: oldestAckedSentAt,
+                deliveryRateSampleBps: sampleBps,
+                now: now
+            )
+
             highestAckedFrameID = ack.latestProcessedFrameID
-            lastAckReceivedAt = now
             isInAckStallRecovery = false
             lastRecoveryKeyframeAt = nil
 
@@ -682,7 +595,7 @@ public final class InFlightFrameController: @unchecked Sendable {
                 accepted: true,
                 measuredRTTMs: measuredRTT,
                 ackedFrameSentAt: ackedSentAt,
-                measuredThroughputBytesPerSec: measuredThroughputBps,
+                measuredThroughputBytesPerSec: linkEstimator.measuredThroughputBytesPerSec,
                 shouldDrainPendingSlot: shouldDrain,
                 inFlightCount: unackedFrames.count,
                 inFlightBytes: currentInFlightBytesLocked(),
@@ -694,22 +607,18 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Periodic tick: when ACKs have stopped and sending is blocked, permits a low-frequency recovery keyframe.
-    /// Never triggers while a keyframe is already being transmitted (`isSendingKeyframe == true`).
-    /// Uses `max(lastAckReceivedAt, oldestUnackedSentAt)` as reference time so a long static screen followed by
-    /// new motion is never falsely treated as an ACK stall before `ackStallTimeoutSeconds` have elapsed on the new burst.
     public func shouldSendRecoveryKeyframe(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         isSendingKeyframe: Bool = false
     ) -> Bool {
         guard !isSendingKeyframe else { return false }
         return lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
             let isBlocked = !unackedFrames.isEmpty && (!canSendMoreLocked(now: now) || isInAckStallRecovery)
             guard isBlocked else { return false }
 
             let oldestUnackedSentAt = unackedFrames.values.map(\.sentAt).min()
             let referenceTime: TimeInterval
-            switch (lastAckReceivedAt, oldestUnackedSentAt) {
+            switch (linkEstimator.lastAckTime, oldestUnackedSentAt) {
             case let (ackT?, unackedT?):
                 referenceTime = max(ackT, unackedT)
             case let (ackT?, nil):
@@ -736,14 +645,7 @@ public final class InFlightFrameController: @unchecked Sendable {
 
     /// Allows injecting an RTT sample directly (e.g. from initial handshake or tests).
     public func recordRTTSample(rttMs: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard rttMs >= 0 else { return }
-        lock.withLock {
-            pruneOldRTTSamplesLocked(now: now)
-            rttSamples.append((time: now, rttMs: rttMs))
-            if rttSamples.count > 1024 {
-                rttSamples.removeFirst(rttSamples.count - 1024)
-            }
-        }
+        linkEstimator.recordExternalRTTSample(rttMs: rttMs, now: now)
     }
 
     private func canSendMoreLocked(now: TimeInterval) -> Bool {
@@ -762,15 +664,6 @@ public final class InFlightFrameController: @unchecked Sendable {
         return true
     }
 
-    private func pruneThroughputWindowLocked(now: TimeInterval) {
-        let cutoff = now - Self.rttWindowSeconds
-        if let firstValid = throughputWindow10s.firstIndex(where: { $0.time >= cutoff }) {
-            if firstValid > 0 { throughputWindow10s.removeFirst(firstValid) }
-        } else if !throughputWindow10s.isEmpty {
-            throughputWindow10s.removeAll(keepingCapacity: true)
-        }
-    }
-
     private func pruneCaptureDecisionsLocked(now: TimeInterval) {
         let cutoff = now - 1.0
         if let firstValid = captureDecisions1s.firstIndex(where: { $0.time >= cutoff }) {
@@ -784,48 +677,14 @@ public final class InFlightFrameController: @unchecked Sendable {
         unackedFrames.values.reduce(0) { $0 + $1.wireBytes }
     }
 
-    private func pruneOldRTTSamplesLocked(now: TimeInterval) {
-        let cutoff = now - Self.rttWindowSeconds
-        if let firstValidIdx = rttSamples.firstIndex(where: { $0.time >= cutoff }) {
-            if firstValidIdx > 0 {
-                rttSamples.removeFirst(firstValidIdx)
-            }
-        } else if !rttSamples.isEmpty {
-            rttSamples.removeAll(keepingCapacity: true)
-        }
-    }
-
-    private func currentBaseRTTLocked(now: TimeInterval) -> Double {
-        guard !rttSamples.isEmpty else {
-            cachedBaseRTTMs = nil
-            cachedBaseRTTSampleCount = 0
-            return defaultInitialRTTMs
-        }
-        if let cached = cachedBaseRTTMs,
-           cachedBaseRTTSampleCount > 1,
-           now >= cachedBaseRTTAt,
-           (now - cachedBaseRTTAt) < 0.1 {
-            return cached
-        }
-        let sorted = rttSamples.map(\.rttMs).sorted()
-        let value = LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
-        cachedBaseRTTMs = value
-        cachedBaseRTTAt = now
-        cachedBaseRTTSampleCount = rttSamples.count
-        return value
-    }
-
     private func currentLimitLocked(now: TimeInterval) -> Int {
-        Self.computeInFlightLimit(baseRTTMs: currentBaseRTTLocked(now: now), targetFPS: targetFPS)
+        Self.computeInFlightLimit(baseRTTMs: linkEstimator.baseRTTMs(now: now), targetFPS: targetFPS)
     }
 
     private func currentByteLimitLocked(now: TimeInterval) -> Int? {
-        guard let bps = measuredThroughputBps, bps > 0 else { return nil }
-        // Only bind the throughput-based byte cap when actual link queueing (>= 15ms over base RTT)
-        // has been observed recently; when the link is completely unqueued (app-limited small P-frames),
-        // enforcing a tiny delivery-rate byte budget would self-strangle an idle high-bandwidth pipe!
-        guard (now - lastQueueingObservedAt) <= 1.0 else { return nil }
-        let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, currentBaseRTTLocked(now: now))) / 1_000.0
+        guard let bps = linkEstimator.measuredThroughputBytesPerSec, bps > 0 else { return nil }
+        guard linkEstimator.isRecentlyQueued(now: now, withinSeconds: 1.0) else { return nil }
+        let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, linkEstimator.baseRTTMs(now: now))) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))
     }

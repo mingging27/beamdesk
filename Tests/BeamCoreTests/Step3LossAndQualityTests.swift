@@ -764,6 +764,40 @@ final class Step3LossAndQualityTests: XCTestCase {
         XCTAssertEqual(qc.currentBitrateKbps, StreamLimits.defaultCodingBitrateKbps)
     }
 
+    func testSharedLinkEstimatorFeedsBothInFlightControllerAndCodingQualityControllerFromSingleAckRecord() {
+        let estimator = LinkEstimator()
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
+        let qc = CodingQualityController(
+            initialFPS: 60,
+            initialBitrateKbps: 12_000,
+            maxBitrateKbps: 12_000,
+            nativeLongEdge: 2360,
+            linkEstimator: estimator
+        )
+
+        // Establish 20ms baseline RTT via flowController ONLY (never calling qc.recordUDPAck separately!)
+        for i in 1...15 {
+            let sentAt = 1.0 + Double(i) * 0.05
+            XCTAssertTrue(flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: sentAt))
+            _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: UInt32(i)), now: sentAt + 0.020)
+        }
+        XCTAssertEqual(flow.baseRTTMs(now: 2.0), 20.0, accuracy: 2.0)
+        XCTAssertEqual(estimator.observedBaseRTTMs(now: 2.0) ?? 0, 20.0, accuracy: 2.0)
+
+        // Now inject standing queue delay (120ms for 0.6s) through flowController ONLY; qc must detect delay congestion directly from shared LinkEstimator!
+        var congested = false
+        for i in 16...30 {
+            let sentAt = 2.0 + Double(i - 16) * 0.05
+            XCTAssertTrue(flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: sentAt))
+            let ackAt = sentAt + 0.120
+            _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: UInt32(i)), now: ackAt)
+            let dec = qc.evaluate(now: ackAt, lossRate1s: 0, lossSampleCount1s: 20, deferredCaptureRatio1s: 0, isAckStalled: false)
+            if dec.congested { congested = true }
+        }
+        XCTAssertTrue(congested, "공유 LinkEstimator의 RTT 상승을 CodingQualityController가 별도 기록 없이 바로 감지해야 합니다.")
+        XCTAssertLessThan(qc.currentFPS, 60)
+    }
+
     // MARK: - Helpers
 
     private func makeE2EEPair() throws -> (host: E2EESession, client: E2EESession) {

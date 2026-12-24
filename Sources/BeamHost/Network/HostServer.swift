@@ -74,12 +74,9 @@ public final class HostServer: @unchecked Sendable {
     private let authCoordinator: HostAuthCoordinator
     private let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
     private let streamGate = HostStreamGate()
-    private let flowController = InFlightFrameController(targetFPS: StreamLimits.maxFPS)
-    private let qualityController = CodingQualityController(
-        initialFPS: StreamLimits.maxFPS,
-        initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
-        maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps
-    )
+    private let linkEstimator = LinkEstimator()
+    private let flowController: InFlightFrameController
+    private let qualityController: CodingQualityController
     private let orderedSendQueue = OrderedVideoSendQueue()
     private let restartCoalescer = PipelineRestartCoalescer()
     private let sharpener = StaticScreenSharpener()
@@ -125,6 +122,16 @@ public final class HostServer: @unchecked Sendable {
     ) {
         self.hostID = hostID
         self.hostName = hostName
+        self.flowController = InFlightFrameController(
+            targetFPS: StreamLimits.maxFPS,
+            linkEstimator: linkEstimator
+        )
+        self.qualityController = CodingQualityController(
+            initialFPS: StreamLimits.maxFPS,
+            initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
+            maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
+            linkEstimator: linkEstimator
+        )
         self.authCoordinator = HostAuthCoordinator(hostID: hostID, registeredDevice: registeredDevice)
         self.transport = transport
         setupTransportCallbacks()
@@ -500,35 +507,20 @@ public final class HostServer: @unchecked Sendable {
             let now = ProcessInfo.processInfo.systemUptime
             let result = flowController.onFrameAck(ack, now: now)
             if result.accepted {
-                let (adaptiveEnabled, loss1s, lossSamples) = stateLock.withLock { () -> (Bool, Double, Int) in
+                stateLock.withLock {
                     self.telemetry.inFlightFrames = result.inFlightCount
                     if let rtt = result.measuredRTTMs {
                         self.telemetry.rttMs = (self.telemetry.rttMs == 0) ? rtt : (self.telemetry.rttMs * 0.7 + rtt * 0.3)
                     }
-                    return (self.streamConfig.adaptiveBitrate, self.latestClientLossRate1s, self.latestClientLossSampleCount1s)
                 }
                 if result.recoveredFromAckStall {
                     delegate?.hostServerDidLog("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", level: "INFO")
                 }
-                if let rtt = result.measuredRTTMs, let sentAt = result.ackedFrameSentAt {
-                    qualityController.recordUDPAck(
-                        rttMs: rtt,
-                        frameSentAt: sentAt,
-                        throughputBytesPerSec: result.measuredThroughputBytesPerSec,
-                        now: now
-                    )
-                }
-                if adaptiveEnabled {
-                    let decision = qualityController.evaluate(
-                        now: now,
-                        lossRate1s: loss1s,
-                        lossSampleCount1s: lossSamples,
-                        deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
-                        throughputBytesPerSec: result.measuredThroughputBytesPerSec,
-                        isAckStalled: false
-                    )
-                    applyQualityDecision(decision)
-                }
+                evaluateAndApplyQuality(
+                    now: now,
+                    throughputBytesPerSec: result.measuredThroughputBytesPerSec,
+                    isAckStalled: false
+                )
                 if result.shouldDrainPendingSlot {
                     captureEngine.drainPendingSlotIfReady()
                 }
@@ -593,16 +585,11 @@ public final class HostServer: @unchecked Sendable {
                 return self.streamConfig.adaptiveBitrate
             }
             if adaptiveEnabled && lossSampleCount1s >= 20 && lossRate >= 0.05 {
-                let now = ProcessInfo.processInfo.systemUptime
-                let decision = qualityController.evaluate(
-                    now: now,
-                    lossRate1s: lossRate,
-                    lossSampleCount1s: lossSampleCount1s,
-                    deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
-                    throughputBytesPerSec: flowController.measuredThroughputBytesPerSec,
+                evaluateAndApplyQuality(
+                    lossRateOverride: lossRate,
+                    lossSampleCountOverride: lossSampleCount1s,
                     isAckStalled: false
                 )
-                applyQualityDecision(decision)
             }
 
         case let .clipboardUpdate(text, originID):
@@ -623,6 +610,33 @@ public final class HostServer: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// Single quality-evaluation entry point gathering all inputs for `CodingQualityController.evaluate`.
+    private func evaluateAndApplyQuality(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        lossRateOverride: Double? = nil,
+        lossSampleCountOverride: Int? = nil,
+        throughputBytesPerSec: Double? = nil,
+        isAckStalled: Bool = false
+    ) {
+        let (adaptiveEnabled, loss1s, lossSamples) = stateLock.withLock { () -> (Bool, Double, Int) in
+            (
+                self.streamConfig.adaptiveBitrate,
+                lossRateOverride ?? self.latestClientLossRate1s,
+                lossSampleCountOverride ?? self.latestClientLossSampleCount1s
+            )
+        }
+        guard adaptiveEnabled else { return }
+        let decision = qualityController.evaluate(
+            now: now,
+            lossRate1s: loss1s,
+            lossSampleCount1s: lossSamples,
+            deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
+            throughputBytesPerSec: throughputBytesPerSec ?? linkEstimator.measuredThroughputBytesPerSec,
+            isAckStalled: isAckStalled
+        )
+        applyQualityDecision(decision)
     }
 
     private func applyQualityDecision(_ decision: CodingQualityDecision) {
@@ -892,18 +906,12 @@ public final class HostServer: @unchecked Sendable {
             let sendingKey = self.orderedSendQueue.isSendingKeyframe(at: now)
             if self.flowController.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendingKey) {
                 self.delegate?.hostServerDidLog("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", level: "WARN")
-                let adaptiveEnabled = self.stateLock.withLock { self.streamConfig.adaptiveBitrate }
-                if adaptiveEnabled {
-                    let dec = self.qualityController.evaluate(
-                        now: now,
-                        lossRate1s: 1.0,
-                        lossSampleCount1s: 20,
-                        deferredCaptureRatio1s: self.flowController.deferredCaptureRatio1s(now: now),
-                        throughputBytesPerSec: self.flowController.measuredThroughputBytesPerSec,
-                        isAckStalled: true
-                    )
-                    self.applyQualityDecision(dec)
-                }
+                self.evaluateAndApplyQuality(
+                    now: now,
+                    lossRateOverride: 1.0,
+                    lossSampleCountOverride: 20,
+                    isAckStalled: true
+                )
                 self.captureEngine.sendRecoveryKeyframe()
                 return
             }
