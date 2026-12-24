@@ -3,7 +3,7 @@ import CryptoKit
 @testable import BeamCore
 
 /// Comprehensive Step 5 Personal Security test suite covering Spec Section 8, [B]#1~#4 attacks, and Spec Section 12.
-final class Step5SecurityTests: XCTestCase {
+final class PersonalSecurityTests: XCTestCase {
 
     // MARK: - Helpers
 

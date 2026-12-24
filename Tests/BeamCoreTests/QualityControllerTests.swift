@@ -2,7 +2,7 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-final class Step3LossAndQualityTests: XCTestCase {
+final class QualityControllerTests: XCTestCase {
 
     // MARK: - 1. 5 Mbps, 0% Loss: 150 KB and 300 KB Keyframes Complete Intact ([B]#3 & Spec 12)
 

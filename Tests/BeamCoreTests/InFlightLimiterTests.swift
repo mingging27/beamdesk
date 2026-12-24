@@ -4,7 +4,7 @@ import CryptoKit
 
 /// Red-phase tests for Step 2.1 review items [A] 1~7.
 /// Each test reproduces a specific bug/gap in Step 2 before the fix is applied.
-final class Step2_1RedTests: XCTestCase {
+final class InFlightLimiterTests: XCTestCase {
 
     /// [A]#1: Mid-session settings change after 600 frames MUST keep frameIDs monotonic
     /// so iPad's FrameReassembler & ClientAckAccumulator immediately accept the next frame

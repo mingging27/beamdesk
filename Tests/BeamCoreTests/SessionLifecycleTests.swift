@@ -2,7 +2,7 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-final class Step5_3BugFixTests: XCTestCase {
+final class SessionLifecycleTests: XCTestCase {
 
     private final class DummyConn: NSObject {}
 

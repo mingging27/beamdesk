@@ -2,7 +2,7 @@ import XCTest
 @testable import BeamCore
 
 /// Comprehensive Step 4.1 tests covering review fixes [A]#2, #3, #4, #5, #8, #9.
-final class Step4_1RedTests: XCTestCase {
+final class PipelineAndShortcutTests: XCTestCase {
 
     // MARK: - [A]#2: Pipeline Generation Isolation Prevents Stale Callback Leaks
 

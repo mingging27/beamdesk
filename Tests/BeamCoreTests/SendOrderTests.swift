@@ -3,7 +3,7 @@ import CryptoKit
 @testable import BeamCore
 
 /// Comprehensive Step 3.1 tests covering review items [A]#1~#10 and [A] Tests #1~#4.
-final class Step3_1RedTests: XCTestCase {
+final class SendOrderTests: XCTestCase {
 
     // MARK: - [A] Test #1: SimulatedPipe Strict Chronological sendAt Ordering
 

@@ -2,7 +2,7 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-final class Step2FlowControlTests: XCTestCase {
+final class FlowControlTests: XCTestCase {
 
     // MARK: - 1. FrameAckPacket Binary Round-Trip
 

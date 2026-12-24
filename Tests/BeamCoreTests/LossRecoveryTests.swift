@@ -2,7 +2,7 @@ import XCTest
 @testable import BeamCore
 
 /// Red-phase tests reproducing Step 3 bugs before fixes are implemented.
-final class Step3RedTests: XCTestCase {
+final class LossRecoveryTests: XCTestCase {
 
     /// Spec 6.8: ReplayWindow is currently 64 packets -> out-of-order packet 120 slots behind is rejected!
     func testReplayWindowMustAcceptOutOfOrderPacketsBeyond64UpToAtLeast1024() {

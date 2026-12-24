@@ -2,7 +2,7 @@ import XCTest
 @testable import BeamCore
 
 /// Comprehensive Step 4 (조작감) tests covering Spec Section 7, Spec Section 12 Required Test #10, and Review [B]#1~#5.
-final class Step4RedTests: XCTestCase {
+final class InputInteractionTests: XCTestCase {
 
     // MARK: - 1. Immediate First-Tap Click & Unified MultiClickResolver (Touch / Trackpad / Mouse)
 

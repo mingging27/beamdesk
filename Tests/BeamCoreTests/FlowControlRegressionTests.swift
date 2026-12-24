@@ -2,7 +2,7 @@ import XCTest
 @testable import BeamCore
 
 /// Red-phase tests reproducing Step 1 bugs that Step 2 must fix.
-final class Step2RedTests: XCTestCase {
+final class FlowControlRegressionTests: XCTestCase {
 
     /// Bug #6: If UDP video frame #10 presents BEFORE TCP inputCaptureResult(inputID: 1, captured: true, frameID: 10)
     /// arrives (e.g. click #1 and #2 were both captured in frame #10, frame header carries ackedInputID: 2),
