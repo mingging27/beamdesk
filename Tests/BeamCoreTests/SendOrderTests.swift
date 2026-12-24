@@ -36,7 +36,7 @@ final class SendOrderTests: XCTestCase {
         }
 
         // Enqueue 150KB keyframe at t = 1.000
-        _ = sendQueue.enqueueFrame(frameID: 1, isKeyframe: true, packets: kPrepared, bandwidthBytesPerSec: 1_000_000, now: 1.000)
+        _ = sendQueue.enqueueFrame(frameID: 1, isKeyframe: true, packets: kPrepared, bytesPerSecond: 1_000_000, now: 1.000)
         XCTAssertTrue(sendQueue.isSendingKeyframe(at: 1.000))
 
         // Enqueue P-frame #2 at t = 1.017 (while keyframe is STILL being paced!)
@@ -45,7 +45,7 @@ final class SendOrderTests: XCTestCase {
             let inner = s.encodeInner()
             return (OuterPacket(type: .encryptedMedia, payload: inner), inner.count + 28)
         }
-        _ = sendQueue.enqueueFrame(frameID: 2, isKeyframe: false, packets: pPrepared, bandwidthBytesPerSec: 1_000_000, now: 1.017)
+        _ = sendQueue.enqueueFrame(frameID: 2, isKeyframe: false, packets: pPrepared, bytesPerSecond: 1_000_000, now: 1.017)
 
         var completedOrder: [UInt32] = []
         var now = 1.000
@@ -131,7 +131,7 @@ final class SendOrderTests: XCTestCase {
                     fallbackKbps: qc.currentBitrateKbps,
                     now: t
                 )
-                _ = sendQueue.enqueueFrame(frameID: fid, isKeyframe: isKey, packets: prepared, bandwidthBytesPerSec: pacingBps, now: t)
+                _ = sendQueue.enqueueFrame(frameID: fid, isKeyframe: isKey, packets: prepared, bytesPerSecond: PacketPacer.bytesPerSecond(estimate: pacingBps, isCongested: qc.isCurrentlyCongested), now: t)
                 let pop = sendQueue.popDueShards(upTo: t)
                 for item in pop.shards {
                     link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)

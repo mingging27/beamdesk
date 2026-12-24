@@ -662,7 +662,7 @@ private final class SimulatedStreamingScenario {
             frameID: fid,
             isKeyframe: isKey,
             packets: packets,
-            bandwidthBytesPerSec: pacingBps,
+            bytesPerSecond: PacketPacer.bytesPerSecond(estimate: pacingBps, isCongested: qualityController.isCurrentlyCongested),
             now: sendTime
         )
         let pop = orderedSendQueue.popDueShards(upTo: sendTime)

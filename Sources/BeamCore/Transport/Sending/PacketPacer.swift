@@ -1,39 +1,25 @@
 import Foundation
 
-/// Micro-batch packet pacer so large keyframes (150KB–300KB+) are spread smoothly across the link
-/// rather than dumped in one socket-overflowing burst.
+/// Spreads the packets of large frames, because a link drops part of what arrives in one burst.
 public enum PacketPacer {
-    /// Computes per-shard send time offsets (seconds from frame submit).
-    /// Small P-frames (`<= maxBurstPackets`) are sent immediately (`0.0` offset).
-    public static func planSendOffsets(
-        shardSizes: [Int],
-        isKeyframe: Bool,
-        bandwidthBytesPerSec: Double,
-        maxBurstPackets: Int = 6
-    ) -> [TimeInterval] {
-        guard !shardSizes.isEmpty else { return [] }
-        let burst = max(1, maxBurstPackets)
-        if !isKeyframe && shardSizes.count <= burst {
-            return [TimeInterval](repeating: 0, count: shardSizes.count)
-        }
+    private static let packetsPerBurst = 6
 
-        // Pace slightly above estimated bandwidth (1.15x) so we don't starve the link while eliminating router TX burst drops
-        let effectiveRate = max(250_000.0, bandwidthBytesPerSec * 1.15)
-        var offsets = [TimeInterval](repeating: 0, count: shardSizes.count)
-        var currentOffset: TimeInterval = 0
-        var batchBytes = 0
-        var batchCount = 0
+    /// How fast packets leave the Mac: faster than the link is known to be. Without congestion, the estimate only says how
+    /// much was needed so far, and a large frame would spend most of its delay waiting here. If the link really is
+    /// slower, the packets wait at its entrance instead, which takes no longer. (WebRTC uses 2.5 as well.)
+    public static func bytesPerSecond(estimate: Double, isCongested: Bool) -> Double {
+        max(250_000, estimate * (isCongested ? 1.15 : 2.5))
+    }
 
-        for idx in 0..<shardSizes.count {
-            offsets[idx] = currentOffset
-            batchBytes += max(1, shardSizes[idx])
-            batchCount += 1
-
-            if batchCount >= burst && idx + 1 < shardSizes.count {
-                currentOffset += Double(batchBytes) / effectiveRate
-                batchBytes = 0
-                batchCount = 0
-            }
+    /// Returns when to send each packet, in seconds from now. Small frames leave at once.
+    public static func planSendOffsets(shardSizes: [Int], isKeyframe: Bool, bytesPerSecond: Double) -> [TimeInterval] {
+        guard isKeyframe || shardSizes.count > packetsPerBurst else { return shardSizes.map { _ in 0 } }
+        var offsets: [TimeInterval] = []
+        var sentBytes = 0
+        for (index, size) in shardSizes.enumerated() {
+            let startsBurst = index.isMultiple(of: packetsPerBurst)
+            offsets.append(startsBurst ? Double(sentBytes) / bytesPerSecond : offsets[index - 1])
+            sentBytes += size
         }
         return offsets
     }

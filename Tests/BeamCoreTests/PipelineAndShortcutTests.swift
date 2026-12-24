@@ -340,7 +340,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         q.reservePendingKeyframe()
         XCTAssertTrue(q.isSendingKeyframe(), "reservePendingKeyframe 직후 mediaSendQueue 비동기 실행 전에도 isSendingKeyframe이 true여야 합니다.")
         let pkt = OuterPacket(type: .encryptedMedia, payload: Data(repeating: 1, count: 64))
-        _ = q.enqueueFrame(frameID: 1, isKeyframe: true, packets: [(pkt, 100), (pkt, 100)], bandwidthBytesPerSec: 100_000, now: 1.0)
+        _ = q.enqueueFrame(frameID: 1, isKeyframe: true, packets: [(pkt, 100), (pkt, 100)], bytesPerSecond: 100_000, now: 1.0)
         q.releasePendingKeyframe()
         XCTAssertTrue(q.isSendingKeyframe(), "enqueueFrame 완료 후에는 마지막 조각 전송 전까지 계속 true여야 합니다.")
         _ = q.popDueShards(upTo: 2.0)

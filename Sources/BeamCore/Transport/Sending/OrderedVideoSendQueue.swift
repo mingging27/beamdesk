@@ -92,16 +92,15 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
         frameID: UInt32,
         isKeyframe: Bool,
         packets: [(packet: OuterPacket, sizeBytes: Int)],
-        bandwidthBytesPerSec: Double,
+        bytesPerSecond: Double,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> TimeInterval? {
         guard !packets.isEmpty else { return nextDueTime() }
         let offsets = PacketPacer.planSendOffsets(
             shardSizes: packets.map(\.sizeBytes),
             isKeyframe: isKeyframe,
-            bandwidthBytesPerSec: bandwidthBytesPerSec
+            bytesPerSecond: bytesPerSecond
         )
-        let effectiveRate = max(250_000.0, bandwidthBytesPerSec * 1.15)
 
         return lock.withLock {
             // Strict ordering: never start frame N+1 before frame N's last shard finishes transmitting!
@@ -130,7 +129,7 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
             }
 
             // Advance tail past the last shard's pacing slot so subsequent frames always start strictly after
-            tailSendTime = lastSendAt + (Double(max(1, lastSize)) / effectiveRate)
+            tailSendTime = lastSendAt + (Double(max(1, lastSize)) / bytesPerSecond)
             return queue[headIndex].sendAt
         }
     }

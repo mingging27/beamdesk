@@ -69,6 +69,10 @@ public final class HostStreamPipeline: @unchecked Sendable {
         )
     }
 
+    private func sendBytesPerSecond(now: TimeInterval) -> Double {
+        PacketPacer.bytesPerSecond(estimate: pacingBytesPerSec(now: now), isCongested: qualityController.isCurrentlyCongested)
+    }
+
     private func pacingBytesPerSec(now: TimeInterval) -> Double {
         flowController.pacingBandwidthBytesPerSec(
             isCongested: qualityController.isCurrentlyCongested,
@@ -187,7 +191,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
                 frameID: frame.frameID,
                 isKeyframe: frame.isKeyframe,
                 packets: packets,
-                bandwidthBytesPerSec: self.pacingBytesPerSec(now: now),
+                bytesPerSecond: self.sendBytesPerSecond(now: now),
                 now: now
             )
             self.pumpOrderedSendQueueOnMediaQueue()
@@ -211,7 +215,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             let offsets = PacketPacer.planSendOffsets(
                 shardSizes: packets.map(\.sizeBytes),
                 isKeyframe: false,
-                bandwidthBytesPerSec: self.pacingBytesPerSec(now: ProcessInfo.processInfo.systemUptime)
+                bytesPerSecond: self.sendBytesPerSecond(now: ProcessInfo.processInfo.systemUptime)
             )
             for (packet, offset) in zip(packets.map(\.packet), offsets) {
                 self.mediaSendQueue.asyncAfter(deadline: .now() + offset) { [weak self] in

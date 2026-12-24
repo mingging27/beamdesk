@@ -41,7 +41,7 @@ final class QualityControllerTests: XCTestCase {
         let offsets = PacketPacer.planSendOffsets(
             shardSizes: prepared.map(\.1),
             isKeyframe: true,
-            bandwidthBytesPerSec: 625_000.0
+            bytesPerSecond: 625_000.0
         )
         XCTAssertGreaterThan(offsets.last ?? 0, 0.05, "큰 키프레임은 한꺼번에 쏟지 않고 나눠 보내야 합니다.")
 
@@ -611,7 +611,7 @@ final class QualityControllerTests: XCTestCase {
                     fallbackKbps: qc.currentBitrateKbps,
                     now: t
                 )
-                _ = sendQueue.enqueueFrame(frameID: fid, isKeyframe: isKey, packets: prepared, bandwidthBytesPerSec: bps, now: t)
+                _ = sendQueue.enqueueFrame(frameID: fid, isKeyframe: isKey, packets: prepared, bytesPerSecond: PacketPacer.bytesPerSecond(estimate: bps, isCongested: qc.isCurrentlyCongested), now: t)
                 let pop = sendQueue.popDueShards(upTo: t)
                 for item in pop.shards {
                     link.hostToClientUDP.enqueue(item.packet, sizeBytes: item.sizeBytes, at: item.sendAt)
