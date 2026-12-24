@@ -241,4 +241,97 @@ final class Step5_3BugFixTests: XCTestCase {
         let expiredApproval = host.drainExpiredPreAuthConnections(now: 261.0)
         XCTAssertEqual(expiredApproval, [slowID], "승인 대기는 최대 60초 뒤 만료되어야 합니다.")
     }
+
+    // MARK: - S4: BiometricUnlockPolicy must use sleep-inclusive ContinuousClock & disconnect active session after >= 10 min
+
+    func testS4BiometricPolicyUsesSleepInclusiveClockAndDisconnectsActiveSessionAfter10MinAbsence() {
+        final class RecordingTransport: ClientTransportLayer, @unchecked Sendable {
+            var onTCPReady: (@Sendable () -> Void)?
+            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
+            var onTCPClosed: (@Sendable (String) -> Void)?
+            var onUDPReady: (@Sendable () -> Void)?
+            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+            var onUDPFailed: (@Sendable (String) -> Void)?
+            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
+            private let lock = NSLock()
+            private var _disconnectCount = 0
+            var disconnectCount: Int { lock.withLock { _disconnectCount } }
+            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
+            func startUDP(address: String, port: UInt16) {}
+            func disconnect() { lock.withLock { _disconnectCount += 1 } }
+            func sendTCP(_ packet: OuterPacket) {}
+            func sendUDP(_ packet: OuterPacket) {}
+        }
+        final class MemKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var map: [UUID: String] = [:]
+            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) { lock.withLock { map[hostID] = keyBase64URL } }
+            func deleteDeviceKey(for hostID: UUID) { lock.withLock { _ = map.removeValue(forKey: hostID) } }
+        }
+
+        // 1. Verify the app's default BiometricUnlockPolicy uses ContinuousClock (ticks during iPad sleep), NOT systemUptime!
+        let defaultPolicy = BiometricUnlockPolicy()
+        XCTAssertEqual(defaultPolicy.clockSource, .continuousClock, "앱 기본 시계는 잠자는 동안에도 흐르는 ContinuousClock이어야 합니다.")
+
+        // 2. Verify injected clock drives background/foreground checks without passing explicit `now:`
+        final class FakeClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: TimeInterval = 1_000.0
+            func read() -> TimeInterval { lock.withLock { value } }
+            func set(_ v: TimeInterval) { lock.withLock { value = v } }
+        }
+        let clock = FakeClock()
+        let policy = BiometricUnlockPolicy(reauthAfterBackgroundSeconds: 600.0) {
+            clock.read()
+        }
+        XCTAssertEqual(policy.clockSource, .injected)
+        XCTAssertTrue(policy.requiresAuthentication())
+
+        let key = PairingKeyCodec.generate256BitKey()
+        let hostID = UUID()
+        let keyStore = MemKeyStore()
+        keyStore.saveDeviceKey(key.base64URL, for: hostID)
+
+        let host = HostAuthCoordinator(
+            hostID: hostID.uuidString,
+            registeredDevice: RegisteredDevice(id: "ipad-s4", name: "iPad", authKeyBase64URL: key.base64URL)
+        )
+        let transport = RecordingTransport()
+        let secureSession = ClientSecureSessionController(transport: transport, keyStore: keyStore)
+        let conn = DummyConn()
+        let connID = ObjectIdentifier(conn)
+        host.onTCPConnected(connID: connID, now: 1.0)
+
+        let hello = secureSession.beginHandshake(clientDeviceID: "ipad-s4", authMode: .registered, authKeyData: key.raw)
+        guard case let .sendServerHello(sh) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.60", connID: connID),
+              let shData = try? JSONEncoder().encode(sh),
+              case .sentAuthConfirm = secureSession.handleServerHello(shData, clientDeviceName: "iPad") else {
+            return XCTFail("Expected handshake to succeed")
+        }
+        _ = secureSession.confirmHostInfoAuthenticated(hostID: hostID, grantedDeviceKey: nil)
+        policy.markUnlocked()
+        XCTAssertTrue(secureSession.isAuthenticated)
+        XCTAssertFalse(policy.requiresAuthentication())
+
+        // Short background (< 10 min): keeps active session alive
+        policy.didEnterBackground()
+        clock.set(1_500.0) // +500s
+        let shortReauth = secureSession.handleForegroundReturn(unlockPolicy: policy)
+        XCTAssertFalse(shortReauth, "10분 미만 자리 비움에서는 재인증이 필요 없어야 합니다.")
+        XCTAssertTrue(secureSession.isAuthenticated)
+        XCTAssertEqual(transport.disconnectCount, 0)
+
+        // Long sleep/background (>= 10 min): MUST disconnect live session and require Touch ID again!
+        policy.didEnterBackground()
+        clock.set(2_200.0) // +700s (simulated iPad sleep)
+        let longReauth = secureSession.handleForegroundReturn(unlockPolicy: policy)
+        XCTAssertTrue(longReauth, "10분 이상 자리 비움(잠자기 포함) 후 복귀 시 재인증이 필요합니다.")
+        XCTAssertTrue(policy.requiresAuthentication())
+        XCTAssertFalse(secureSession.isAuthenticated, "10분 이상 지난 뒤 살아 있던 기존 연결은 반드시 끊어야 합니다.")
+        XCTAssertEqual(transport.disconnectCount, 1, "기존 TCP/UDP 연결을 실제로 끊어야 합니다.")
+        XCTAssertFalse(
+            secureSession.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false),
+            "재인증 대기 상태에서 자동 재연결로 우회하면 안 됩니다."
+        )
+    }
 }

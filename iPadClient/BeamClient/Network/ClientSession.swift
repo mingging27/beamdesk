@@ -986,10 +986,26 @@ public final class ClientSession: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                // Step 5 (Spec 8.8): Returning after >= 10 minutes away wipes RAM key cache & requires Touch ID/passcode again!
-                if self.unlockPolicy.didReturnToForeground() {
+                // Returning after >= 10 minutes away (including sleep): wipe RAM key cache, disconnect any live session, and re-authenticate!
+                if self.secureSession.handleForegroundReturn(unlockPolicy: self.unlockPolicy) {
                     self.unlockedKeyCache.removeAll()
                     self.activeAuthKeyData = nil
+                    let hadLiveConnection: Bool
+                    switch self.state {
+                    case .connected, .connecting, .authenticating, .verifyingUDP, .reconnecting:
+                        hadLiveConnection = true
+                    case .idle, .failed:
+                        hadLiveConnection = false
+                    }
+                    if hadLiveConnection {
+                        self.authAborted = true
+                        self.disconnect(userInitiated: false)
+                        if let host = self.activeHost, let settings = self.activeSettings {
+                            self.connect(host: host, settings: settings)
+                        } else {
+                            self.state = .idle
+                        }
+                    }
                 }
             }
         }

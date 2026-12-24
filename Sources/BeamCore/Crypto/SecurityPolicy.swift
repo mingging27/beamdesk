@@ -993,6 +993,26 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         return lock.withLock { !autoReconnectSuppressed }
     }
 
+    /// Called when the iPad app returns to foreground. If absence exceeded the biometric lock window (10 min),
+    /// disconnects any live connection, clears transient session/key state, suppresses auto-reconnect, and returns `true`.
+    @discardableResult
+    public func handleForegroundReturn(unlockPolicy: BiometricUnlockPolicy) -> Bool {
+        guard unlockPolicy.didReturnToForeground() else { return false }
+        let shouldDisconnect: Bool = lock.withLock {
+            let hadSession = (phase != .idle) || (e2eeSession != nil)
+            self.autoReconnectSuppressed = true
+            self.e2eeSession = nil
+            self.activeAuthKeyData = nil
+            self.phase = .idle
+            return hadSession
+        }
+        authCoordinator.reset()
+        if shouldDisconnect {
+            transport.disconnect()
+        }
+        return true
+    }
+
     /// Starts a fresh v4 mutual-auth handshake over TCP without exposing any plaintext device name.
     @discardableResult
     public func beginHandshake(
@@ -1127,25 +1147,51 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 /// - Backgrounded >= 10 minutes (600s): locks and requires Touch ID / passcode again on return.
 /// - Short network disconnect auto-reconnect (or < 10 min background): stays unlocked without re-prompting.
 public final class BiometricUnlockPolicy: @unchecked Sendable {
+    public enum ClockSource: Equatable, Sendable {
+        /// Swift ContinuousClock (advances monotonically even while iPad sleeps).
+        case continuousClock
+        /// Custom injected clock closure for deterministic tests.
+        case injected
+    }
+
     public static let defaultReauthBackgroundSeconds: TimeInterval = 600.0 // 10 minutes
+    private static let continuousEpoch = ContinuousClock.now
+
+    public static func defaultContinuousTime() -> TimeInterval {
+        let elapsed = continuousEpoch.duration(to: ContinuousClock.now)
+        return TimeInterval(elapsed.components.seconds) + TimeInterval(elapsed.components.attoseconds) / 1e18
+    }
 
     private let lock = NSLock()
     public let reauthAfterBackgroundSeconds: TimeInterval
+    public let clockSource: ClockSource
+    private let nowProvider: @Sendable () -> TimeInterval
     private var unlocked: Bool = false
     private var backgroundedAt: TimeInterval? = nil
 
-    public init(reauthAfterBackgroundSeconds: TimeInterval = BiometricUnlockPolicy.defaultReauthBackgroundSeconds) {
+    public init(
+        reauthAfterBackgroundSeconds: TimeInterval = BiometricUnlockPolicy.defaultReauthBackgroundSeconds,
+        nowProvider: (@Sendable () -> TimeInterval)? = nil
+    ) {
         self.reauthAfterBackgroundSeconds = max(10.0, reauthAfterBackgroundSeconds)
+        if let nowProvider {
+            self.clockSource = .injected
+            self.nowProvider = nowProvider
+        } else {
+            self.clockSource = .continuousClock
+            self.nowProvider = { BiometricUnlockPolicy.defaultContinuousTime() }
+        }
     }
 
     public var isUnlocked: Bool {
         lock.withLock { unlocked }
     }
 
-    public func requiresAuthentication(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        lock.withLock {
+    public func requiresAuthentication(now: TimeInterval? = nil) -> Bool {
+        let t = now ?? nowProvider()
+        return lock.withLock {
             if !unlocked { return true }
-            if let bgAt = backgroundedAt, (now - bgAt) >= reauthAfterBackgroundSeconds {
+            if let bgAt = backgroundedAt, (t - bgAt) >= reauthAfterBackgroundSeconds {
                 unlocked = false
                 backgroundedAt = nil
                 return true
@@ -1168,21 +1214,23 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
         }
     }
 
-    public func didEnterBackground(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    public func didEnterBackground(at now: TimeInterval? = nil) {
+        let t = now ?? nowProvider()
         lock.withLock {
             if backgroundedAt == nil {
-                backgroundedAt = now
+                backgroundedAt = t
             }
         }
     }
 
     /// Called when app returns to foreground. Returns `true` if the absence exceeded 10 minutes and keys were locked/wiped.
     @discardableResult
-    public func didReturnToForeground(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        lock.withLock {
+    public func didReturnToForeground(at now: TimeInterval? = nil) -> Bool {
+        let t = now ?? nowProvider()
+        return lock.withLock {
             guard let bgAt = backgroundedAt else { return false }
             backgroundedAt = nil
-            if (now - bgAt) >= reauthAfterBackgroundSeconds {
+            if (t - bgAt) >= reauthAfterBackgroundSeconds {
                 unlocked = false
                 return true
             }
