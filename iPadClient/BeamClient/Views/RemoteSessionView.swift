@@ -307,6 +307,7 @@ public struct RemoteSessionView: View {
 
                 Divider().frame(height: 22)
 
+                keyTapButton("Enter", code: KeyCodeMap.macKeyReturn)
                 keyTapButton("←", code: KeyCodeMap.macKeyLeftArrow)
                 keyTapButton("↑", code: KeyCodeMap.macKeyUpArrow)
                 keyTapButton("↓", code: KeyCodeMap.macKeyDownArrow)
