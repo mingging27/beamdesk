@@ -30,12 +30,19 @@ final class TypingSimulation {
         var delays: [Double] = []
         var keyframes = 0
         var keysPressed = 0
+        /// Pictures with something new in them, per second in which the screen moved.
+        var picturesPerSecond: Double { Double(picturesShown) / secondsInMotion }
+        var picturesShown = 0
+        var secondsInMotion = 0.0
+        /// How often the quality went down.
+        var qualityDrops = 0
 
         func percentile(_ p: Double) -> Double { LatencyMetricsTracker.percentile(sorted: delays.sorted(), p: p) }
         var summary: String {
             String(
-                format: "p50 %.0f  p95 %.0f  p99 %.0f  max %.0f ms  (%d of %d keys, %d keyframes)",
-                percentile(0.5), percentile(0.95), percentile(0.99), delays.max() ?? 0, delays.count, keysPressed, keyframes
+                format: "p50 %.0f  p95 %.0f  p99 %.0f  max %.0f ms  (%d of %d keys, %d keyframes, %.0f pictures/s, %d quality drops)",
+                percentile(0.5), percentile(0.95), percentile(0.99), delays.max() ?? 0, delays.count, keysPressed, keyframes,
+                secondsInMotion > 0 ? picturesPerSecond : 0, qualityDrops
             )
         }
     }
@@ -64,8 +71,12 @@ final class TypingSimulation {
 
     private let network: Network
     private let activity: Activity
-    private let fps: Int
-    private let bitrateKbps: Int
+    private var fps: Int
+    private var bitrateKbps: Int
+    /// Like the app outside: careful for the first ten seconds, then as much as the line carries. nil keeps the quality.
+    private let quality: CodingQualityController?
+    private var settling = LinkSettling(startedAt: 0)
+    private var reportedLoss = (rate: 0.0, samples: 0)
     private var random = DeterministicRNG(seed: 0x7E57_2026)
     private var events: [(at: TimeInterval, order: Int, run: () -> Void)] = []
     private var order = 0
@@ -96,13 +107,16 @@ final class TypingSimulation {
     private var pumpAt: TimeInterval?
     private var isDecoding = false
 
-    init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, seconds: TimeInterval = 120) {
+    init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, isAdaptive: Bool = false, seconds: TimeInterval = 120) {
         self.network = network
         self.activity = activity
-        self.fps = fps
-        self.bitrateKbps = bitrateKbps
+        let start = StreamConfig(fps: fps, targetBitrateKbps: bitrateKbps).limited(to: .tailscale, isSettled: !isAdaptive)
+        self.fps = isAdaptive ? start.fps : fps
+        self.bitrateKbps = isAdaptive ? start.targetBitrateKbps : bitrateKbps
         duration = seconds
-        flow = InFlightFrameController(targetFPS: fps, linkEstimator: LinkEstimator())
+        let estimator = LinkEstimator()
+        flow = InFlightFrameController(targetFPS: self.fps, linkEstimator: estimator)
+        quality = isAdaptive ? CodingQualityController(config: start, linkEstimator: estimator) : nil
         planTrouble()
     }
 
@@ -110,6 +124,10 @@ final class TypingSimulation {
         captureScreen(newestKey: -1)
         every(0.05) { [unowned self] in self.hostMaintenance() }
         every(0.1) { [unowned self] in self.clientMaintenance() }
+        every(1) { [unowned self] in
+            let loss = self.reassembler.recentLossStats(now: self.now)
+            self.sendTCP(bytes: 180) { [unowned self] in self.lossReported(rate: loss.lossRate, samples: loss.sampleCount) }
+        }
         ping()
         switch activity {
         case .typing: type(from: 1)
@@ -242,6 +260,7 @@ final class TypingSimulation {
     /// The whole picture changes with every refresh. Counts how old each change is when it becomes visible.
     private func scroll(from start: TimeInterval) {
         for gesture in stride(from: start, to: duration, by: 2) {
+            result.secondsInMotion += 1.5
             for step in 0..<90 {
                 at(gesture + Double(step) / 60) { [unowned self] in
                     self.pressedAt.append(self.now)
@@ -296,9 +315,20 @@ final class TypingSimulation {
         let lastInputAt = sentInputs.last?.at ?? -10
         after(now - lastInputAt < 1.5 ? 0.025 : 0.1) { [unowned self] in self.ping() }
         if now - lastInputAt < 0.1 { repeatInputs() }
+        let sentAt = now
         send(.up, bytes: 140) { [unowned self] in
+            self.pingArrived(sentAt: sentAt)
             self.send(.down, bytes: 150) { [unowned self] in self.act(on: self.reassembler.somethingElseArrived(now: self.now)) }
         }
+    }
+
+    private func pingArrived(sentAt: TimeInterval) {
+        guard let quality, !settling.isSettled else { return }
+        settling.pingArrived(at: now, rtt: 2 * (now - sentAt))
+        guard settling.isSettled else { return }
+        let limits = StreamConfig(fps: 60, targetBitrateKbps: 12_000).limited(to: .tailscale, isSettled: true)
+        _ = quality.raiseLimits(fps: limits.fps, bitrateKbps: limits.targetBitrateKbps)
+        useQuality(of: quality)
     }
 
     // MARK: - The Mac
@@ -350,7 +380,7 @@ final class TypingSimulation {
         frameNumber += 1
         pictures[frameNumber] = picture
         let bytes = picture.isKeyframe
-            ? flow.keyframeBudgetBytes(isCongested: false, fallbackKbps: bitrateKbps, now: now)
+            ? flow.keyframeBudgetBytes(isCongested: quality?.isCurrentlyCongested ?? false, fallbackKbps: bitrateKbps, now: now)
             : Int(activity == .typing ? random(1_200...6_000) : random(0.7...1.3) * Double(bitrateKbps * 125 / fps))
         if picture.isKeyframe {
             result.keyframes += 1
@@ -375,8 +405,9 @@ final class TypingSimulation {
     }
 
     private var bytesPerSecond: Double {
-        let estimate = flow.pacingBandwidthBytesPerSec(isCongested: false, fallbackKbps: bitrateKbps, now: now)
-        return PacketPacer.bytesPerSecond(estimate: estimate, isCongested: false)
+        let isCongested = quality?.isCurrentlyCongested ?? false
+        let estimate = flow.pacingBandwidthBytesPerSec(isCongested: isCongested, fallbackKbps: bitrateKbps, now: now)
+        return PacketPacer.bytesPerSecond(estimate: estimate, isCongested: isCongested)
     }
 
     private func enqueue(_ shards: [VideoShardPacket], isKeyframe: Bool) {
@@ -427,7 +458,10 @@ final class TypingSimulation {
                 self.act(on: self.reassembler.hostAnnounced(latestFrameID: notice.latestFrameID, now: self.now))
             }
         }
-        if flow.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendQueue.isSendingKeyframe(at: now)) { sendKeyframeNow() }
+        if flow.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendQueue.isSendingKeyframe(at: now)) {
+            adaptQuality(isAckStalled: true)
+            sendKeyframeNow()
+        }
     }
 
     private func keyframeRequested() {
@@ -446,7 +480,33 @@ final class TypingSimulation {
     }
 
     private func received(_ ack: FrameAckPacket) {
-        if flow.onFrameAck(ack, now: now).shouldDrainPendingSlot { drainWaitingPicture() }
+        let result = flow.onFrameAck(ack, now: now)
+        if result.accepted { adaptQuality() }
+        if result.shouldDrainPendingSlot { drainWaitingPicture() }
+    }
+
+    private func adaptQuality(isAckStalled: Bool = false) {
+        guard let quality else { return }
+        _ = quality.evaluate(
+            now: now,
+            lossRate1s: reportedLoss.rate,
+            lossSampleCount1s: reportedLoss.samples,
+            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: now),
+            isAckStalled: isAckStalled
+        )
+        useQuality(of: quality)
+    }
+
+    private func lossReported(rate: Double, samples: Int) {
+        reportedLoss = (rate, samples)
+        if samples >= 20, rate >= 0.05 { adaptQuality() }
+    }
+
+    private func useQuality(of quality: CodingQualityController) {
+        if quality.currentBitrateKbps < bitrateKbps { result.qualityDrops += 1 }
+        fps = quality.currentFPS
+        bitrateKbps = quality.currentBitrateKbps
+        flow.updateTargetFPS(fps)
     }
 
     // MARK: - The iPad
@@ -526,6 +586,7 @@ final class TypingSimulation {
     private func shown(_ frameID: UInt32) {
         acknowledge(frameID)
         guard let picture = pictures[frameID] else { return }
+        if shownKeys <= picture.newestKey { result.picturesShown += 1 }
         while shownKeys <= picture.newestKey {
             result.delays.append((now - pressedAt[shownKeys]) * 1_000)
             shownKeys += 1
