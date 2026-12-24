@@ -41,10 +41,6 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
         }
     }
 
-    public var isUnlocked: Bool {
-        lock.withLock { unlocked }
-    }
-
     public func requiresAuthentication(now: TimeInterval? = nil) -> Bool {
         let t = now ?? nowProvider()
         return lock.withLock {
@@ -61,13 +57,6 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
     public func markUnlocked() {
         lock.withLock {
             unlocked = true
-            backgroundedAt = nil
-        }
-    }
-
-    public func lockNow() {
-        lock.withLock {
-            unlocked = false
             backgroundedAt = nil
         }
     }

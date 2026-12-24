@@ -29,11 +29,6 @@ public final class PermissionManager: ObservableObject {
         }
     }
 
-    public func stopMonitoring() {
-        timer?.invalidate()
-        timer = nil
-    }
-
     public func refresh() {
         let sr = CGPreflightScreenCaptureAccess()
         let ax = AXIsProcessTrusted()

@@ -65,10 +65,6 @@ public final class VideoEncoder: @unchecked Sendable {
         invalidate()
     }
 
-    public var lastAllocatedFrameID: UInt32 {
-        sequencer.currentFrameID
-    }
-
     public func configure(
         width: Int,
         height: Int,
@@ -228,26 +224,7 @@ public final class VideoEncoder: @unchecked Sendable {
             self.fps = clamped
             if let session = self.session {
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: clamped as CFNumber)
-                // Never overwrite MaxKeyFrameInterval here — spontaneous periodic keyframes stay disabled!
-            }
-        }
-    }
-
-    /// Temporarily caps a progressive static-screen sharpening P-frame to `<= 0.1s` of link bandwidth (`maxFrameBytes`).
-    public func applySharpeningBudget(bitrateKbps: Int, maxFrameBytes: Int) {
-        encodeQueue.async { [weak self] in
-            guard let self, let session = self.session else { return }
-            self.applySharpeningBudgetOnEncodeQueue(session: session, bitrateKbps: bitrateKbps, maxFrameBytes: maxFrameBytes)
-        }
-    }
-
-    /// Restores normal stream bitrate and 1s DataRateLimits on `encodeQueue` (strictly ordered after queued encodes).
-    public func restoreNormalBitrate() {
-        encodeQueue.async { [weak self] in
-            guard let self else { return }
-            self.hasCustomRateBudgetApplied = false
-            if let session = self.session {
-                self.applyBitrateOnEncodeQueue(session: session, kbps: self.bitrateKbps)
+                // Never overwrite MaxKeyFrameInterval here — spontaneous periodic keyframes stay disabled.
             }
         }
     }

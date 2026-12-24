@@ -76,18 +76,6 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         self.tinyEncodedBytesThreshold = max(0, tinyEncodedBytesThreshold)
     }
 
-    public func setEnabled(_ enabled: Bool) {
-        lock.withLock {
-            self.enabled = enabled
-            if !enabled {
-                needsSharpening = false
-                completedPasses = 0
-                pendingPass = nil
-                passGeneration &+= 1
-            }
-        }
-    }
-
     public func reset() {
         lock.withLock {
             lastMotionAt = nil

@@ -221,7 +221,7 @@ final class Step4_1RedTests: XCTestCase {
         XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command]), "pressesBegan 이후 온 UIKeyCommand는 무시해야 합니다.")
         XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command]), "누르고 있는 동안 반복해서 오는 UIKeyCommand도 무시해야 합니다.")
         XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command, .capsLock]))
-        let released1 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyP, fallbackModifiers: [.command, .capsLock])
+        let released1 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyP)
         XCTAssertEqual(released1, .command, "Caps Lock 비트는 비교 및 해제 수정자에서 제외되어야 합니다.")
         XCTAssertTrue(dedup.heldKeys.isEmpty)
 
@@ -230,7 +230,7 @@ final class Step4_1RedTests: XCTestCase {
         XCTAssertFalse(dedup.onPressesBegan(macKeyCode: KeyCodeMap.macKeyS, modifiers: [.command, .capsLock]), "UIKeyCommand가 먼저 보냈으면 같은 누름의 pressesBegan은 중복 전송하면 안 됩니다.")
         XCTAssertTrue(dedup.finishCommandDispatchTurn().isEmpty, "pressesBegan이 인수했으므로 자동 keyUp을 미리 보내면 안 됩니다.")
         XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyS, modifiers: [.command]))
-        let released2 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyS, fallbackModifiers: [.command])
+        let released2 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyS)
         XCTAssertEqual(released2, .command)
 
         // Order 3: OS-only UIKeyCommand (pressesBegan & pressesEnded never arrive) -> finishCommandDispatchTurn releases cleanly

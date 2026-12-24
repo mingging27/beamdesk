@@ -108,27 +108,6 @@ public enum HostBindPolicy {
         return result
     }
 
-    /// Checks whether a connection arriving on Mac's `localIP` is allowed under the current policy.
-    /// Returns the classified `TransportPathKind` if allowed, or `nil` if the connection must be rejected.
-    public static func classifyAllowedLocalDestination(
-        localIP: String,
-        addresses: [NetworkAddressInfo],
-        allowHomeWiFi: Bool
-    ) -> TransportPathKind? {
-        let normalized = stripInterfaceZone(localIP)
-        if NetworkDiscovery.isTailscaleCGNAT(normalized) {
-            if addresses.contains(where: { $0.kind == .tailscale && $0.ipAddress == normalized }) {
-                return .tailscale
-            }
-            return nil
-        }
-        guard allowHomeWiFi else { return nil }
-        if addresses.contains(where: { $0.kind == .lan && $0.ipAddress == normalized }) {
-            return .homeWiFi
-        }
-        return nil
-    }
-
     public static func stripInterfaceZone(_ ip: String) -> String {
         if let idx = ip.firstIndex(of: "%") {
             return String(ip[..<idx])

@@ -74,11 +74,6 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    /// Backward-compatible alias ensuring every legacy reset call genuinely releases held buttons & keys.
-    public func resetSequence() {
-        releaseAllAndReset()
-    }
-
     public func handle(_ event: InputEvent) {
         switch event {
         case let .mouseMove(x, y, seq):
@@ -99,8 +94,6 @@ public final class InputInjector: @unchecked Sendable {
             repeatController.onKeepAlive(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
         case let .unicodeText(text):
             handleUnicodeText(text)
-        case let .magnify(delta):
-            handleMagnify(delta: delta)
         case let .systemShortcut(action):
             handleSystemShortcut(action)
         }
@@ -335,11 +328,6 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    private func handleMagnify(delta: Float) {
-        let keyCode: CGKeyCode = delta >= 0 ? 0x18 : 0x1B
-        postKeyCombo(keyCode: keyCode, flags: .maskCommand)
-    }
-
     private func handleSystemShortcut(_ action: SystemShortcutAction) {
         switch action {
         case .missionControl:
@@ -353,10 +341,6 @@ public final class InputInjector: @unchecked Sendable {
         case .switchInputSource:
             // macOS standard Input Source switch (Ctrl + Space)
             postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeySpace), flags: .maskControl)
-        case .showDesktop:
-            postKeyCombo(keyCode: 0x67, flags: []) // F11
-        case .lockScreen:
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeyQ), flags: [.maskControl, .maskCommand])
         }
     }
 

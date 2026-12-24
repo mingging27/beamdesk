@@ -21,7 +21,6 @@ public enum KeyCodeMap {
     public static let macKeySpace: UInt16 = 0x31
     public static let macKeyDelete: UInt16 = 0x33
     public static let macKeyEscape: UInt16 = 0x35
-    public static let macKeyCapsLock: UInt16 = 0x39
     public static let macKeyForwardDelete: UInt16 = 0x75
     public static let macKeyLeftArrow: UInt16 = 0x7B
     public static let macKeyRightArrow: UInt16 = 0x7C
@@ -29,12 +28,10 @@ public enum KeyCodeMap {
     public static let macKeyUpArrow: UInt16 = 0x7E
     public static let macKeyC: UInt16 = 0x08
     public static let macKeyV: UInt16 = 0x09
-    public static let macKeyX: UInt16 = 0x07
     public static let macKeyZ: UInt16 = 0x06
     public static let macKeyA: UInt16 = 0x00
     public static let macKeyQ: UInt16 = 0x0C
     public static let macKeyW: UInt16 = 0x0D
-    public static let macKeyT: UInt16 = 0x11
     public static let macKeyP: UInt16 = 0x23
     public static let macKeyS: UInt16 = 0x01
     public static let macKeyF: UInt16 = 0x03

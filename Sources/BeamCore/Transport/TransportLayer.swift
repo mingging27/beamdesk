@@ -12,7 +12,6 @@ public final class HostStreamGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _state: State = .idle
-    private var verifiedUDPConnectionID: ObjectIdentifier?
 
     public init() {}
 
@@ -30,14 +29,13 @@ public final class HostStreamGate: @unchecked Sendable {
     public func markAuthenticatedAwaitingUDP() {
         lock.withLock {
             _state = .authenticatedAwaitingUDP
-            verifiedUDPConnectionID = nil
         }
     }
 
     /// Marks UDP path verified after decrypting a valid `.udpPathProbe` with the active E2EE session.
     /// Returns `true` on the transition from awaiting -> verified (triggering capture start once).
     @discardableResult
-    public func markUDPVerified(path: TransportPathKind, connectionID: ObjectIdentifier) -> Bool {
+    public func markUDPVerified(path: TransportPathKind, connectionID _: ObjectIdentifier) -> Bool {
         lock.withLock {
             let wasAlreadyVerified: Bool
             if case .udpVerifiedStreaming = _state {
@@ -49,7 +47,6 @@ public final class HostStreamGate: @unchecked Sendable {
                 return false
             }
             _state = .udpVerifiedStreaming(path: path)
-            verifiedUDPConnectionID = connectionID
             return !wasAlreadyVerified
         }
     }
@@ -57,7 +54,6 @@ public final class HostStreamGate: @unchecked Sendable {
     public func reset() {
         lock.withLock {
             _state = .idle
-            verifiedUDPConnectionID = nil
         }
     }
 }

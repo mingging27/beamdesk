@@ -109,11 +109,6 @@ public final class InFlightFrameController: @unchecked Sendable {
         return max(Self.alwaysAllowedMinFrames, Int(ceil(framesInRTT)) + 2)
     }
 
-    /// Backward-compatible alias calling `computeInFlightLimit(baseRTTMs:targetFPS:)`.
-    public static func computeInFlightLimit(medianRTTMs: Double, targetFPS: Int) -> Int {
-        computeInFlightLimit(baseRTTMs: medianRTTMs, targetFPS: targetFPS)
-    }
-
     /// Full session reset — call ONLY when a client session connects or disconnects (NOT on mid-session config updates).
     public func reset() {
         linkEstimator.reset()
@@ -148,7 +143,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    public var currentPipelineGeneration: UInt64 {
+    internal var currentPipelineGeneration: UInt64 {
         lock.withLock { activePipelineGeneration }
     }
 
@@ -162,23 +157,23 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock { unackedFrames.count + pendingEncodeCount }
     }
 
-    public var inFlightBytes: Int {
+    internal var inFlightBytes: Int {
         lock.withLock { currentInFlightBytesLocked() }
     }
 
-    public var pendingFrameWaiting: Bool {
+    internal var pendingFrameWaiting: Bool {
         lock.withLock { hasPendingFrame }
     }
 
-    public var inAckStallRecovery: Bool {
+    internal var inAckStallRecovery: Bool {
         lock.withLock { isInAckStallRecovery }
     }
 
-    public var measuredThroughputBytesPerSec: Double? {
+    internal var measuredThroughputBytesPerSec: Double? {
         linkEstimator.measuredThroughputBytesPerSec
     }
 
-    public func peakThroughputBytesPerSec10s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
+    internal func peakThroughputBytesPerSec10s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
         linkEstimator.peakThroughputBytesPerSec10s(now: now)
     }
 
@@ -240,22 +235,22 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT (cached for 0.1s).
-    public func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+    internal func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         linkEstimator.baseRTTMs(now: now)
     }
 
     /// Median (p50) RTT over the last 10 seconds (diagnostic/telemetry helper).
-    public func medianRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+    internal func medianRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         linkEstimator.medianRTTMs(now: now)
     }
 
-    public func currentLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
+    internal func currentLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         lock.withLock {
             return currentLimitLocked(now: now)
         }
     }
 
-    public func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
+    internal func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
         lock.withLock {
             return currentByteLimitLocked(now: now)
         }
@@ -358,14 +353,6 @@ public final class InFlightFrameController: @unchecked Sendable {
                 entry.wireBytes = wireBytes
                 unackedFrames[frameID] = entry
             }
-        }
-    }
-
-    /// Removes a frame from `unackedFrames` if VideoToolbox failed synchronously before producing output.
-    public func cancelUnackedFrame(_ frameID: UInt32) {
-        guard frameID != 0 else { return }
-        lock.withLock {
-            _ = unackedFrames.removeValue(forKey: frameID)
         }
     }
 
@@ -490,7 +477,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Allows injecting an RTT sample directly (e.g. from initial handshake or tests).
-    public func recordRTTSample(rttMs: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    internal func recordRTTSample(rttMs: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         linkEstimator.recordExternalRTTSample(rttMs: rttMs, now: now)
     }
 

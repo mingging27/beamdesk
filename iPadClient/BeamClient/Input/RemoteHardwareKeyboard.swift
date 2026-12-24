@@ -89,8 +89,7 @@ extension RemoteInputSurfaceView {
         for press in presses {
             guard let key = press.key else { continue }
             if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let fallbackMods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
-                if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode, fallbackModifiers: fallbackMods) {
+                if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode) {
                     session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
                 }
                 if !stickyModifiers.isEmpty {

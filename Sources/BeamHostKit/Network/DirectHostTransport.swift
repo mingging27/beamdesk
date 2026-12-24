@@ -122,7 +122,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
 
                     let tListener = try NWListener(using: tcpParams)
                     tListener.newConnectionHandler = { [weak self] conn in
-                        self?.handleIncomingTCP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
+                        self?.handleIncomingTCP(conn, boundIP: entry.ip)
                     }
                     tListener.stateUpdateHandler = { [weak self] state in
                         if case let .failed(err) = state {
@@ -142,7 +142,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                         throw error
                     }
                     uListener.newConnectionHandler = { [weak self] conn in
-                        self?.handleIncomingUDP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
+                        self?.handleIncomingUDP(conn, boundIP: entry.ip)
                     }
                     uListener.stateUpdateHandler = { [weak self] state in
                         if case let .failed(err) = state {
@@ -272,7 +272,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
 
     // MARK: - Incoming Connections with Local Destination Address Verification
 
-    private func handleIncomingTCP(_ conn: NWConnection, boundIP: String, boundKind: TransportPathKind) {
+    private func handleIncomingTCP(_ conn: NWConnection, boundIP: String) {
         let connID = ObjectIdentifier(conn)
         let remoteDesc: String = {
             if case let .hostPort(host, _) = conn.endpoint {
@@ -361,7 +361,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         }
     }
 
-    private func handleIncomingUDP(_ conn: NWConnection, boundIP: String, boundKind: TransportPathKind) {
+    private func handleIncomingUDP(_ conn: NWConnection, boundIP: String) {
         let udpID = ObjectIdentifier(conn)
         lock.withLock {
             udpConnections[udpID] = conn

@@ -150,10 +150,6 @@ public final class InputRoutePolicy: @unchecked Sendable {
 
     public init() {}
 
-    public var isDragging: Bool {
-        lock.withLock { !pressedButtons.isEmpty }
-    }
-
     public func reset() {
         lock.withLock {
             pressedButtons.removeAll()
@@ -174,7 +170,7 @@ public final class InputRoutePolicy: @unchecked Sendable {
                 return pressedButtons.isEmpty ? .fastUDP : .orderedTCP
             case .scroll:
                 return .fastUDP
-            case .keyDown, .keyUp, .keyHoldKeepAlive, .unicodeText, .magnify, .systemShortcut:
+            case .keyDown, .keyUp, .keyHoldKeepAlive, .unicodeText, .systemShortcut:
                 return .orderedTCP
             }
         }
@@ -194,14 +190,6 @@ public final class PressedInputTracker: @unchecked Sendable {
 
     public var hasHeldInputs: Bool {
         lock.withLock { !pressedButtons.isEmpty || !pressedKeys.isEmpty }
-    }
-
-    public var heldButtons: Set<UInt8> {
-        lock.withLock { pressedButtons }
-    }
-
-    public var heldKeyCodes: Set<UInt16> {
-        lock.withLock { Set(pressedKeys.keys) }
     }
 
     public func isMouseButtonHeld(_ button: UInt8) -> Bool {
@@ -280,10 +268,6 @@ public final class MacKeyRepeatController: @unchecked Sendable {
 
     public var hasHeldKeys: Bool {
         lock.withLock { !heldKeys.isEmpty }
-    }
-
-    public var activeRepeatingKeyCode: UInt16? {
-        lock.withLock { repeatingKeyCode }
     }
 
     public func onKeyDown(
@@ -658,7 +642,7 @@ public final class KeyboardShortcutDeduplicator: @unchecked Sendable {
     }
 
     /// Removes a key on `pressesEnded` / `pressesCancelled` and returns its normalized modifiers if `.keyUp` should be sent.
-    public func onPressesEndedOrCancelled(macKeyCode: UInt16, fallbackModifiers: BeamModifiers) -> BeamModifiers? {
+    public func onPressesEndedOrCancelled(macKeyCode: UInt16) -> BeamModifiers? {
         lock.withLock {
             if let mods = activeHeldKeys.removeValue(forKey: macKeyCode) {
                 pendingCommandOnlyKeys.removeValue(forKey: macKeyCode)

@@ -184,12 +184,6 @@ public final class AuthRateLimiter: @unchecked Sendable {
         }
     }
 
-    public func resetAll() {
-        lock.withLock {
-            records.removeAll()
-        }
-    }
-
     private func pruneStaleLocked(now: Date) {
         records = records.filter { _, record in
             if let until = record.lockedUntil, until > now {

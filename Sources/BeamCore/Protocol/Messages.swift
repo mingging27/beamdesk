@@ -258,8 +258,6 @@ public enum SystemShortcutAction: UInt8, Codable, Sendable {
     case spaceRight = 3
     case spotlight = 4
     case switchInputSource = 5
-    case showDesktop = 6
-    case lockScreen = 7
 }
 
 /// High-frequency input events serialized in compact binary format for sub-millisecond transmission.
@@ -272,7 +270,6 @@ public enum InputEvent: Equatable, Sendable {
     case keyDown(macKeyCode: UInt16, modifiers: UInt32)
     case keyUp(macKeyCode: UInt16, modifiers: UInt32)
     case unicodeText(String)
-    case magnify(delta: Float)
     case systemShortcut(SystemShortcutAction)
     /// 0.1s heartbeat sent by iPad while a hardware key is held so Mac repeats safely with a 0.3s dead-man cutoff.
     case keyHoldKeepAlive(macKeyCode: UInt16, modifiers: UInt32)
@@ -286,7 +283,6 @@ public enum InputEvent: Equatable, Sendable {
         case keyDown = 6
         case keyUp = 7
         case unicodeText = 8
-        case magnify = 9
         case systemShortcut = 10
         case keyHoldKeepAlive = 11
     }
@@ -342,9 +338,6 @@ public enum InputEvent: Equatable, Sendable {
             out.append(Tag.unicodeText.rawValue)
             out.appendBigEndian(UInt16(min(utf8.count, Int(UInt16.max))))
             out.append(utf8.prefix(Int(UInt16.max)))
-        case let .magnify(delta):
-            out.append(Tag.magnify.rawValue)
-            out.appendBigEndianFloat(delta)
         case let .systemShortcut(action):
             out.append(Tag.systemShortcut.rawValue)
             out.append(action.rawValue)
@@ -407,9 +400,6 @@ public enum InputEvent: Equatable, Sendable {
             let slice = data.subdata(in: (s + 3)..<(s + endOffset))
             guard let text = String(data: slice, encoding: .utf8) else { return nil }
             return .unicodeText(text)
-        case .magnify:
-            guard data.count >= 5, let delta = data.readBigEndianFloat(at: 1) else { return nil }
-            return .magnify(delta: delta)
         case .systemShortcut:
             guard data.count >= 2 else { return nil }
             let s = data.startIndex

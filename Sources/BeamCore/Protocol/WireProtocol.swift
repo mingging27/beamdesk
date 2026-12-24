@@ -9,7 +9,6 @@ public enum BeamWire {
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
     public static let maxPreAuthTCPBytes: Int = 4 * 1024 // 4 KB strict ceiling before auth completes
     public static let preAuthTimeoutSeconds: TimeInterval = 5.0
-    public static let maxUDPPayloadSize: Int = 1140 // Safe below LTE/5G/Tailscale 1280 MTU
 }
 
 public enum OuterPacketType: UInt8, Sendable {

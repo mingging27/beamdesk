@@ -159,14 +159,6 @@ public final class HostServer: @unchecked Sendable {
         authCoordinator.pairingManager.cancelPairing()
     }
 
-    public func activePairingSession(now: Date = Date()) -> PairingSessionManager.ActivePairing? {
-        authCoordinator.pairingManager.peekActive(now: now)
-    }
-
-    public func updateRegisteredDevice(_ device: RegisteredDevice?) {
-        authCoordinator.setRegisteredDevice(device)
-    }
-
     public func revokeRegisteredDevice() {
         let activeTCP = authCoordinator.revokeRegisteredDevice()
         delegate?.hostServerRegisteredDeviceUpdated(nil)

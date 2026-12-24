@@ -151,16 +151,13 @@ public enum LocalUDPSelfCheck {
             canvas.fillFrame(into: pb, scrollY: (14 * 12) % heightA)
             for p in 0..<3 {
                 let pts = CMTime(value: CMTimeValue((15 + p) * 100_000), timescale: 1_000_000)
+                encoder.encode(
+                    pixelBuffer: pb,
+                    presentationTimeStamp: pts,
+                    rateBudget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000)
+                )
                 if mode == "immediateRestore" {
-                    encoder.applySharpeningBudget(bitrateKbps: 12_000, maxFrameBytes: 100_000)
-                    encoder.encode(pixelBuffer: pb, presentationTimeStamp: pts)
-                    encoder.restoreNormalBitrate()
-                } else {
-                    encoder.encode(
-                        pixelBuffer: pb,
-                        presentationTimeStamp: pts,
-                        rateBudget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000)
-                    )
+                    encoder.updateBitrate(kbps: 1_500)
                 }
             }
             encoder.flush()

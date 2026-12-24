@@ -29,13 +29,13 @@ final class Step2FlowControlTests: XCTestCase {
 
     func testInFlightLimitFormulaAnd200msCapAnd10sMedian() {
         // At 60fps (16.667ms interval): ceil(RTT / 16.667) + 2
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 10, targetFPS: 60), 3)
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 50, targetFPS: 60), 5)
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 130, targetFPS: 60), 10)
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 200, targetFPS: 60), 14)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 10, targetFPS: 60), 3)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 50, targetFPS: 60), 5)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 130, targetFPS: 60), 10)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 200, targetFPS: 60), 14)
         // RTT above 200ms MUST be clamped to 200ms
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 450, targetFPS: 60), 14)
-        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(medianRTTMs: 1_500, targetFPS: 60), 14)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 450, targetFPS: 60), 14)
+        XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 1_500, targetFPS: 60), 14)
 
         // 10-second rolling median window expires old samples
         let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)

@@ -63,10 +63,6 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
         }
     }
 
-    public var pendingShardCount: Int {
-        lock.withLock { queue.count - headIndex }
-    }
-
     /// Synchronously marks an encoded keyframe as pending enqueue BEFORE dispatching asynchronously to `mediaSendQueue`,
     /// closing the race window where a newly captured P-frame could otherwise sneak in before `enqueueFrame`.
     public func reservePendingKeyframe() {

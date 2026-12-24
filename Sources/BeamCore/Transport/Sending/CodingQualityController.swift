@@ -1,98 +1,6 @@
 import Foundation
 
-/// Adaptive Bitrate & FEC controller (Step 1 legacy API retained for compatibility).
-public struct AdaptiveBitrateDecision: Sendable, Equatable {
-    public let targetBitrateKbps: Int
-    public let fecEnabled: Bool
-    public let fecGroupSize: Int
-    public let changed: Bool
-
-    public init(targetBitrateKbps: Int, fecEnabled: Bool, fecGroupSize: Int, changed: Bool) {
-        self.targetBitrateKbps = targetBitrateKbps
-        self.fecEnabled = fecEnabled
-        self.fecGroupSize = fecGroupSize
-        self.changed = changed
-    }
-}
-
-public final class AdaptiveBitrateController {
-    public let minBitrateKbps: Int
-    public private(set) var maxBitrateKbps: Int
-    public private(set) var currentBitrateKbps: Int
-    public private(set) var fecEnabled: Bool
-    public private(set) var fecGroupSize: Int = 8
-
-    private var baselineRTTMs: Double?
-    private var consecutiveCleanTicks: Int = 0
-
-    public init(
-        initialBitrateKbps: Int,
-        minBitrateKbps: Int = 1_200,
-        maxBitrateKbps: Int = 35_000,
-        fecEnabled: Bool = true
-    ) {
-        self.minBitrateKbps = minBitrateKbps
-        self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
-        self.currentBitrateKbps = max(minBitrateKbps, min(initialBitrateKbps, maxBitrateKbps))
-        self.fecEnabled = fecEnabled
-    }
-
-    public func updateBounds(maxBitrateKbps: Int, preferFEC: Bool) {
-        self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
-        self.currentBitrateKbps = min(currentBitrateKbps, self.maxBitrateKbps)
-        self.fecEnabled = preferFEC
-    }
-
-    public func evaluate(rttMs: Double, lossRate: Double) -> AdaptiveBitrateDecision {
-        let oldBitrate = currentBitrateKbps
-        let oldFEC = fecEnabled
-        let oldGroup = fecGroupSize
-
-        if rttMs > 0 {
-            if let base = baselineRTTMs {
-                baselineRTTMs = min(base * 0.98 + rttMs * 0.02, rttMs < base ? rttMs : base * 1.02)
-            } else {
-                baselineRTTMs = rttMs
-            }
-        }
-
-        let rttSpike = (baselineRTTMs != nil) && (rttMs > (baselineRTTMs! * 1.85 + 35.0))
-
-        if lossRate >= 0.03 || rttSpike {
-            consecutiveCleanTicks = 0
-            currentBitrateKbps = max(minBitrateKbps, Int(Double(currentBitrateKbps) * 0.78))
-            fecEnabled = true
-            fecGroupSize = 4
-        } else if lossRate >= 0.005 {
-            consecutiveCleanTicks = 0
-            currentBitrateKbps = max(minBitrateKbps, Int(Double(currentBitrateKbps) * 0.92))
-            fecEnabled = true
-            fecGroupSize = 8
-        } else {
-            consecutiveCleanTicks += 1
-            if consecutiveCleanTicks >= 3 {
-                let step = max(300, Int(Double(currentBitrateKbps) * 0.08))
-                currentBitrateKbps = min(maxBitrateKbps, currentBitrateKbps + step)
-                if consecutiveCleanTicks >= 6 {
-                    fecGroupSize = 8
-                }
-            }
-        }
-
-        let changed = (abs(currentBitrateKbps - oldBitrate) >= 250)
-            || (fecEnabled != oldFEC)
-            || (fecGroupSize != oldGroup)
-
-        return AdaptiveBitrateDecision(
-            targetBitrateKbps: currentBitrateKbps,
-            fecEnabled: fecEnabled,
-            fecGroupSize: fecGroupSize,
-            changed: changed
-        )
-    }
-}
-
-/// Output of the Step 3 UDP-ACK-driven Coding quality controller.
+/// Output of the UDP-ACK-driven Coding quality controller.
 public struct CodingQualityDecision: Sendable, Equatable {
     public let targetFPS: Int
     public let targetBitrateKbps: Int
@@ -105,10 +13,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
     public let perFrameQualityChanged: Bool
     public let resolutionChanged: Bool
     public let congested: Bool
-
-    public var anyChanged: Bool {
-        fpsChanged || bitrateChanged || resolutionChanged
-    }
 
     public init(
         targetFPS: Int,
@@ -145,7 +49,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
 /// - On clean link, recovers slowly in reverse order (`Resolution → Bitrate → FPS`) within 30 seconds.
 public final class CodingQualityController: @unchecked Sendable {
     public static let codingMinLongEdge: Int = StreamLimits.codingMinLongEdge
-    public static let fpsSteps: [Int] = [StreamLimits.minFPS, 20, 30, 45, StreamLimits.maxFPS]
     public static let stallGapThresholdSeconds: TimeInterval = StreamLimits.stallGapThresholdSeconds
 
     private let lock = NSLock()
@@ -230,19 +133,6 @@ public final class CodingQualityController: @unchecked Sendable {
             lastCongestionAt = -.infinity
             lastRecoveryStepAt = -.infinity
             sustainedDeficitStartAt = nil
-        }
-    }
-
-    public func updateBounds(maxFPS: Int, maxBitrateKbps: Int, nativeLongEdge: Int, preferFEC: Bool) {
-        lock.withLock {
-            self.maxFPS = StreamLimits.clampFPS(maxFPS)
-            self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
-            self.maxLongEdge = max(minLongEdge, nativeLongEdge)
-            self.currentFPS = min(currentFPS, self.maxFPS)
-            self.currentBitrateKbps = min(currentBitrateKbps, self.maxBitrateKbps)
-            self.perFrameQualityKbps = min(perFrameQualityKbps, self.maxBitrateKbps)
-            self.currentLongEdge = max(minLongEdge, min(currentLongEdge, self.maxLongEdge))
-            self.fecEnabled = preferFEC
         }
     }
 

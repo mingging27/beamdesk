@@ -110,10 +110,6 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         lock.withLock { activeDeviceID }
     }
 
-    public var currentActivePathKind: TransportPathKind {
-        lock.withLock { activePathKind }
-    }
-
     public func setRegisteredDevice(_ device: RegisteredDevice?) {
         lock.withLock {
             self.registeredDevice = device
