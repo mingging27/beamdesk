@@ -144,7 +144,7 @@ HUD(화면 왼쪽 위 숫자)를 켜 두고, 표시된 곳에서 스크린샷만
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 파일 |
 |---|---|---|---|---|---|
-| S6-0 | 3Mbps에서 정지 화면 선명화 한 장의 크기 | **미확인** (`swift run -c release BeamSelfCheck --sharpness`로 크기와 선명도를 잴 수 있음) | 핫스팟 접속 직후(3Mbps 구간) VS Code 스크롤을 멈춤 | 두 번째 선명화부터 한 장이 약 49KB(0.1초 분량의 1.3배)를 넘지 않고, 멈춘 뒤 0.5초 안에 14px 글자가 선명함 | `StaticScreenSharpener.swift`, `VideoEncoder.swift` |
+| S6-0 | 3Mbps에서 정지 화면 선명화 한 장의 크기 | **맥에서 실측: 크기 기준은 못 지킴** (아래 설명). 선명도는 실기 확인 필요 | `swift run -c release BeamSelfCheck --sharpness`, 핫스팟 접속 직후(3Mbps 구간) 다른 파일로 전환 | 두 번째 선명화부터 한 장이 약 49KB(0.1초 분량의 1.3배)를 넘지 않고, 멈춘 뒤 0.5초 안에 14px 글자가 선명함 | `StaticScreenSharpener.swift`, `VideoEncoder.swift` |
 | S6-1 | 네트워크가 바뀌면 3초 안에 재연결 | **미확인** (가짜 네트워크 테스트 통과) | 접속 중 집 Wi-Fi ↔ 핫스팟 전환, 비행기 모드 5초 | 마지막 화면을 유지한 채 다시 연결되고, 새 화면이 계속 움직임(멈춘 채 남지 않음) | `ClientLinkMachine.swift`, `ConnectRoutePlanner.swift`, `HostServer.swift` |
 | S6-2 | 짧은 멈춤을 끊김으로 착각하지 않음 | **미확인** (가짜 네트워크 테스트 통과) | 핫스팟 접속 직후 10초 동안 HUD와 화면 관찰 | 0.3~1.4초 멈춰도 "다시 연결하는 중"이 뜨지 않음 | `ClientLinkMachine.swift`(`Limits`) |
 | S6-3 | 백그라운드에서 전송이 멈추고 바로 돌아옴 | **미확인** (가짜 네트워크 테스트 통과) | 앱을 나갔다가 10초, 2분 뒤에 각각 돌아옴 | 나가 있는 동안 맥 HUD 전송량이 0에 가깝고, 돌아오면 2초 안에 새 화면 | `ClientPresence.swift`, `ClientConnection.swift` |
@@ -152,6 +152,16 @@ HUD(화면 왼쪽 위 숫자)를 켜 두고, 표시된 곳에서 스크린샷만
 | S6-5 | 밖에서 화질이 15fps·3Mbps로 시작해 올라감 | **미확인** (자동 테스트 통과) | 핫스팟으로 접속해 1분 동안 HUD 관찰, 화질 선택(절약/표준/높음) 바꿔 보기 | 약 10초 뒤 표준 30fps·8Mbps까지 올라가고, 해상도는 집과 같음 | `RemoteQuality.swift`, `LinkSettling.swift`, `CodingQualityController.swift` |
 | S6-6 | 화면 캡처가 죽으면 스스로 다시 켜짐 | **미확인** (가짜 캡처 테스트 통과) | 접속 중 맥 화면을 잠갔다 풀거나 디스플레이를 끔 | 몇 초 안에 화면이 돌아오고, 못 돌아오면 iPad에 이유가 표시됨 | `HostServer.swift`(`retryCapture`), `ScreenCaptureEngine.swift` |
 | S6-7 | 손가락 위치 기준 스크롤과 관성 | **미확인** (계산은 자동 테스트 통과) | A2와 같음. 자연스러운 스크롤을 끄고도 확인 | 손가락 아래의 창이 움직이고, 느리게 움직여도 멈칫하지 않음 | `RemoteInputView.swift`, `InputInjector.swift`, `Scrolling.swift` |
+
+**S6-0 실측 (2026-12-24, MacBook Air, 코드로 가득 찬 화면에서 다른 파일로 전환).** dB는 글자 부분이 원본과 비슷한 정도로, 클수록 선명하다.
+
+| 연결 | 전환 직후 | 고치기 전 (선명화 3장 뒤) | 지금 (선명화 뒤) | 지금 한 장의 크기 (보내는 시간) |
+|---|---|---|---|---|
+| 3Mbps 15fps | 28.9dB | 29.2dB | 33.6dB | 49 → 62 → 8KB (최대 0.17초) |
+| 8Mbps 30fps | 29.2dB | 33.0dB | 35.7dB | 79 → 75 → 33KB (최대 0.08초) |
+| 12Mbps 60fps | 27.6dB | 31.3dB | 34.8dB | 12 → 63 → 74 → 53KB (최대 0.05초) |
+
+3Mbps에서 한 장을 49KB로 묶으면 인코더가 선명화를 거의 하지 않아 글자가 흐린 채로 남는다. 그래서 접속 직후 10초 동안만 해당하는 이 구간에서는 크기를 양보했다. 입력이 있으면 0.2초 동안 선명화를 미루는 규칙은 그대로다.
 
 ---
 

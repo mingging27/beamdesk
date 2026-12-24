@@ -59,7 +59,7 @@ enum SharpnessReport {
         // Start from a sharp picture that has been still for a while.
         file.fillFrame(into: buffer, scrollY: 0)
         _ = link.show(buffer, after: 0)
-        for _ in 0..<3 { _ = link.show(buffer, after: 0.2, budget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000)) }
+        for _ in 0..<3 { _ = link.show(buffer, after: 0.2, budget: .sharpening(maxFrameBytes: 100_000)) }
 
         var results: [String] = []
         if let otherFile {
@@ -75,7 +75,7 @@ enum SharpnessReport {
 
         if let limits = connection.limits {
             for limit in limits {
-                results.append(link.show(buffer, after: 0.2, budget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: limit)))
+                results.append(link.show(buffer, after: 0.2, budget: .sharpening(maxFrameBytes: limit)))
             }
         } else {
             let sharpener = StaticScreenSharpener()
@@ -84,7 +84,7 @@ enum SharpnessReport {
             while results.count < 10 {
                 now += 0.2
                 guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: Double(connection.kbps) * 125, inFlightCount: 0) else { break }
-                let budget = VideoEncoder.EncodeRateBudget.sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes)
+                let budget = VideoEncoder.EncodeRateBudget.sharpening(maxFrameBytes: pass.maxFrameBytes)
                 results.append(link.show(buffer, after: 0.2, budget: budget))
                 sharpener.markPassEncoded(pass, encodedBytes: link.lastFrameBytes, now: now)
             }

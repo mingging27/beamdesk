@@ -89,42 +89,53 @@ final class RemoteQualityTests: XCTestCase {
         XCTAssertEqual(patch.applied(to: StreamConfig()).remoteQuality, .high)
     }
 
-    // MARK: - Sharpening a still screen over a slow connection
+    // MARK: - Sharpening a still screen
 
-    /// Runs `cycles` rounds of scrolling and stopping against an encoder that emits `overshoot` times what it is asked for.
-    private func sharpenedFrameSizes(bandwidthBytesPerSec: Double, overshoot: Double, cycles: Int = 3) -> [Int] {
-        let sharpener = StaticScreenSharpener()
-        var sizes: [Int] = []
-        var now: TimeInterval = 0
-        for _ in 0..<cycles {
-            sharpener.onScreenChanged(now: now, dirtyAreaRatio: 1)
-            for _ in 0..<40 {
-                now += 0.05
-                guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: bandwidthBytesPerSec, inFlightCount: 0) else { continue }
-                // A completely sharp screen of code is about 60 KB, so more is never needed.
-                let size = min(60_000, Int(Double(pass.maxFrameBytes) * overshoot))
-                sharpener.markPassEncoded(pass, encodedBytes: size, now: now)
-                sizes.append(size)
-            }
+    /// Frame sizes in KB that the real encoder made after a switch to another file full of code, measured on the
+    /// MacBook Air with `BeamSelfCheck --sharpness`. A limit that differs from the previous frame's gave 1-12 KB
+    /// instead, and the text stayed blurred.
+    private static let measured: [(kbps: Int, limitKB: Int, sizes: [Int])] = [
+        (3_000, 75, [49, 62, 8, 2, 1]),
+        (4_000, 100, [53, 70, 27, 3, 1]),
+        (8_000, 200, [79, 75, 33, 3, 1]),
+        (12_000, 300, [12, 63, 74, 53, 5])
+    ]
+
+    /// Lets the screen change once and then stay still, and answers every pass with the next of `sizes`.
+    private func passes(kbps: [Int], sizesKB sizes: [Int], sharpener: StaticScreenSharpener = StaticScreenSharpener(), from start: TimeInterval = 0) -> [StaticScreenSharpener.SharpenPass] {
+        var passes: [StaticScreenSharpener.SharpenPass] = []
+        sharpener.onScreenChanged(now: start, dirtyAreaRatio: 1)
+        for step in 1...60 {
+            let now = start + Double(step) * 0.05
+            let bandwidth = Double(kbps[passes.count % kbps.count]) * 125
+            guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: bandwidth, inFlightCount: 0) else { continue }
+            sharpener.markPassEncoded(pass, encodedBytes: sizes[min(passes.count, sizes.count - 1)] * 1_000, now: now)
+            passes.append(pass)
         }
-        return sizes
+        return passes
     }
 
-    func testSharpeningKeepsToItsShareOfASlowConnection() throws {
-        for overshoot in [1.0, 2.1, 3.0] {
-            let sizes = sharpenedFrameSizes(bandwidthBytesPerSec: 375_000, overshoot: overshoot) // 3 Mbps
-            XCTAssertEqual(sizes.count, 9)
-            XCTAssertLessThanOrEqual(try XCTUnwrap(sizes.dropFirst().max()), 49_000, "클릭한 결과가 선명화 프레임 뒤에서 0.13초 넘게 기다리면 안 됩니다. (×\(overshoot): \(sizes))")
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(sizes.last), 30_000, "맡은 몫은 다 써야 글자가 선명해집니다. (×\(overshoot): \(sizes))")
+    func testTheEncoderGetsTheLimitThatWasMeasuredToMakeTextSharp() {
+        for entry in Self.measured {
+            let limits = Set(passes(kbps: [entry.kbps], sizesKB: entry.sizes).map(\.maxFrameBytes))
+            XCTAssertEqual(limits, [entry.limitKB * 1_000], "\(entry.kbps)kbps")
         }
     }
 
-    func testAFastConnectionIsSharpenedAsBefore() {
+    func testTheLimitDoesNotMoveWithTheBandwidthEstimateWhileTheScreenIsStill() {
         let sharpener = StaticScreenSharpener()
-        sharpener.onScreenChanged(now: 0, dirtyAreaRatio: 1)
-        let pass = sharpener.nextPassIfDue(now: 0.3, bandwidthBytesPerSec: 1_500_000, inFlightCount: 0)
-        XCTAssertEqual(pass?.maxFrameBytes, 150_000)
-        XCTAssertEqual(sharpenedFrameSizes(bandwidthBytesPerSec: 1_500_000, overshoot: 0.4).max(), 60_000)
+        let still = passes(kbps: [8_000, 6_500, 9_200], sizesKB: [79, 75, 33, 3], sharpener: sharpener)
+        XCTAssertEqual(Set(still.map(\.maxFrameBytes)), [200_000], "한도가 바뀌면 인코더가 선명화를 거의 하지 않습니다.")
+        let afterNextChange = passes(kbps: [4_000], sizesKB: [53, 70, 27, 3], sharpener: sharpener, from: 10)
+        XCTAssertEqual(Set(afterNextChange.map(\.maxFrameBytes)), [100_000])
+    }
+
+    func testSharpeningGoesOnOnlyWhileTheEncoderStillAddsDetail() {
+        XCTAssertEqual(passes(kbps: [3_000], sizesKB: [49, 62, 8, 2]).count, 3)
+        XCTAssertEqual(passes(kbps: [8_000], sizesKB: [79, 75, 33, 3]).count, 4)
+        XCTAssertEqual(passes(kbps: [12_000], sizesKB: [12, 63, 74, 53, 5]).count, 5)
+        XCTAssertEqual(passes(kbps: [3_000], sizesKB: [5, 2, 1]).count, 3, "스크롤 뒤에는 이미 선명해서 더 보낼 것이 없습니다.")
+        XCTAssertEqual(passes(kbps: [12_000], sizesKB: [60]).count, 5, "끝없이 보내면 안 됩니다.")
     }
 
     // MARK: - In the pipeline
@@ -189,6 +200,24 @@ final class RemoteQualityTests: XCTestCase {
         let pipeline = HostStreamPipeline()
         pipeline.resetForNewSession(config: config, path: .tailscale, now: 0)
         XCTAssertEqual(pipeline.effectiveConfig.config.targetBitrateKbps, 3_000)
+    }
+
+    @MainActor
+    func testSwitchingFilesOnAHotspotIsNotMistakenForATroubledConnection() async throws {
+        let rig = LoopbackRig()
+        rig.network.setDelay(0.035)
+        try await rig.startStreaming(on: LoopbackRig.hotspot)
+        rig.screen.setStill(true)
+        let framesBefore = rig.viewer.framesShown
+        for _ in 0..<13 {
+            rig.screen.switchFile()
+            await rig.pause(1)
+        }
+        XCTAssertGreaterThanOrEqual(rig.viewer.framesShown - framesBefore, 13 * 4, "바뀐 화면 한 장과 선명화 세 장이 1초 안에 모두 도착해야 합니다.")
+        XCTAssertGreaterThanOrEqual(rig.screen.bitratesKbps.min() ?? 3_000, 3_000, "큰 선명화 프레임을 혼잡으로 보고 화질을 내리면 안 됩니다. \(rig.screen.bitratesKbps)")
+        XCTAssertEqual(rig.screen.bitratesKbps.last, 8_000, "10초 뒤에는 화질이 올라가야 합니다.")
+        XCTAssertEqual(rig.screen.framesPerSecond.last, 30)
+        await rig.tearDown()
     }
 
     @MainActor

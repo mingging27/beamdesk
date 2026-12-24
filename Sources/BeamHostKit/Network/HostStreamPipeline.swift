@@ -347,8 +347,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         if let pass = sharpener.nextPassIfDue(
             now: now,
             bandwidthBytesPerSec: bwBps,
-            inFlightCount: flowController.inFlightCount,
-            maxBitrateKbps: stateLock.withLock { limitedConfigLocked.targetBitrateKbps }
+            inFlightCount: flowController.inFlightCount
         ) {
             onEmitSharpeningPass?(pass)
         }

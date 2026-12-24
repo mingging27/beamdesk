@@ -154,7 +154,7 @@ public enum LocalUDPSelfCheck {
                 encoder.encode(
                     pixelBuffer: pb,
                     presentationTimeStamp: pts,
-                    rateBudget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000)
+                    rateBudget: .sharpening(maxFrameBytes: 100_000)
                 )
                 if mode == "immediateRestore" {
                     encoder.updateBitrate(kbps: 1_500)

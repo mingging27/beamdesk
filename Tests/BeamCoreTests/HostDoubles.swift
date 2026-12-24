@@ -21,6 +21,8 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     private var _failNextStart = false
     private var failsToStart = false
     private var isStill = false
+    private var _bitratesKbps: [Int] = []
+    private var _fps: [Int] = []
 
     let displays = [DisplayInfo(id: 1, name: "내장 디스플레이", width: 2560, height: 1664, scaleFactor: 2, isMain: true)]
 
@@ -29,8 +31,34 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     /// How often a start or stop began before the previous one had finished.
     var overlappingOperations: Int { lock.withLock { _overlaps } }
 
+    /// What the server asked for while the stream was running.
+    var bitratesKbps: [Int] { lock.withLock { _bitratesKbps } }
+    var framesPerSecond: [Int] { lock.withLock { _fps } }
+
     /// Nothing on the screen changes, so no frames are captured.
     func setStill(_ still: Bool) { lock.withLock { isStill = still } }
+
+    /// Another file full of code appears at once and then stays still. The real encoder made frames of these sizes on
+    /// a 3 Mbps connection (`BeamSelfCheck --sharpness`).
+    func switchFile() {
+        queue.async {
+            self.lock.withLock { self.hooks }?.sharpener?.onScreenChanged(dirtyAreaRatio: 1)
+            self.emit(keyframe: false, bytes: 95_000)
+        }
+    }
+
+    func emitSharpeningPass(_ pass: StaticScreenSharpener.SharpenPass) {
+        queue.async {
+            guard let hooks = self.lock.withLock({ self.hooks }) else { return }
+            guard hooks.flowController.inFlightCount == 0 else {
+                hooks.sharpener?.cancelPendingPass(pass)
+                return
+            }
+            let bytes = [49_000, 62_000, 8_000][min(pass.passIndex, 3) - 1]
+            self.emit(keyframe: false, bytes: bytes)
+            hooks.sharpener?.markPassEncoded(pass, encodedBytes: bytes)
+        }
+    }
 
     /// As if screen recording permission were missing.
     func setFailsToStart(_ fails: Bool) { lock.withLock { failsToStart = fails } }
@@ -85,11 +113,10 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
         halt()
     }
 
-    func updateBitrate(kbps: Int) {}
-    func updateFPS(_ fps: Int) {}
+    func updateBitrate(kbps: Int) { lock.withLock { _bitratesKbps.append(kbps) } }
+    func updateFPS(_ fps: Int) { lock.withLock { _fps.append(fps) } }
     func requestKeyframe() { lock.withLock { needsKeyframe = true } }
     func sendRecoveryKeyframe() { queue.async { self.emit(keyframe: true) } }
-    func emitSharpeningPass(_ pass: StaticScreenSharpener.SharpenPass) {}
 
     func drainPendingSlotIfReady() {
         queue.async {
@@ -111,7 +138,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
         }
     }
 
-    private func emit(keyframe: Bool) {
+    private func emit(keyframe: Bool, bytes: Int = 3_000) {
         guard let (hooks, isKey, generation) = lock.withLock({ () -> (CaptureHooks, Bool, UInt64)? in
             guard let hooks else { return nil }
             defer { needsKeyframe = false }
@@ -124,7 +151,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
             isKeyframe: isKey,
             width: 2360,
             height: 1534,
-            payload: Data(repeating: 0xA5, count: isKey ? 24_000 : 3_000)
+            payload: Data(repeating: 0xA5, count: isKey ? 24_000 : bytes)
         )
         guard hooks.flowController.didSubmitFrame(
             frameID: frame.frameID,

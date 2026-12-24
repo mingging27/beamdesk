@@ -16,8 +16,8 @@ import BeamCore
 /// - Assigns wire `frameID`s strictly in encoded OUTPUT order via `EncoderOutputSequencer`.
 public final class VideoEncoder: @unchecked Sendable {
     public enum EncodeRateBudget: Sendable, Equatable {
-        /// Progressive static-screen sharpening P-frame capped at `<= 0.1s` of link bandwidth.
-        case sharpening(bitrateKbps: Int, maxFrameBytes: Int)
+        /// Progressive static-screen sharpening P-frame. Keep the limit the same for all passes of a still screen.
+        case sharpening(maxFrameBytes: Int)
         /// Forced keyframe capped at `<= 0.5s` of current bandwidth (remaining sharpness filled in by progressive sharpener).
         case keyframeBudget(maxFrameBytes: Int)
     }
@@ -271,8 +271,8 @@ public final class VideoEncoder: @unchecked Sendable {
 
             if let budget = effectiveBudget {
                 switch budget {
-                case let .sharpening(kbps, maxBytes):
-                    self.applySharpeningBudgetOnEncodeQueue(session: activeSession, bitrateKbps: kbps, maxFrameBytes: maxBytes)
+                case let .sharpening(maxBytes):
+                    self.applySharpeningBudgetOnEncodeQueue(session: activeSession, maxFrameBytes: maxBytes)
                 case let .keyframeBudget(maxBytes):
                     if shouldForceKey && self.hasEncodedAnyFrameInSession {
                         // Apple Silicon hardware HEVC accumulates VBV bit surplus across low-bitrate coding P-frames
@@ -439,9 +439,9 @@ public final class VideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }
 
-    private func applySharpeningBudgetOnEncodeQueue(session: VTCompressionSession, bitrateKbps: Int, maxFrameBytes: Int) {
-        let clampedKbps = StreamLimits.clampBitrateKbps(bitrateKbps)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (clampedKbps * 1_000) as CFNumber)
+    private func applySharpeningBudgetOnEncodeQueue(session: VTCompressionSession, maxFrameBytes: Int) {
+        // Only the limit below decides how large the frame gets; 12 and 40 Mbps gave identical frames.
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (StreamLimits.defaultCodingBitrateKbps * 1_000) as CFNumber)
         let limits: [NSNumber] = [NSNumber(value: max(4_000, maxFrameBytes)), NSNumber(value: 0.10)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }

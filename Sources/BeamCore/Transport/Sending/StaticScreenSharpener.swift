@@ -2,17 +2,17 @@ import Foundation
 
 /// Progressive static-screen sharpening scheduler for Coding mode.
 /// - Never cancels an already-encoded/in-flight frame (preserving codec references).
-/// - After `idleTriggerSeconds` (0.2s) of static screen, schedules small progressive high-quality P-frame passes
-///   capped at `<= 0.1s * currentBandwidthBytesPerSec` each, completing within ~0.5s.
+/// - After `idleTriggerSeconds` (0.2s) of static screen, schedules progressive high-quality P-frame passes, one at a
+///   time, until the encoder has nothing left to add.
+/// - Gives the encoder the same size limit for every pass of a cycle. The hardware encoder answers a changed limit
+///   with frames of 1-12 KB that add no detail (measured with `BeamSelfCheck --sharpness`).
 /// - On user input (`onUserInput`), DEFERS remaining passes by `0.2s` rather than permanently cancelling them,
 ///   so inputs that produce no screen change (e.g. key-up) never leave a blurry frame behind.
 /// - Ignores tiny screen changes (e.g. blinking text cursor with `dirtyAreaRatio < 0.005`) once sharpening is complete.
 public final class StaticScreenSharpener: @unchecked Sendable {
     public struct SharpenPass: Equatable, Sendable {
         public let passIndex: Int
-        public let totalPasses: Int
         public let maxFrameBytes: Int
-        public let targetBitrateKbps: Int
         /// Monotonic sharpening cycle generation so stale completions from prior motion never count toward a new cycle.
         public let generation: UInt64
         /// Unique reservation token for matching `markPassEncoded` / `cancelPendingPass`.
@@ -20,16 +20,12 @@ public final class StaticScreenSharpener: @unchecked Sendable {
 
         public init(
             passIndex: Int,
-            totalPasses: Int,
             maxFrameBytes: Int,
-            targetBitrateKbps: Int,
             generation: UInt64 = 0,
             token: UInt64 = 0
         ) {
             self.passIndex = passIndex
-            self.totalPasses = totalPasses
             self.maxFrameBytes = maxFrameBytes
-            self.targetBitrateKbps = targetBitrateKbps
             self.generation = generation
             self.token = token
         }
@@ -55,21 +51,26 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     private var nextPassToken: UInt64 = 0
     private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)? = nil
     private let pendingPassTimeoutSeconds: TimeInterval = 1.0
+    /// The size limit of the current cycle, fixed by its first pass.
+    private var cycleLimitBytes: Int?
 
-    /// A completely sharp screen of code takes about 60 KB, so a larger budget does not limit the encoder.
-    private static let largestLimitingBudgetBytes = 64_000
-    /// How many times more than asked the encoder emits under a tight budget: 2.1 measured at 3 Mbps, then learned.
-    private var overshoot = 2.1
+    /// Every cycle has this many passes, because the first one is often small; more follow only while they still add
+    /// something worth sending.
+    private static let minPasses = 3
+    private static let worthwhileBytes = 20_000
 
     public var completedPassCount: Int {
         lock.withLock { completedPasses }
     }
 
+    /// - Parameter maxFrameBandwidthSeconds: The encoder takes the limit as an upper bound. With 0.2 s, a full screen
+    ///   of dense code was sharp after two or three frames, which took less than 0.1 s each at 8 Mbps and at most
+    ///   0.17 s at 3 Mbps. With 0.1 s the text stayed blurred after switching files.
     public init(
         idleTriggerSeconds: TimeInterval = 0.20,
         passIntervalSeconds: TimeInterval = 0.10,
-        maxPasses: Int = 3,
-        maxFrameBandwidthSeconds: Double = 0.10,
+        maxPasses: Int = 5,
+        maxFrameBandwidthSeconds: Double = 0.20,
         tinyDirtyAreaThreshold: Double = 0.005,
         tinyEncodedBytesThreshold: Int = 1_500
     ) {
@@ -89,6 +90,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             lastPassAt = nil
             inputDeferredUntil = -.infinity
             pendingPass = nil
+            cycleLimitBytes = nil
             passGeneration &+= 1
         }
     }
@@ -122,6 +124,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             completedPasses = 0
             lastPassAt = nil
             pendingPass = nil
+            cycleLimitBytes = nil
             passGeneration &+= 1
         }
     }
@@ -135,6 +138,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             completedPasses = 0
             lastPassAt = nil
             pendingPass = nil
+            cycleLimitBytes = nil
             passGeneration &+= 1
         }
     }
@@ -155,8 +159,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     public func nextPassIfDue(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         bandwidthBytesPerSec: Double,
-        inFlightCount: Int,
-        maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps
+        inFlightCount: Int
     ) -> SharpenPass? {
         lock.withLock {
             guard enabled,
@@ -187,20 +190,10 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             pendingPass = (token: token, generation: gen, claimedAt: now)
 
             let safeBps = max(125_000.0, bandwidthBytesPerSec) // at least 1 Mbps floor
-            let shareBytes = max(4_000, Int(safeBps * maxFrameBandwidthSeconds))
-            let frameCapBytes = shareBytes < Self.largestLimitingBudgetBytes
-                ? max(4_000, Int(Double(shareBytes) / overshoot))
-                : shareBytes
-            let kbps = min(max(3_000, maxBitrateKbps), max(2_000, Int((Double(frameCapBytes) * 8.0) / passIntervalSeconds / 1_000.0)))
+            let limit = cycleLimitBytes ?? Int((safeBps * maxFrameBandwidthSeconds).rounded())
+            cycleLimitBytes = limit
 
-            return SharpenPass(
-                passIndex: completedPasses + 1,
-                totalPasses: maxPasses,
-                maxFrameBytes: frameCapBytes,
-                targetBitrateKbps: kbps,
-                generation: gen,
-                token: token
-            )
+            return SharpenPass(passIndex: completedPasses + 1, maxFrameBytes: limit, generation: gen, token: token)
         }
     }
 
@@ -211,10 +204,6 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         lock.withLock {
-            if let encodedBytes, pass.maxFrameBytes < Self.largestLimitingBudgetBytes {
-                let measured = Double(encodedBytes) / Double(pass.maxFrameBytes)
-                overshoot = max(1, min(4, (overshoot + measured) / 2))
-            }
             if pendingPass?.token == pass.token {
                 pendingPass = nil
             }
@@ -225,7 +214,8 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             }
             completedPasses += 1
             lastPassAt = now
-            if completedPasses >= maxPasses {
+            let isStillAdding = (encodedBytes ?? 0) >= Self.worthwhileBytes
+            if completedPasses >= maxPasses || (completedPasses >= Self.minPasses && !isStillAdding) {
                 needsSharpening = false
             }
         }

@@ -302,7 +302,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
                 source: .lastCapturedOnlyForSharpening,
                 isRecoveryKeyframe: false,
                 forceKeyframeOverride: false,
-                rateBudget: .sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes),
+                rateBudget: .sharpening(maxFrameBytes: pass.maxFrameBytes),
                 onEncoded: { bytes in
                     sharpenerRef?.markPassEncoded(pass, encodedBytes: bytes)
                 },
