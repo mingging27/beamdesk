@@ -117,7 +117,8 @@ public final class ViewportTransformState: @unchecked Sendable {
 }
 
 /// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer (60Hz iPad Air 4) with coalescing max-1-pending draw scheduling.
-public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
+/// Drawing happens on the main queue only. Other threads just reach `drawGate` and `transformState`, which lock themselves.
+public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private struct ViewportUniforms {
         var scale: SIMD2<Float>
         var offset: SIMD2<Float>
