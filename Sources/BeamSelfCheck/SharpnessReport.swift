@@ -4,90 +4,92 @@ import CoreVideo
 import BeamCore
 import BeamMedia
 
-/// `BeamSelfCheck --sharpness`: how readable code is after the screen changed once and then stays still on a slow
-/// connection. Synthetic screens go through the real encoder and decoder, and the result is compared with the original.
-/// Nothing is judged; the numbers show which sharpening settings work on this Mac.
+/// `BeamSelfCheck --sharpness`: how readable code is after the screen changed and then stays still. Made-up screens go
+/// through the real encoder and decoder, and the result is compared with the original. Nothing is judged.
+///
+/// Without further arguments it shows what `StaticScreenSharpener` does on typical connections. An argument such as
+/// `3000/15:75,75,50` tries other settings: 3000 kbps at 15 fps, and three sharpening frames limited to 75, 75 and 50 KB.
 enum SharpnessReport {
     private static let width = 2360
     private static let height = 1534
 
-    /// How to ask the encoder for one sharpening frame.
-    private struct Strategy {
-        let name: String
-        let makeBudget: (_ bytesPerSecond: Double) -> VideoEncoder.EncodeRateBudget
+    private struct Connection {
+        let kbps: Int
+        let fps: Int
+        /// Limits for each sharpening frame, or `nil` for what the app itself does.
+        var limits: [Int]?
+
+        init(kbps: Int, fps: Int) {
+            self.kbps = kbps
+            self.fps = fps
+        }
+
+        init?(argument: String) {
+            let parts = argument.split(whereSeparator: { "/:".contains($0) })
+            guard parts.count == 3, let kbps = Int(parts[0]), let fps = Int(parts[1]) else { return nil }
+            self.init(kbps: kbps, fps: fps)
+            limits = parts[2].split(separator: ",").compactMap { Int($0) }.map { $0 * 1_000 }
+        }
+
+        var title: String {
+            "\(kbps)kbps \(fps)fps " + (limits.map { "한도 " + $0.map { "\($0 / 1_000)" }.joined(separator: ",") } ?? "지금 앱")
+        }
     }
 
-    static func run() -> Int32 {
+    static func run(arguments: [String]) -> Int32 {
         guard let file = SyntheticCodeCanvas(width: width, visibleHeight: height, scrollSpan: height),
               let otherFile = SyntheticCodeCanvas(width: width, visibleHeight: height, scrollSpan: height, mirrored: true) else {
             print("[FAIL] 합성 화면을 만들지 못함")
             return 1
         }
-        let strategies = [
-            Strategy(name: "평균 12M, 한도 0.1초") { .sharpening(bitrateKbps: 12_000, maxFrameBytes: Int($0 * 0.1)) },
-            Strategy(name: "평균 12M, 한도 0.2초") { .sharpening(bitrateKbps: 12_000, maxFrameBytes: Int($0 * 0.2)) },
-            Strategy(name: "평균 40M, 한도 0.1초") { .sharpening(bitrateKbps: 40_000, maxFrameBytes: Int($0 * 0.1)) },
-            Strategy(name: "평균 40M, 한도 0.2초") { .sharpening(bitrateKbps: 40_000, maxFrameBytes: Int($0 * 0.2)) },
-            Strategy(name: "평균 12M, 한도 100KB") { _ in .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000) }
-        ]
-        print("화면이 바뀐 직후 → 선명화 1, 2, 3회 뒤 (크기, 글자 부분의 원본 대비 dB. 클수록 선명)")
-        for (kbps, fps) in [(3_000, 15), (8_000, 30)] {
-            for isTabSwitch in [true, false] {
-                print("\n[\(kbps / 1_000)Mbps \(fps)fps, \(isTabSwitch ? "다른 파일로 전환" : "빠르게 스크롤하다 멈춤")]")
-                report("지금 방식", kbps: kbps, fps: fps, isTabSwitch: isTabSwitch, file: file, otherFile: otherFile, strategy: nil)
-                for strategy in strategies {
-                    report(strategy.name, kbps: kbps, fps: fps, isTabSwitch: isTabSwitch, file: file, otherFile: otherFile, strategy: strategy)
-                }
-            }
+        let typical = [Connection(kbps: 3_000, fps: 15), Connection(kbps: 8_000, fps: 30), Connection(kbps: 12_000, fps: 60)]
+        print("바뀐 직후 → 선명화 1회 → 2회 ... (크기와, 글자 부분이 원본과 비슷한 정도. dB가 클수록 선명)")
+        for connection in typical + arguments.compactMap(Connection.init(argument:)) {
+            print("\n[\(connection.title)]")
+            print("  파일 전환: \(measure(connection, from: file, to: otherFile))")
+            print("  스크롤:    \(measure(connection, from: file, to: nil))")
         }
         return 0
     }
 
-    private static func report(
-        _ name: String,
-        kbps: Int,
-        fps: Int,
-        isTabSwitch: Bool,
-        file: SyntheticCodeCanvas,
-        otherFile: SyntheticCodeCanvas,
-        strategy: Strategy?
-    ) {
-        guard let link = EncodedLink(width: width, height: height, fps: fps, kbps: kbps), let buffer = file.makePixelBuffer() else {
-            print("  \(name): 측정 못 함")
-            return
-        }
+    /// Switches to another file at once, or scrolls quickly for ten frames if there is none.
+    private static func measure(_ connection: Connection, from file: SyntheticCodeCanvas, to otherFile: SyntheticCodeCanvas?) -> String {
+        guard let link = EncodedLink(width: width, height: height, fps: connection.fps, kbps: connection.kbps),
+              let buffer = file.makePixelBuffer() else { return "측정 못 함" }
         // Start from a sharp picture that has been still for a while.
         file.fillFrame(into: buffer, scrollY: 0)
         _ = link.show(buffer, after: 0)
         for _ in 0..<3 { _ = link.show(buffer, after: 0.2, budget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: 100_000)) }
 
         var results: [String] = []
-        if isTabSwitch {
+        if let otherFile {
             otherFile.fillFrame(into: buffer, scrollY: 0)
             results.append(link.show(buffer, after: 2))
         } else {
             for step in 1...10 {
                 file.fillFrame(into: buffer, scrollY: step * 150)
-                let shown = link.show(buffer, after: step == 1 ? 2 : 1 / Double(fps))
+                let shown = link.show(buffer, after: step == 1 ? 2 : 1 / Double(connection.fps))
                 if step == 10 { results.append(shown) }
             }
         }
 
-        let bytesPerSecond = Double(kbps) * 125
-        let sharpener = StaticScreenSharpener()
-        var now: TimeInterval = 100
-        sharpener.onScreenChanged(now: now, dirtyAreaRatio: 1)
-        for _ in 0..<3 {
-            now += 0.2
-            if let strategy {
-                results.append(link.show(buffer, after: 0.2, budget: strategy.makeBudget(bytesPerSecond)))
-            } else if let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: bytesPerSecond, inFlightCount: 0) {
+        if let limits = connection.limits {
+            for limit in limits {
+                results.append(link.show(buffer, after: 0.2, budget: .sharpening(bitrateKbps: 12_000, maxFrameBytes: limit)))
+            }
+        } else {
+            let sharpener = StaticScreenSharpener()
+            var now: TimeInterval = 100
+            sharpener.onScreenChanged(now: now, dirtyAreaRatio: 1)
+            while results.count < 10 {
+                now += 0.2
+                guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: Double(connection.kbps) * 125, inFlightCount: 0) else { break }
                 let budget = VideoEncoder.EncodeRateBudget.sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes)
                 results.append(link.show(buffer, after: 0.2, budget: budget))
                 sharpener.markPassEncoded(pass, encodedBytes: link.lastFrameBytes, now: now)
             }
         }
-        print("  \(name): \(results.joined(separator: " → "))")
+        return results.joined(separator: " → ")
     }
 }
 
