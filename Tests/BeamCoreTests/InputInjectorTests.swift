@@ -8,19 +8,20 @@ final class InputInjectorTests: XCTestCase {
     private struct Event: Equatable, CustomStringConvertible {
         let key: UInt16?
         let mouse: CGEventType?
+        let clickCount: Int64
         let flags: CGEventFlags
 
         init(_ key: UInt16, _ flags: CGEventFlags = []) {
-            (self.key, mouse, self.flags) = (key, nil, flags)
+            (self.key, mouse, clickCount, self.flags) = (key, nil, 0, flags)
         }
 
-        init(_ mouse: CGEventType) {
-            (key, self.mouse, flags) = (nil, mouse, [])
+        init(_ mouse: CGEventType, clickCount: Int64 = 1) {
+            (key, self.mouse, self.clickCount, flags) = (nil, mouse, clickCount, [])
         }
 
         init(_ event: CGEvent) {
             switch event.type {
-            case .leftMouseDown, .leftMouseUp, .mouseMoved: self.init(event.type)
+            case .leftMouseDown, .leftMouseUp, .mouseMoved: self.init(event.type, clickCount: event.getIntegerValueField(.mouseEventClickState))
             default:
                 self.init(
                     UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
@@ -29,7 +30,7 @@ final class InputInjectorTests: XCTestCase {
             }
         }
 
-        var description: String { key.map { "key \($0) flags \(flags.rawValue)" } ?? "mouse \(mouse?.rawValue ?? 0)" }
+        var description: String { key.map { "key \($0) flags \(flags.rawValue)" } ?? "mouse \(mouse?.rawValue ?? 0) ×\(clickCount)" }
     }
 
     private final class Posted: @unchecked Sendable {
@@ -71,6 +72,18 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertEqual(finish(injector), [
             Event(control, .maskControl), Event(space, .maskControl), Event(space, .maskControl), Event(control),
             Event(r), Event(r), Event(.leftMouseDown), Event(.leftMouseUp)
+        ])
+    }
+
+    /// Some apps open a double-clicked file when the button comes up the second time.
+    func testBothHalvesOfAClickSayHowManyClicksItIs() {
+        let injector = makeInjector()
+        for count: UInt8 in 1...2 {
+            injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: count))
+            injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+        }
+        XCTAssertEqual(finish(injector), [
+            Event(.leftMouseDown), Event(.leftMouseUp), Event(.leftMouseDown, clickCount: 2), Event(.leftMouseUp, clickCount: 2)
         ])
     }
 

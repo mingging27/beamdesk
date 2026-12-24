@@ -36,6 +36,8 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     // Only touched on `queue` from here on.
     private let heldInputs = PressedInputTracker()
+    /// Of the latest click with each button. macOS expects the same number when the button comes up.
+    private var clickCounts: [UInt8: Int64] = [:]
     private let keyRepeat = MacKeyRepeatController(
         initialDelaySeconds: 0.40,
         repeatIntervalSeconds: 0.035,
@@ -194,6 +196,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     private func mouseDown(_ button: UInt8, at point: CGPoint, clickCount: Int64) {
         heldInputs.recordMouseDown(button: button)
+        clickCounts[button] = clickCount
         lastPointerPosition = point
         let (type, cgButton): (CGEventType, CGMouseButton) = switch button {
         case 1: (.rightMouseDown, .right)
@@ -217,7 +220,9 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         case 2: (.otherMouseUp, .center)
         default: (.leftMouseUp, .left)
         }
-        CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton).map(post)
+        guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: clickCounts[button] ?? 1)
+        post(event)
     }
 
     // MARK: - Scrolling
