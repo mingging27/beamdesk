@@ -26,7 +26,7 @@ final class LoopbackRig {
     private(set) var statuses: [ClientLinkMachine.Status] = []
     private(set) var messages: [ControlMessage] = []
 
-    init(isRegistered: Bool = true) {
+    init(isRegistered: Bool = true, connectionLog: ConnectionLog? = nil) {
         network = LoopbackNetwork(reachable: [:])
         server = HostServer(
             hostID: hostID.uuidString,
@@ -34,7 +34,8 @@ final class LoopbackRig {
             registeredDevice: isRegistered ? RegisteredDevice(id: "ipad", name: "iPad", authKeyBase64URL: key.base64URL) : nil,
             transport: network.host,
             captureEngine: screen,
-            inputInjector: input
+            inputInjector: input,
+            connectionLog: connectionLog
         )
         server.delegate = hostDelegate
         let clock = self.clock

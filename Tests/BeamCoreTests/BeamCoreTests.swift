@@ -256,7 +256,7 @@ final class BeamCoreTests: XCTestCase {
         let metrics = LatencyMetricsTracker()
 
         // Clock skew test: Mac clock is 500s ahead of iPad clock; ping-pong locks offset cleanly
-        metrics.updatePingPong(rttMs: 20.0, hostTimestampNs: 600_000_000_000, clientReceiveAt: 100.0)
+        metrics.recordPong(rttMs: 20.0, hostTimeUs: 600_000_000, at: 100.0)
 
         // Click #1: sent at t=100.0, Mac confirms captured into frame 10 at t=100.02
         metrics.recordInputSent(inputID: 1, at: 100.0)

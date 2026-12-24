@@ -48,21 +48,7 @@ public enum WiFiSignatureReader {
     }
 
     private static func runCommand(_ path: String, arguments: [String]) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = arguments
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
-        }
+        CommandOutput.of(path, arguments).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 

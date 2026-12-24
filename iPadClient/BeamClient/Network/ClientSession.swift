@@ -84,6 +84,7 @@ public final class ClientSession: ObservableObject {
     private var latestFPS: Double = 0
     private var latestBitrateMbps: Double = 0
     private var lastStatsDate = Date()
+    private var lastReportAt: TimeInterval = 0
 
     private var abrTimer: Timer?
     private var hudRefreshTimer: Timer?
@@ -403,8 +404,8 @@ public final class ClientSession: ObservableObject {
         case let .briefNotice(text):
             showBriefly(text)
 
-        case let .inputCaptureResult(inputID, captured, frameID):
-            metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
+        case let .inputCaptureResult(inputID, captured, frameID, injectedAtUs):
+            metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID, injectedAtUs: injectedAtUs)
 
         case let .clipboardUpdate(text, originID):
             if let notice = clipboardSync.applyRemoteClipboard(
@@ -461,7 +462,7 @@ public final class ClientSession: ObservableObject {
         }
         receiver.onLinkPong = { pong, now in
             let rttMs = conn.linkPongReceived(pong, at: now)
-            metrics.updatePingPong(rttMs: rttMs, hostTimestampNs: pong.hostTimeUs * 1_000, clientReceiveAt: now)
+            metrics.recordPong(rttMs: rttMs, hostTimeUs: pong.hostTimeUs, at: now)
             receiver.roundTripMeasured(rttMs / 1_000)
             counters.lock.withLock { counters.hostReportedInFlightFrames = Int(pong.inFlightFrames) }
         }
@@ -562,6 +563,13 @@ public final class ClientSession: ObservableObject {
             lossSampleCount1s: lossStats.sampleCount,
             receivedFPS: latestFPS
         ))
+
+        if nowUptime - lastReportAt >= 5 {
+            lastReportAt = nowUptime
+            var report = metrics.takeReport(now: nowUptime)
+            report.totals = streamReceiver.totals
+            connection.send(.connectionReport(report))
+        }
     }
 
     private func refreshHUDSnapshot() {

@@ -35,6 +35,8 @@ install_mac() {
         done
         pkill -9 -x BeamHost
     fi
+    # 연결이 얼마나 빠르고 고른지 숫자만 적어 둔다(입력 내용, 화면, 주소는 없음). 느릴 때 원인을 찾는 데 쓴다.
+    defaults write com.beamdesk.machost connectionLogFolder "$PWD/.build/connection-log"
     open "dist/BeamDesk Host.app"
     echo "맥 앱을 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
 }

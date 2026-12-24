@@ -167,7 +167,12 @@ public final class HostViewModel: ObservableObject {
         self.registeredDevice = savedDevice
         self.clipboardMonitor = ClipboardMonitor(localOriginID: resolvedHostID)
 
-        let srv = HostServer(hostID: resolvedHostID, hostName: resolvedHostName, registeredDevice: savedDevice)
+        let srv = HostServer(
+            hostID: resolvedHostID,
+            hostName: resolvedHostName,
+            registeredDevice: savedDevice,
+            connectionLog: ConnectionLog(folder: ud.string(forKey: ConnectionLog.folderKey))
+        )
         let bridge = HostDelegateBridge(viewModel: self)
         srv.delegate = bridge
         srv.updateIdleDisconnectPolicy(enabled: resolvedIdleEnabled, timeoutMinutes: resolvedIdleMinutes)

@@ -491,7 +491,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         grantedDeviceKey: String?
     )
     case clientDisplayMetrics(widthPx: Int, heightPx: Int)
-    case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32)
+    /// `injectedAtUs` is when the Mac carried the input out, on its own clock.
+    case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32, injectedAtUs: UInt64? = nil)
     case updateConfigPatch(StreamConfigPatch)
     case configSync(activeConfig: StreamConfig, audioSampleRate: Int, audioChannels: Int)
     case requestKeyframe
@@ -504,6 +505,7 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case resumeStream
     /// What arrived on the iPad during the last second.
     case abrFeedback(lossRate: Double, lossSampleCount1s: Int, receivedFPS: Double)
+    case connectionReport(ConnectionReport)
     case clipboardUpdate(text: String, originID: String)
     /// Insert `text` at the Mac's cursor in one piece. The same `id` again means that the answer got lost, not that the
     /// text should be inserted twice.

@@ -10,6 +10,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     private let reassembler = FrameReassembler()
     private let ackAccumulator = ClientAckAccumulator()
     private let keyframeScheduler: KeyframeRequestScheduler
+    private var totalKeyframeRequests = 0
     public let videoDecoder = VideoDecoder()
 
     public var sessionProvider: (@Sendable () -> E2EESession?)?
@@ -120,7 +121,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         let (awaitingReasm, receivingKey) = lock.withLock { (reassembler.isAwaitingKeyframe, reassembler.isReceivingKeyframe) }
         let awaitingAny = awaitingReasm || videoDecoder.isAwaitingKeyframe
         if keyframeScheduler.pollRetry(isAwaitingKeyframe: awaitingAny, isReceivingKeyframe: receivingKey, now: now) {
-            onRequestKeyframe?()
+            requestKeyframe()
         }
     }
 
@@ -137,12 +138,20 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         lock.withLock { reassembler.totalFECRecoveries }
     }
 
-    public var totalFramesRepaired: Int {
-        lock.withLock { reassembler.totalFramesRepaired }
-    }
-
     public var totalFramesDropped: Int {
         lock.withLock { reassembler.totalFramesDropped }
+    }
+
+    /// Everything that went wrong since the app was started.
+    public var totals: [String: Int] {
+        lock.withLock {
+            [
+                "packetsReplacedByParity": reassembler.totalFECRecoveries,
+                "framesRepaired": reassembler.totalFramesRepaired,
+                "framesLost": reassembler.totalFramesDropped,
+                "keyframeRequests": totalKeyframeRequests
+            ]
+        }
     }
 
     public var localPendingCount: Int {
@@ -194,8 +203,11 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     }
 
     private func requestKeyframeThrottled(now: TimeInterval) {
-        if keyframeScheduler.requestNow(now: now) {
-            onRequestKeyframe?()
-        }
+        if keyframeScheduler.requestNow(now: now) { requestKeyframe() }
+    }
+
+    private func requestKeyframe() {
+        lock.withLock { totalKeyframeRequests += 1 }
+        onRequestKeyframe?()
     }
 }

@@ -63,6 +63,7 @@ public final class HostServer: @unchecked Sendable {
     private let captureCoalescer = PipelineRestartCoalescer()
     internal let captureEngine: any ScreenCapturing
     internal let inputInjector: any RemoteInputInjecting
+    internal let connectionLog: ConnectionLog?
     internal let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
     internal let inputLock = NSLock()
     /// Of the current session. Guarded by `inputLock`, which is held until the inputs are carried out.
@@ -105,7 +106,8 @@ public final class HostServer: @unchecked Sendable {
         registeredDevice: RegisteredDevice? = nil,
         transport: HostTransportLayer = DirectHostTransport(),
         captureEngine: any ScreenCapturing = ScreenCaptureEngine(),
-        inputInjector: any RemoteInputInjecting = InputInjector()
+        inputInjector: any RemoteInputInjecting = InputInjector(),
+        connectionLog: ConnectionLog? = nil
     ) {
         self.hostID = hostID
         self.hostName = hostName
@@ -113,6 +115,7 @@ public final class HostServer: @unchecked Sendable {
         self.transport = transport
         self.captureEngine = captureEngine
         self.inputInjector = inputInjector
+        self.connectionLog = connectionLog
         inputInjector.onProblem = { [weak self] text in
             self?.delegate?.hostServerDidLog(text, level: .warn)
             self?.sendControlMessage(.briefNotice(text))
@@ -639,7 +642,13 @@ public final class HostServer: @unchecked Sendable {
                 guard let self else { return }
                 if frameID != 0 {
                     for id in capturedIDs {
-                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
+                        let injectedAt = self.inputCaptureTracker.takeInjectionTime(of: id)
+                        self.sendControlMessage(.inputCaptureResult(
+                            inputID: id,
+                            captured: true,
+                            frameID: frameID,
+                            injectedAtUs: injectedAt.map { UInt64($0 * 1_000_000) }
+                        ))
                     }
                 }
                 for id in noChangeIDs {

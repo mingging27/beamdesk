@@ -514,6 +514,7 @@ private struct MeasurementHUDOverlayView: View {
             }
 
             HStack(spacing: 8) {
+                Text(String(format: "입력 %.1f", m.inputDeliveryMs))
                 Text(String(format: "인코드 %.1f", m.encodeMs))
                 Text(String(format: "전송 %.1f(조립 %.1f)", m.estimatedTransportMs, m.reassemblyMs))
                 Text(String(format: "디코드 %.1f", m.decodeMs))
@@ -583,6 +584,7 @@ private struct SessionTelemetrySheet: View {
                 Section("구간별 지연 & 전송 상태") {
                     row("현재 경로", m.pathKind.rawValue)
                     row("RTT", String(format: "%.1f ms", m.rttMs))
+                    row("입력이 맥에 닿기까지(추정)", String(format: "%.1f ms", m.inputDeliveryMs))
                     row("인코딩", String(format: "%.2f ms", m.encodeMs))
                     row("전송(추정) / 조립", String(format: "%.1f ms / %.1f ms", m.estimatedTransportMs, m.reassemblyMs))
                     row("디코딩", String(format: "%.2f ms", m.decodeMs))

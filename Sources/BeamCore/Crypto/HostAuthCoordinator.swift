@@ -53,6 +53,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         let e2ee: E2EESession
         let deviceID: String
         let deviceName: String
+        let address: String
     }
 
     private struct PendingHandshake {
@@ -113,6 +114,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
 
     public var currentActiveClientName: String? {
         lock.withLock { active?.deviceName }
+    }
+
+    public var currentActiveClientAddress: String? {
+        lock.withLock { active?.address }
     }
 
     public var currentActiveClientID: String? {
@@ -398,7 +403,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
                 tcpConnID: verified.connID,
                 e2ee: session,
                 deviceID: verified.clientDeviceID,
-                deviceName: verified.clientDeviceName
+                deviceName: verified.clientDeviceName,
+                address: verified.remoteKey
             )
             return .activated(ActivatedSession(
                 session: session,

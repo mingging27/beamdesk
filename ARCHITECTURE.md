@@ -75,7 +75,8 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 | 프롬프트 입력창, 글이 안 들어가거나 Enter가 빠짐 | [PromptComposerView.swift](iPadClient/BeamClient/Views/PromptComposerView.swift), [PromptComposer.swift](iPadClient/BeamClient/Models/PromptComposer.swift), [PromptDraft.swift](Sources/BeamCore/Input/PromptDraft.swift), [TextPaster.swift](Sources/BeamHostKit/Input/TextPaster.swift) |
 | 맥 클립보드 동기화와 접근 | [ClipboardMonitor.swift](Sources/BeamHostKit/Input/ClipboardMonitor.swift), [PasteboardAccess.swift](Sources/BeamHostKit/Input/PasteboardAccess.swift) |
 | 패킷 형식, 프로토콜 버전 불일치 | [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift), [Messages.swift](Sources/BeamCore/Protocol/Messages.swift) |
-| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift) |
+| 실제 접속이 느릴 때 원인 찾기 | `.build/connection-log`의 기록(왕복 시간, 단계별 지연, 잃은 조각, Tailscale 직접/중계): [ConnectionReport.swift](Sources/BeamCore/Metrics/ConnectionReport.swift), [ConnectionLog.swift](Sources/BeamHostKit/Diagnostics/ConnectionLog.swift), [TailscaleRoute.swift](Sources/BeamHostKit/Diagnostics/TailscaleRoute.swift) |
+| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [InputCaptureTracker.swift](Sources/BeamCore/Metrics/InputCaptureTracker.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift) |
 
 ---
 

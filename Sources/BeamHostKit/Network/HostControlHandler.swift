@@ -95,6 +95,17 @@ extension HostServer {
             }
             mediaPipeline.updateClientLossReport(lossRate1s: lossRate, sampleCount1s: lossSampleCount1s)
 
+        case let .connectionReport(report):
+            guard let connectionLog else { return }
+            let config = mediaPipeline.effectiveConfig.config
+            connectionLog.write(
+                report,
+                path: stateLock.withLock { telemetry.pathKind },
+                clientAddress: authCoordinator.currentActiveClientAddress,
+                fps: config.fps,
+                kbps: config.targetBitrateKbps
+            )
+
         case let .clipboardUpdate(text, originID):
             // Never log clipboard contents for user privacy.
             let enabled = stateLock.withLock { self.streamConfig.clipboardSyncEnabled }

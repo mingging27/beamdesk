@@ -53,6 +53,8 @@ cd ~/.gemini/antigravity/scratch/BeamDesk-app && ./Scripts/install.sh
 
 두 앱을 빌드해서 맥 앱은 새 버전으로 다시 켜고, iPad에는 새 앱을 설치합니다. `./Scripts/install.sh ipad`는 iPad 앱만 다시 설치합니다(무료 계정의 7일을 다시 채울 때).
 
+이렇게 설치하면 맥 앱이 접속 상태를 5초마다 숫자로 `.build/connection-log`에 적습니다(지연, 왕복 시간, 잃어버린 조각 수, Tailscale 직접/중계 여부). 입력 내용, 화면, 주소는 적지 않습니다. 끄려면 `defaults delete com.beamdesk.machost connectionLogFolder`를 실행하고 맥 앱을 다시 켭니다.
+
 ---
 
 ## 1. 맥 호스트 앱 빌드 및 실행
