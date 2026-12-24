@@ -33,8 +33,8 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
             deframer.reset()
         }
 
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self, self.isCurrentTCP(conn) else { return }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn, self.isCurrentTCP(conn) else { return }
             switch state {
             case .ready:
                 self.onEvent?(link, .tcpReady)
@@ -63,8 +63,8 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
         }
         previous?.cancel()
 
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self, self.isCurrentUDP(conn), case let .failed(error) = state else { return }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let self, let conn, self.isCurrentUDP(conn), case let .failed(error) = state else { return }
             self.onEvent?(link, .udpFailed(reason: "영상용 UDP 연결이 끊어졌습니다. (\(error.localizedDescription))"))
         }
         conn.start(queue: netQueue)
