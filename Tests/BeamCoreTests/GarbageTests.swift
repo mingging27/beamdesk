@@ -119,6 +119,19 @@ final class GarbageTests: XCTestCase {
         }
     }
 
+    /// Found by a fuzzer: the frame after the last one that has a number.
+    func testTheHighestFrameNumberIsNoProblem() {
+        let last = EncodedVideoFrame(frameID: .max, timestampUs: 1, codec: .hevc, isKeyframe: true, width: 100, height: 100, payload: Data(count: 10))
+        let shard = FrameChunker.chunk(frame: last, fecEnabled: false)[0]
+        for isAnnouncedFirst in [false, true] {
+            let reassembler = FrameReassembler()
+            if isAnnouncedFirst { _ = reassembler.hostAnnounced(latestFrameID: .max, now: 1) }
+            _ = reassembler.ingest(shard, now: 1)
+            _ = reassembler.hostAnnounced(latestFrameID: .max, now: 1.1)
+            _ = reassembler.ingest(shard, now: 1.2)
+        }
+    }
+
     /// Everything here is encrypted correctly, so it does reach the server, the flow control and the quality control.
     @MainActor
     func testTheMacKeepsRunningWhateverThePairedIPadSends() async throws {

@@ -50,6 +50,8 @@ public final class FrameReassembler {
     private static let longestWait: TimeInterval = 2.5
     /// More frames than this are never on their way at once.
     private static let longestGap: UInt32 = 64
+    /// Every frame needs a number for the one after it. At 60 frames per second it takes two years to get here.
+    private static let highestID = UInt32.max - 1
 
     public init() {}
 
@@ -67,7 +69,7 @@ public final class FrameReassembler {
 
     public func ingest(_ shard: VideoShardPacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
         advanceClock(to: now)
-        guard shard.frameID > newestFinished ?? 0 else { return ReassemblyResult() }
+        guard shard.frameID > newestFinished ?? 0, shard.frameID <= Self.highestID else { return ReassemblyResult() }
         newestSeen = max(newestSeen, shard.frameID)
         // Taken out while it changes, so that its packets are not copied.
         var frame = frames.removeValue(forKey: shard.frameID) ?? newBuffer(for: shard.frameID, at: now)
@@ -78,7 +80,7 @@ public final class FrameReassembler {
 
     /// The Mac says which frame it sent last. That reveals a loss which no later frame would show.
     public func hostAnnounced(latestFrameID: UInt32, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
-        newestAnnounced = max(newestAnnounced, latestFrameID)
+        newestAnnounced = max(newestAnnounced, min(latestFrameID, Self.highestID))
         return somethingElseArrived(now: now)
     }
 
