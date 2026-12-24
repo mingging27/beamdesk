@@ -354,4 +354,67 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(KeyCodeMap.macKeyCode(fromHIDUsage: 0x29), KeyCodeMap.macKeyEscape)
         XCTAssertEqual(KeyCodeMap.macKeyCode(fromHIDUsage: 0x2B), KeyCodeMap.macKeyTab)
     }
+
+    // MARK: - Scrolling
+
+    func testScrollEventsCarryTheirPosition() {
+        for event: InputEvent in [
+            .scroll(dx: 1.5, dy: -22.25, isPrecise: true, x: 0.25, y: 0.75),
+            .scroll(dx: 0, dy: 3, isPrecise: false),
+            .scrollEnd(vx: 0, vy: -1_800)
+        ] {
+            XCTAssertEqual(InputEvent.decode(event.encode()), event)
+        }
+        XCTAssertNil(InputEvent.decode(InputEvent.scroll(dx: 1, dy: 1, isPrecise: true).encode().dropLast()))
+    }
+
+    func testStoppingAScrollIsNeverLostWhileTheRestTakesTheFastRoute() {
+        let routes = InputRoutePolicy()
+        XCTAssertEqual(routes.route(for: .scroll(dx: 0, dy: 1, isPrecise: true)), .fastUDP)
+        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 900)), .fastUDP)
+        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 0)), .orderedTCP)
+    }
+
+    func testAFlickRunsOutLikeOnIPadOS() throws {
+        var momentum = try XCTUnwrap(ScrollMomentum(vx: 0, vy: -1_000))
+        var distance = 0.0, time = 0.0, previousStep = -Double.infinity
+        while let step = momentum.advance(by: 0.008) {
+            XCTAssertEqual(step.dx, 0)
+            XCTAssertLessThan(step.dy, 0, "방향이 바뀌면 안 됩니다.")
+            XCTAssertGreaterThan(step.dy, previousStep, "계속 느려져야 합니다.")
+            previousStep = step.dy
+            distance += step.dy
+            time += 0.008
+            XCTAssertLessThan(time, 5)
+        }
+        XCTAssertEqual(distance, -500, accuracy: 15) // UIScrollView covers about half a second's worth of the speed
+        XCTAssertEqual(time, 2.1, accuracy: 0.3)
+        XCTAssertEqual(try XCTUnwrap(ScrollMomentum(vx: 0, vy: -1_000)).remainingTime, time, accuracy: 0.05)
+    }
+
+    func testTheDistanceOfAFlickDoesNotDependOnTheTimer() throws {
+        func total(every interval: TimeInterval) throws -> Double {
+            var momentum = try XCTUnwrap(ScrollMomentum(vx: 600, vy: 800))
+            var sum = 0.0
+            while let step = momentum.advance(by: interval) { sum += step.dx }
+            return sum
+        }
+        XCTAssertEqual(try total(every: 0.008), try total(every: 0.03), accuracy: 6)
+    }
+
+    func testLiftingTheFingersSlowlyHasNoMomentum() {
+        XCTAssertNil(ScrollMomentum(vx: 20, vy: -30))
+        XCTAssertNil(ScrollMomentum(vx: 0, vy: 0))
+        XCTAssertNil(ScrollMomentum(vx: .nan, vy: .infinity), "망가진 값으로 끝없이 스크롤하면 안 됩니다.")
+    }
+
+    func testSlowScrollingDoesNotLoseFractionsOfAPixel() {
+        var remainder = PixelRemainder()
+        var total = 0
+        for _ in 0..<100 { total += Int(remainder.take(dx: 0, dy: 0.3).dy) }
+        XCTAssertEqual(total, 30, accuracy: 1)
+        let big = remainder.take(dx: .greatestFiniteMagnitude, dy: .nan)
+        XCTAssertLessThanOrEqual(abs(Int(big.dx)), 10_000, "망가진 값이 프로그램을 멈추게 하면 안 됩니다.")
+        XCTAssertEqual(big.dy, 0)
+    }
 }

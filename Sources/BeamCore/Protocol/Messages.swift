@@ -292,7 +292,10 @@ public enum InputEvent: Equatable, Sendable {
     case mouseMoveDelta(dx: Float, dy: Float, seq: UInt32)
     case mouseDown(button: UInt8, x: Float, y: Float, clickCount: UInt8)
     case mouseUp(button: UInt8, x: Float, y: Float)
-    case scroll(dx: Float, dy: Float, isPrecise: Bool)
+    /// `x` and `y` are where the fingers are, or negative for wherever the pointer is.
+    case scroll(dx: Float, dy: Float, isPrecise: Bool, x: Float = -1, y: Float = -1)
+    /// The fingers left the glass at this speed (points per second). Zero stops a scroll that is still running out.
+    case scrollEnd(vx: Float, vy: Float)
     case keyDown(macKeyCode: UInt16, modifiers: UInt32)
     case keyUp(macKeyCode: UInt16, modifiers: UInt32)
     case unicodeText(String)
@@ -311,6 +314,7 @@ public enum InputEvent: Equatable, Sendable {
         case unicodeText = 8
         case systemShortcut = 10
         case keyHoldKeepAlive = 11
+        case scrollEnd = 12
     }
 
     public var isMeasurableClickOrKey: Bool {
@@ -346,11 +350,17 @@ public enum InputEvent: Equatable, Sendable {
             out.append(button)
             out.appendBigEndianFloat(x)
             out.appendBigEndianFloat(y)
-        case let .scroll(dx, dy, isPrecise):
+        case let .scroll(dx, dy, isPrecise, x, y):
             out.append(Tag.scroll.rawValue)
             out.appendBigEndianFloat(dx)
             out.appendBigEndianFloat(dy)
             out.append(isPrecise ? 1 : 0)
+            out.appendBigEndianFloat(x)
+            out.appendBigEndianFloat(y)
+        case let .scrollEnd(vx, vy):
+            out.append(Tag.scrollEnd.rawValue)
+            out.appendBigEndianFloat(vx)
+            out.appendBigEndianFloat(vy)
         case let .keyDown(macKeyCode, modifiers):
             out.append(Tag.keyDown.rawValue)
             out.appendBigEndian(macKeyCode)
@@ -403,11 +413,16 @@ public enum InputEvent: Equatable, Sendable {
             let s = data.startIndex
             return .mouseUp(button: data[s + 1], x: x, y: y)
         case .scroll:
-            guard data.count >= 10,
-                  let dx = data.readBigEndianFloat(at: 1),
-                  let dy = data.readBigEndianFloat(at: 5) else { return nil }
-            let s = data.startIndex
-            return .scroll(dx: dx, dy: dy, isPrecise: data[s + 9] != 0)
+            guard let dx = data.readBigEndianFloat(at: 1),
+                  let dy = data.readBigEndianFloat(at: 5),
+                  let isPrecise = data.dropFirst(9).first,
+                  let x = data.readBigEndianFloat(at: 10),
+                  let y = data.readBigEndianFloat(at: 14) else { return nil }
+            return .scroll(dx: dx, dy: dy, isPrecise: isPrecise != 0, x: x, y: y)
+        case .scrollEnd:
+            guard let vx = data.readBigEndianFloat(at: 1),
+                  let vy = data.readBigEndianFloat(at: 5) else { return nil }
+            return .scrollEnd(vx: vx, vy: vy)
         case .keyDown:
             guard data.count >= 7,
                   let code = data.readBigEndianUInt16(at: 1),

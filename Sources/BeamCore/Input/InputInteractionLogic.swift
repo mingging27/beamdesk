@@ -170,6 +170,9 @@ public final class InputRoutePolicy: @unchecked Sendable {
                 return pressedButtons.isEmpty ? .fastUDP : .orderedTCP
             case .scroll:
                 return .fastUDP
+            case let .scrollEnd(vx, vy):
+                // A lost flick only ends early, but a lost stop would leave the page running.
+                return vx == 0 && vy == 0 ? .orderedTCP : .fastUDP
             case .keyDown, .keyUp, .keyHoldKeepAlive, .unicodeText, .systemShortcut:
                 return .orderedTCP
             }

@@ -30,6 +30,9 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private var lastMouseSeq: UInt32 = 0
     private var lastCursorPosition: CGPoint = .zero
     private var repeatTimer: DispatchSourceTimer?
+    private var scrollRemainder = PixelRemainder()
+    private var momentum: ScrollMomentum?
+    private var momentumTimer: DispatchSourceTimer?
     private let eventSource: CGEventSource?
 
     public init() {
@@ -55,6 +58,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     /// and resets sequence state. Call on client disconnect, app backgrounding, or session reset.
     public func releaseAllAndReset() {
         stopRepeatTimer()
+        stopMomentum()
         let repeatReleases = repeatController.releaseAll()
         let trackerReleases = pressedTracker.drainReleaseEvents()
         let currentPos = lock.withLock { () -> CGPoint in
@@ -84,6 +88,12 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     public func handle(_ event: InputEvent) {
         switch event {
+        case .scroll, .scrollEnd, .mouseDown, .keyDown, .unicodeText, .systemShortcut:
+            stopMomentum()
+        case .mouseMove, .mouseMoveDelta, .mouseUp, .keyUp, .keyHoldKeepAlive:
+            break
+        }
+        switch event {
         case let .mouseMove(x, y, seq):
             handleMouseMove(normX: x, normY: y, seq: seq)
         case let .mouseMoveDelta(dx, dy, seq):
@@ -92,8 +102,11 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
             handleMouseDown(button: button, normX: x, normY: y, clickCount: Int64(max(1, clickCount)))
         case let .mouseUp(button, x, y):
             handleMouseUp(button: button, normX: x, normY: y)
-        case let .scroll(dx, dy, isPrecise):
-            handleScroll(dx: dx, dy: dy, isPrecise: isPrecise)
+        case let .scroll(dx, dy, isPrecise, x, y):
+            if x >= 0, y >= 0 { movePointerForScroll(to: mapNormalizedPoint(normX: x, normY: y)) }
+            postScroll(dx: Double(dx), dy: Double(dy), units: isPrecise ? .pixel : .line)
+        case let .scrollEnd(vx, vy):
+            startMomentum(vx: Double(vx), vy: Double(vy))
         case let .keyDown(macKeyCode, modifiers):
             handleKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
         case let .keyUp(macKeyCode, modifiers):
@@ -233,20 +246,57 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         }
     }
 
-    private func handleScroll(dx: Float, dy: Float, isPrecise: Bool) {
-        let units: CGScrollEventUnit = isPrecise ? .pixel : .line
-        let wheel1 = Int32(dy.rounded())
-        let wheel2 = Int32(dx.rounded())
-        if let cgEvent = CGEvent(
-            scrollWheelEvent2Source: eventSource,
-            units: units,
-            wheelCount: 2,
-            wheel1: wheel1,
-            wheel2: wheel2,
-            wheel3: 0
-        ) {
-            cgEvent.post(tap: .cghidEventTap)
+    // MARK: - Scrolling
+
+    /// macOS scrolls whatever is under the pointer, so with direct touch the pointer has to be under the fingers.
+    private func movePointerForScroll(to point: CGPoint) {
+        guard !pressedTracker.isMouseButtonHeld(0), !pressedTracker.isMouseButtonHeld(1) else { return }
+        let isThere = lock.withLock { () -> Bool in
+            let current = CGEvent(source: nil)?.location ?? lastCursorPosition
+            lastCursorPosition = point
+            return hypot(current.x - point.x, current.y - point.y) < 2
         }
+        guard !isThere else { return }
+        CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+    }
+
+    private func postScroll(dx: Double, dy: Double, units: CGScrollEventUnit) {
+        let whole = lock.withLock { scrollRemainder.take(dx: dx, dy: dy) }
+        guard whole.dx != 0 || whole.dy != 0 else { return }
+        CGEvent(scrollWheelEvent2Source: eventSource, units: units, wheelCount: 2, wheel1: whole.dy, wheel2: whole.dx, wheel3: 0)?
+            .post(tap: .cghidEventTap)
+    }
+
+    private func startMomentum(vx: Double, vy: Double) {
+        guard let started = ScrollMomentum(vx: vx, vy: vy) else { return }
+        let interval = 0.008
+        let timer = DispatchSource.makeTimerSource(queue: repeatQueue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            if let step = self.lock.withLock({ self.momentum?.advance(by: interval) }) {
+                self.postScroll(dx: step.dx, dy: step.dy, units: .pixel)
+            } else {
+                self.stopMomentum()
+            }
+        }
+        lock.withLock {
+            momentum = started
+            momentumTimer = timer
+        }
+        timer.resume()
+    }
+
+    private func stopMomentum() {
+        let timer = lock.withLock { () -> DispatchSourceTimer? in
+            defer {
+                momentum = nil
+                momentumTimer = nil
+            }
+            return momentumTimer
+        }
+        timer?.cancel()
     }
 
     private func handleKeyDown(macKeyCode: UInt16, modifiers: UInt32) {

@@ -3,8 +3,8 @@ import UIKit
 import BeamCore
 
 /// Multi-modal iPadOS input surface supporting:
-/// 1. Direct Touch (instant 0ms-wait tap + multi-click, exact touch-down drag anchor, 2-finger right-click/scroll, local GPU pinch zoom & pan, 3-finger Space swipe)
-/// 2. Virtual Trackpad Mode (relative cursor with unified multi-click rule)
+/// 1. Direct Touch (instant 0ms-wait tap + multi-click, exact touch-down drag anchor, 2-finger right-click/scroll with momentum, local GPU pinch zoom & pan, 3-finger Space swipe)
+/// 2. Virtual Trackpad Mode (relative cursor with unified multi-click rule, tap-then-drag)
 /// 3. External Magic Keyboard & Mouse/Trackpad (UIHover, indirect click/drag with unified multi-click & touch-down anchor,
 ///    hardware keyDown/keyUp/pressesCancelled, 0.1s keyHoldKeepAlive for Mac-side key repeat, coding shortcut priority)
 /// 4. On-screen iOS Keyboard with incremental Korean Hangul IME processor (no jamo splitting)
@@ -77,6 +77,16 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private var lastPanLocation: CGPoint = .zero
     private var lastScrollLocation: CGPoint = .zero
+    /// Where the current scroll began. The whole gesture scrolls what was there, even when the fingers leave that pane.
+    private var scrollAnchor = CGPoint(x: -1, y: -1)
+    /// How far the Mac scrolls for one point of finger movement.
+    private var scrollGain: CGFloat = 2.2
+    private var isScrollingMac = false
+    /// Until then a flicked scroll is still running out on the Mac.
+    private var momentumEndsAt: TimeInterval = 0
+    private var touchStoppedMomentum = false
+    private var lastTrackpadTapAt: TimeInterval = -.infinity
+    private var isTrackpadDragging = false
     private var isDirectDragging: Bool = false
     private var isIndirectDragging: Bool = false
     private var pinchBaseZoom: CGFloat = 1.0
@@ -144,6 +154,9 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         shortcutDeduplicator.reset()
         isDirectDragging = false
         isIndirectDragging = false
+        isTrackpadDragging = false
+        isScrollingMac = false
+        momentumEndsAt = 0
         directDragAnchor.clear()
         indirectDragAnchor.clear()
         clickResolver.reset()
@@ -212,13 +225,17 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         let indirectDrag = UIPanGestureRecognizer(target: self, action: #selector(handleIndirectDrag(_:)))
         indirectDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
 
-        let hardwareScroll = UIPanGestureRecognizer(target: self, action: #selector(handleHardwareScroll(_:)))
-        hardwareScroll.allowedScrollTypesMask = [.continuous, .discrete]
-        hardwareScroll.maximumNumberOfTouches = 0
+        let trackpadScroll = UIPanGestureRecognizer(target: self, action: #selector(handleTrackpadScroll(_:)))
+        trackpadScroll.allowedScrollTypesMask = .continuous
+        trackpadScroll.maximumNumberOfTouches = 0
+
+        let wheelScroll = UIPanGestureRecognizer(target: self, action: #selector(handleWheelScroll(_:)))
+        wheelScroll.allowedScrollTypesMask = .discrete
+        wheelScroll.maximumNumberOfTouches = 0
 
         [singleTap, twoFingerTap, longPress, oneFingerPan, twoFingerScroll, pinch,
          swipeLeft, swipeRight, swipeUp, hover, indirectPrimaryClick, indirectSecondaryClick,
-         indirectDrag, hardwareScroll].forEach { addGestureRecognizer($0) }
+         indirectDrag, trackpadScroll, wheelScroll].forEach { addGestureRecognizer($0) }
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -234,6 +251,12 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
         if let firstTouch = touches.min(by: { $0.timestamp < $1.timestamp }) {
             let loc = firstTouch.location(in: self)
+            // Touching a page that is still moving only stops it, as everywhere on the iPad.
+            touchStoppedMomentum = firstTouch.timestamp < momentumEndsAt && firstTouch.type != .indirectPointer
+            if firstTouch.timestamp < momentumEndsAt {
+                momentumEndsAt = 0
+                session?.sendInput(.scrollEnd(vx: 0, vy: 0))
+            }
             if firstTouch.type == .indirectPointer {
                 lastSingleTouchDownTimestamp = firstTouch.timestamp
                 indirectDragAnchor.recordTouchDown(x: Double(loc.x), y: Double(loc.y), timestamp: firstTouch.timestamp)
@@ -256,6 +279,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         let touchDownAt = lastSingleTouchDownTimestamp
         lastSingleTouchDownTimestamp = nil
         directDragAnchor.clear()
+        guard !touchStoppedMomentum else { return }
 
         let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
         let clickCount = clickResolver.registerClick(
@@ -267,6 +291,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         )
 
         if inputMode == .trackpad {
+            lastTrackpadTapAt = ProcessInfo.processInfo.systemUptime
             session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: clickCount), occurredAt: touchDownAt)
             session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
         } else if let pt = normalizedPoint(for: loc) {
@@ -324,6 +349,18 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
             case .began:
                 lastPanLocation = loc
                 directDragAnchor.clear()
+                // A tap followed at once by a moving finger holds the button down, as on a MacBook trackpad.
+                let touchDownAt = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
+                if touchDownAt - lastTrackpadTapAt < 0.35 {
+                    isTrackpadDragging = true
+                    session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
+                    triggerHaptic(.light)
+                }
+            case .ended, .cancelled, .failed:
+                if isTrackpadDragging {
+                    isTrackpadDragging = false
+                    session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
+                }
             case .changed:
                 let dx = loc.x - lastPanLocation.x
                 let dy = loc.y - lastPanLocation.y
@@ -385,6 +422,14 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         switch gr.state {
         case .began:
             lastScrollLocation = loc
+            if inputMode == .directTouch, let point = normalizedPoint(for: loc) {
+                // The page stays under the fingers.
+                scrollAnchor = point
+                scrollGain = session.macPointsPerViewPoint(in: bounds.size)
+            } else {
+                scrollAnchor = CGPoint(x: -1, y: -1)
+                scrollGain = 2.2
+            }
         case .changed:
             let dx = loc.x - lastScrollLocation.x
             let dy = loc.y - lastScrollLocation.y
@@ -402,15 +447,35 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
                 return
             }
 
-            let sign: CGFloat = naturalScrolling ? 1.0 : -1.0
-            session.sendInput(.scroll(
-                dx: Float(dx * 2.2 * sign),
-                dy: Float(dy * 2.2 * sign),
-                isPrecise: true
-            ))
+            isScrollingMac = true
+            scrollMac(dx: dx, dy: dy, at: scrollAnchor)
+        case .ended:
+            if isScrollingMac { letScrollRunOut(velocity: gr.velocity(in: self)) }
+            isScrollingMac = false
+        case .cancelled, .failed:
+            isScrollingMac = false
         default:
             break
         }
+    }
+
+    private var scrollScale: CGFloat { naturalScrolling ? scrollGain : -scrollGain }
+
+    private func scrollMac(dx: CGFloat, dy: CGFloat, at anchor: CGPoint) {
+        session?.sendInput(.scroll(
+            dx: Float(dx * scrollScale),
+            dy: Float(dy * scrollScale),
+            isPrecise: true,
+            x: Float(anchor.x),
+            y: Float(anchor.y)
+        ))
+    }
+
+    private func letScrollRunOut(velocity: CGPoint) {
+        let vx = velocity.x * scrollScale, vy = velocity.y * scrollScale
+        guard let momentum = ScrollMomentum(vx: Double(vx), vy: Double(vy)) else { return }
+        momentumEndsAt = ProcessInfo.processInfo.systemUptime + momentum.remainingTime
+        session?.sendInput(.scrollEnd(vx: Float(vx), vy: Float(vy)))
     }
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
@@ -533,16 +598,19 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func handleHardwareScroll(_ gr: UIPanGestureRecognizer) {
-        guard let session, gr.state == .changed else { return }
+    @objc private func handleTrackpadScroll(_ gr: UIPanGestureRecognizer) {
+        scrollGain = 2.2
+        handleWheelScroll(gr)
+        if gr.state == .ended { letScrollRunOut(velocity: gr.velocity(in: self)) }
+    }
+
+    /// The pointer is already where the scroll should happen.
+    @objc private func handleWheelScroll(_ gr: UIPanGestureRecognizer) {
+        guard gr.state == .changed else { return }
+        scrollGain = 2.2
         let translation = gr.translation(in: self)
         gr.setTranslation(.zero, in: self)
-        let sign: CGFloat = naturalScrolling ? 1.0 : -1.0
-        session.sendInput(.scroll(
-            dx: Float(translation.x * 2.5 * sign),
-            dy: Float(translation.y * 2.5 * sign),
-            isPrecise: true
-        ))
+        scrollMac(dx: translation.x, dy: translation.y, at: CGPoint(x: -1, y: -1))
     }
 
     // MARK: - Hardware External Keyboard Overrides (delegated to RemoteHardwareKeyboard.swift)

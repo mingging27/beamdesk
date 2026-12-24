@@ -284,6 +284,14 @@ public final class ClientSession: ObservableObject {
         connection.send(.releaseAllInputs)
     }
 
+    /// How many Mac points one point of the unzoomed picture covers.
+    func macPointsPerViewPoint(in viewSize: CGSize) -> CGFloat {
+        let shown = displays.first { $0.id == activeConfig.displayID } ?? displays.first(where: \.isMain)
+        guard let shown, shown.scaleFactor > 0, viewSize.width > 0 else { return 1 }
+        let pictureWidth = viewSize.width * CGFloat(transformState.metalUniforms(drawableSize: viewSize).scale.x)
+        return pictureWidth > 0 ? CGFloat(Double(shown.width) / shown.scaleFactor) / pictureWidth : 1
+    }
+
     public func nextMouseSequence() -> UInt32 {
         mouseMoveSeq &+= 1
         return mouseMoveSeq
