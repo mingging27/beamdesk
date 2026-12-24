@@ -86,6 +86,7 @@ public final class HostViewModel: ObservableObject {
     @Published public private(set) var activePairing: PairingSessionManager.ActivePairing? = nil
     @Published public private(set) var pairingRemainingSeconds: Int = 0
     @Published public private(set) var qrCodeImage: NSImage? = nil
+    @Published public private(set) var pairingNotice: String? = nil
     @Published public var pendingApproval: PendingPairingRequest? = nil
 
     // Activity Logs
@@ -241,30 +242,42 @@ public final class HostViewModel: ObservableObject {
     }
 
     public func startServer() {
-        lastErrorBanner = nil
-        refreshSystemInfo()
-        guard let server else { return }
-        let binds = allowedBindAddresses
-
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await server.start(
-                    port: self.listenPort,
-                    config: self.streamConfig,
-                    bindAddresses: binds
-                )
-                self.isServerRunning = true
-                self.updatePowerAssertion()
-                let weakSelf = self
-                self.clipboardMonitor.start { [weak weakSelf] text in
-                    guard let s = weakSelf, s.streamConfig.clipboardSyncEnabled else { return }
-                    s.server?.sendLocalClipboard(text)
-                }
+                try await self.startServerAndWait()
             } catch {
                 self.lastErrorBanner = error.localizedDescription
                 self.appendLog("서버 시작 실패: \(error.localizedDescription)", level: "ERROR")
             }
+        }
+    }
+
+    private func startServerAndWait() async throws {
+        lastErrorBanner = nil
+        refreshSystemInfo()
+        guard let server else {
+            throw NSError(domain: "BeamHost.ViewModel", code: -1, userInfo: [NSLocalizedDescriptionKey: "호스트 서버가 초기화되지 않았습니다."])
+        }
+        let binds = allowedBindAddresses
+        do {
+            try await server.start(
+                port: self.listenPort,
+                config: self.streamConfig,
+                bindAddresses: binds
+            )
+            self.isServerRunning = true
+            self.updatePowerAssertion()
+            let weakSelf = self
+            self.clipboardMonitor.start { [weak weakSelf] text in
+                guard let s = weakSelf, s.streamConfig.clipboardSyncEnabled else { return }
+                s.server?.sendLocalClipboard(text)
+            }
+        } catch {
+            self.isServerRunning = false
+            self.clipboardMonitor.stop()
+            self.powerAssertion.disable()
+            throw error
         }
     }
 
@@ -285,6 +298,13 @@ public final class HostViewModel: ObservableObject {
 
     private func restartServerWithCurrentPolicy() {
         guard isServerRunning else { return }
+        if let notice = HostPairingLifecycle.invalidatePairingOnServerRestart(
+            hadActivePairing: activePairing != nil,
+            cancelPairing: { [weak self] in self?.cancelQRPairing(silent: true) }
+        ) {
+            pairingNotice = notice
+            appendLog(notice, level: "WARN")
+        }
         startServer()
     }
 
@@ -296,34 +316,50 @@ public final class HostViewModel: ObservableObject {
 
     public func startQRPairing() {
         guard let server else { return }
-        if !isServerRunning {
-            startServer()
-        }
-        let session = server.beginPairing()
-        let payload = PairingPayload(
-            hostName: hostName,
-            hostID: hostID,
-            directHost: homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
-            tailscaleHost: NetworkDiscovery.tailscaleIP(),
-            port: listenPort,
-            pairingKey: session.keyBase64URL,
-            expiresAtUnix: Int64(session.expiresAt.timeIntervalSince1970)
-        )
-        // NEVER log QR URI or key contents (Spec 8.11)!
-        self.activePairing = session
-        self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
-        self.qrCodeImage = renderQRCode(from: payload.toURI())
-        appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: "INFO")
+        pairingNotice = nil
 
-        pairingCountdownTimer?.invalidate()
-        pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickPairingCountdown()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await HostPairingLifecycle.startPairing(
+                isServerRunning: { self.isServerRunning },
+                startServer: { try await self.startServerAndWait() },
+                beginPairing: { server.beginPairing() }
+            )
+            switch result {
+            case let .failed(reason):
+                self.cancelQRPairing(silent: true)
+                self.pairingNotice = "페어링을 시작할 수 없습니다: \(reason)"
+                self.lastErrorBanner = reason
+                self.appendLog("페어링 시작 실패 (서버 미시작): \(reason)", level: "ERROR")
+
+            case let .started(session):
+                let payload = PairingPayload(
+                    hostName: self.hostName,
+                    hostID: self.hostID,
+                    directHost: self.homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
+                    tailscaleHost: NetworkDiscovery.tailscaleIP(),
+                    port: self.listenPort,
+                    pairingKey: session.keyBase64URL,
+                    expiresAtUnix: Int64(session.expiresAt.timeIntervalSince1970)
+                )
+                // NEVER log QR URI or key contents!
+                self.pairingNotice = nil
+                self.activePairing = session
+                self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
+                self.qrCodeImage = self.renderQRCode(from: payload.toURI())
+                self.appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: "INFO")
+
+                self.pairingCountdownTimer?.invalidate()
+                self.pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.tickPairingCountdown()
+                    }
+                }
             }
         }
     }
 
-    public func cancelQRPairing() {
+    public func cancelQRPairing(silent: Bool = false) {
         pairingCountdownTimer?.invalidate()
         pairingCountdownTimer = nil
         server?.cancelPairing()
@@ -331,7 +367,7 @@ public final class HostViewModel: ObservableObject {
         activePairing = nil
         pairingRemainingSeconds = 0
         qrCodeImage = nil
-        if wasActive {
+        if wasActive && !silent {
             appendLog("페어링 QR이 무효화되었습니다.", level: "INFO")
         }
     }

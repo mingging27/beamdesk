@@ -190,6 +190,15 @@ public struct DashboardView: View {
                 }
             }
 
+            if let notice = viewModel.pairingNotice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let qr = viewModel.qrCodeImage, viewModel.activePairing != nil {
                 HStack(alignment: .center, spacing: 16) {
                     Image(nsImage: qr)
