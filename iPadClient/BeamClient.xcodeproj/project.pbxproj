@@ -52,6 +52,7 @@
 		BB0000170000000000000001 /* ClientClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientClipboardSync.swift; sourceTree = "<group>"; };
 		BB0000180000000000000001 /* RemoteHardwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHardwareKeyboard.swift; sourceTree = "<group>"; };
 		BB0000190000000000000001 /* RemoteSoftKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSoftKeyboard.swift; sourceTree = "<group>"; };
+		BB0000200000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +72,7 @@
 			isa = PBXGroup;
 			children = (
 				EE0000010000000000000001 /* BeamClient */,
+				BB0000200000000000000001 /* Signing.xcconfig */,
 				EE0000020000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -293,6 +295,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -305,6 +308,7 @@
 		};
 		FF0000080000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0000200000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -330,6 +334,7 @@
 		};
 		FF0000090000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0000200000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;

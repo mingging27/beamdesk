@@ -26,6 +26,9 @@ xcuserdata/
 *.log
 logs/
 
+# Which Apple account signs the iPad app
+iPadClient/Local.xcconfig
+
 # Secrets & local env overrides
 .env
 .env.*

@@ -1,0 +1,3 @@
+// Local.xcconfig says which Apple account signs the app. Everyone has their own, so it is not in git. Its one line is:
+// DEVELOPMENT_TEAM = the ten characters of the team ID
+#include? "Local.xcconfig"
