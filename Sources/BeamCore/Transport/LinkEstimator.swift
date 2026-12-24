@@ -145,7 +145,7 @@ public final class LinkEstimator: @unchecked Sendable {
             condition.isBackToNormal = quickest <= usual + max(25, 0.30 * usual)
             // Packets that piled up during a stall arrive late all at once; that is not congestion.
             if now - stallEndedAt >= 0.60 {
-                condition.isQueueing = isEveryRTTLocked(ofLast: 0.4, spanning: 0.25, above: usual + 10, now: now)
+                condition.isQueueing = isQueueingLocked(now: now)
                 condition.isEverythingLate = isEveryRTTLocked(ofLast: 1, spanning: 0.45, above: usual + max(50, 0.45 * usual), now: now)
             }
             return condition
@@ -167,7 +167,7 @@ public final class LinkEstimator: @unchecked Sendable {
     /// What the line can carry. While packets queue, that is what gets through now. Otherwise less was sent than possible,
     /// and the most that got through in the last 10 seconds is the best guess.
     func capacityBytesPerSec(now: TimeInterval) -> Double? {
-        lock.withLock { mostDeliveredLocked(inLast: hasStandingQueueLocked(now: now) ? 1 : Self.rttWindowSeconds, now: now) }
+        lock.withLock { mostDeliveredLocked(inLast: isQueueingLocked(now: now) ? 1 : Self.rttWindowSeconds, now: now) }
     }
 
     private func mostDeliveredLocked(inLast seconds: TimeInterval, now: TimeInterval) -> Double? {
@@ -177,10 +177,8 @@ public final class LinkEstimator: @unchecked Sendable {
 
     /// Whether every one of the latest frames was late. A single lost packet delays only its own frame and those that
     /// wait for it.
-    private func hasStandingQueueLocked(now: TimeInterval) -> Bool {
-        let latest = rttWindow1s.suffix(3)
-        guard latest.count == 3, let quickest = latest.map(\.rttMs).min() else { return false }
-        return quickest >= currentBaseRTTLocked(now: now) + 25
+    private func isQueueingLocked(now: TimeInterval) -> Bool {
+        isEveryRTTLocked(ofLast: 0.4, spanning: 0.25, above: currentBaseRTTLocked(now: now) + 10, now: now)
     }
 
     /// Pacing bandwidth for keyframe sharding: uses peak 10s delivery rate on clean links so quiet screens
