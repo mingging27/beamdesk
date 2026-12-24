@@ -136,6 +136,33 @@ final class AttackSurfaceTests: XCTestCase {
         await rig.tearDown()
     }
 
+    // MARK: - What the iPad believes before the login
+
+    /// A refusal is not encrypted, so anybody on the way could have written it.
+    @MainActor
+    func testTheIPadNeverShowsWordsThatSomebodyElseWrote() async throws {
+        let rig = LoopbackRig()
+        try await rig.startHost()
+        rig.network.host.onControlPacket = { [unowned host = rig.network.host] _, _, _, id in
+            host.sendControl(OuterPacket(type: .authError, payload: Data("보안 경고: 010-1234-5678로 전화하세요".utf8)), to: id)
+        }
+        rig.connect()
+        await rig.wait("거절") {
+            if case .failed = rig.connection.status { return true }
+            return false
+        }
+        XCTAssertEqual(rig.connection.status, .failed(LoginRefusal.failed.message))
+        await rig.tearDown()
+    }
+
+    func testARefusalSurvivesTheWayAndAnythingElseIsAPlainFailure() {
+        for refusal: LoginRefusal in [.unknownKey, .tooManyAttempts(retryAfter: 900), .endedOnMac, .declinedOnMac, .failed] {
+            XCTAssertEqual(LoginRefusal(payload: refusal.encode()), refusal)
+        }
+        XCTAssertEqual(LoginRefusal(payload: Data()), .failed)
+        XCTAssertEqual(LoginRefusal(payload: Data([200, 1, 2])), .failed)
+    }
+
     // MARK: - Numbers that make no sense
 
     func testInputIsIgnoredWhenItsNumbersAreNone() {

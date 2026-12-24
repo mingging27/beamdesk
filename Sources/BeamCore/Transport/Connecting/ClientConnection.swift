@@ -229,7 +229,7 @@ public final class ClientConnection {
         case .authError:
             // Not encrypted, so it means nothing once the session is.
             guard !secureSession.isAuthenticated else { return }
-            handle(.routeFailed(link, .refused(String(decoding: packet.payload.prefix(500), as: UTF8.self))))
+            handle(.routeFailed(link, .refused(LoginRefusal(payload: packet.payload).message)))
         case .encryptedControl:
             guard let message = secureSession.decryptControlMessage(packet.payload) else { return }
             received(message, on: link)

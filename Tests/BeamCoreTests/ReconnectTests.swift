@@ -206,7 +206,7 @@ final class ReconnectTests: XCTestCase {
         rig.hostDelegate.setApproves(false)
         try await rig.startHost()
         rig.connect(pairingKey: rig.server.beginPairing().keyData)
-        await rig.wait("거절 안내") { rig.connection.status == .failed("맥북 호스트에서 기기 등록을 거절했습니다.") }
+        await rig.wait("거절 안내") { rig.connection.status == .failed(LoginRefusal.declinedOnMac.message) }
         await rig.wait("맥 쪽 연결 닫기") { rig.network.host.openConnections == 0 }
         XCTAssertNil(rig.hostDelegate.registeredDevice)
         await rig.tearDown()
@@ -216,9 +216,8 @@ final class ReconnectTests: XCTestCase {
         let rig = LoopbackRig(isRegistered: false)
         try await rig.startHost()
         rig.connect()
-        await rig.wait("거절 안내") {
-            if case let .failed(reason) = rig.connection.status { return reason.contains("QR 페어링을 다시") } else { return false }
-        }
+        await rig.wait("거절 안내") { rig.connection.status == .failed(LoginRefusal.unknownKey.message) }
+        XCTAssertTrue(LoginRefusal.unknownKey.message.contains("QR을 새로"), "무엇을 해야 하는지 알려 줘야 합니다.")
         await rig.wait("맥 쪽 연결 닫기") { rig.network.host.openConnections == 0 }
         await rig.tearDown()
     }

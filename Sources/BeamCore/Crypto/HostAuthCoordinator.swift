@@ -23,18 +23,18 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     /// Whoever is rejected is told why and disconnected.
     public enum ClientHelloOutcome: Sendable {
         case sendServerHello(ServerHelloPayload)
-        case reject(reason: String)
+        case reject(LoginRefusal)
     }
 
     public enum AuthConfirmOutcome: Sendable {
         case requiresManualApproval(VerifiedPendingSession)
         case readyToCommit(VerifiedPendingSession)
-        case reject(reason: String)
+        case reject(LoginRefusal)
     }
 
     public enum CommitOutcome: Sendable {
         case activated(ActivatedSession)
-        case rejected(reason: String)
+        case rejected(LoginRefusal)
     }
 
     public struct ActivatedSession: Sendable {
@@ -191,18 +191,18 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             return manualDisconnectCooldowns[hello.clientDeviceID] != nil
         }
         if inManualCooldown {
-            return .reject(reason: "맥에서 연결을 끊었습니다")
+            return .reject(.endedOnMac)
         }
 
         // Rate-limit strictly by remote IP (ignoring changing ephemeral port and attacker-supplied clientDeviceID)
         let rateKey = HostBindPolicy.extractRemoteIP(from: remoteKey)
         if let remaining = rateLimiter.lockoutRemainingSeconds(for: rateKey, now: nowDate) {
-            return .reject(reason: "보안 잠금 중입니다. \(Int(ceil(remaining)))초 후 다시 시도하세요.")
+            return .reject(.tooManyAttempts(retryAfter: Int(ceil(remaining))))
         }
 
         guard hello.clientNonce.count >= 16,
               let clientPubKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: hello.clientEphemeralPublicKey) else {
-            return .reject(reason: "유효하지 않은 암호화 핸드셰이크 요청입니다.")
+            return .reject(.failed)
         }
 
         let resolvedAuthKey: Data
@@ -211,7 +211,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         switch hello.authMode {
         case .pairing:
             guard let activePairing = pairingManager.peekActive(now: nowDate) else {
-                return .reject(reason: "유효한 QR 페어링 세션이 없거나 2분이 만료되었습니다.")
+                return .reject(.unknownKey)
             }
             resolvedAuthKey = activePairing.keyData
             pairingID = activePairing.pairingID
@@ -221,7 +221,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
                   device.id == hello.clientDeviceID,
                   let keyData = device.authKeyData else {
                 _ = rateLimiter.recordFailure(for: rateKey, now: nowDate)
-                return .reject(reason: "등록되지 않았거나 등록 해제된 기기입니다. 맥북에서 QR 페어링을 다시 진행하세요.")
+                return .reject(.unknownKey)
             }
             resolvedAuthKey = keyData
             pairingID = nil
@@ -229,7 +229,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
 
         let serverPrivKey = Curve25519.KeyAgreement.PrivateKey()
         guard let sharedSecret = try? serverPrivKey.sharedSecretFromKeyAgreement(with: clientPubKey) else {
-            return .reject(reason: "암호화 키 합의에 실패했습니다.")
+            return .reject(.failed)
         }
 
         let serverNonce = E2EESession.randomBytes(32)
@@ -298,20 +298,20 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     ) -> AuthConfirmOutcome {
         // Consume pending handshake entry immediately so replaying AuthConfirm on the same connection ALWAYS fails
         guard let pending = lock.withLock({ pendingHandshakes.removeValue(forKey: connID) }) else {
-            return .reject(reason: "유효한 진행 중인 인증 세션이 없습니다.")
+            return .reject(.failed)
         }
 
         guard E2EESession.constantTimeEqual(confirm.clientAuthTag, pending.expectedClientAuthTag) else {
             if let lockedSeconds = rateLimiter.recordFailure(for: pending.remoteKey, now: nowDate) {
-                return .reject(reason: "인증 실패 누적으로 \(Int(lockedSeconds))초간 접속이 차단되었습니다.")
+                return .reject(.tooManyAttempts(retryAfter: Int(lockedSeconds)))
             }
-            return .reject(reason: "인증 키가 일치하지 않습니다.")
+            return .reject(.unknownKey)
         }
 
         // If this was a QR pairing attempt, atomically consume the single-use QR NOW so it can NEVER be reused!
         if pending.authMode == .pairing {
             guard pairingManager.consumeSingleUse(pairingID: pending.pairingID, now: nowDate) != nil else {
-                return .reject(reason: "QR 코드가 이미 사용되었거나 2분 유효 시간이 만료되었습니다.")
+                return .reject(.unknownKey)
             }
         } else {
             // Re-verify registered device wasn't revoked between ClientHello and AuthConfirm
@@ -321,9 +321,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
                       let keyData = reg.authKeyData else { return false }
                 return E2EESession.constantTimeEqual(keyData, pending.authKeyData)
             }
-            guard stillValid else {
-                return .reject(reason: "기기가 등록 해제되었습니다.")
-            }
+            guard stillValid else { return .reject(.unknownKey) }
         }
 
         // Decrypt client's friendly name (sent encrypted inside AuthConfirmPayload, NEVER plaintext!)
@@ -366,16 +364,16 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         approved: Bool,
         nowDate: Date = Date()
     ) -> CommitOutcome {
-        func reject(_ reason: String) -> CommitOutcome {
+        func reject(_ refusal: LoginRefusal) -> CommitOutcome {
             preAuthGuard.remove(verified.connID)
-            return .rejected(reason: reason)
+            return .rejected(refusal)
         }
-        guard approved else { return reject("맥북 호스트에서 기기 등록을 거절했습니다.") }
+        guard approved else { return reject(.declinedOnMac) }
 
         let session = E2EESession(role: .host, sharedSecret: verified.sharedSecret, transcriptSalt: verified.transcript)
         let outcome = lock.withLock { () -> CommitOutcome in
             guard liveTCPConnIDs.contains(verified.connID) else {
-                return reject("승인 전에 iPad 연결이 끊어져 등록이 취소되었습니다.")
+                return reject(.failed)
             }
             let device: RegisteredDevice
             var grantedKey: String?
@@ -394,7 +392,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
                 grantedKey = persistentKey
             case .registered:
                 guard var existing = registeredDevice, existing.id == verified.clientDeviceID else {
-                    return reject("기기가 등록 해제되었습니다.")
+                    return reject(.unknownKey)
                 }
                 existing.lastConnectedAt = nowDate
                 existing.name = verified.clientDeviceName

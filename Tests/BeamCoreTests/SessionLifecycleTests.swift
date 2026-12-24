@@ -107,10 +107,10 @@ final class SessionLifecycleTests: XCTestCase {
         // Within 10s (at +6s and +14.5s): auto-reconnect MUST be rejected with "맥에서 연결을 끊었습니다"!
         for dt in [6.0, 14.5] {
             let outcome = tryConnect(at: t0.addingTimeInterval(dt))
-            guard case let .reject(reason) = outcome else {
+            guard case let .reject(refusal) = outcome else {
                 return XCTFail("맥에서 직접 끊은 뒤 10초 내(\(dt)s) 자동 재접속은 거절되어야 합니다.")
             }
-            XCTAssertEqual(reason, "맥에서 연결을 끊었습니다")
+            XCTAssertEqual(refusal, .endedOnMac)
         }
 
         // 3. After 10s (at +15.1s): user taps [다시 연결] -> MUST succeed (and rate limiter MUST NOT have locked out the user)!
@@ -428,10 +428,12 @@ final class SessionLifecycleTests: XCTestCase {
             connID: sixthID,
             nowDate: t0.addingTimeInterval(10.0)
         )
-        guard case let .reject(reason) = lockedOut else {
+        guard case let .reject(refusal) = lockedOut else {
             return XCTFail("같은 IP에서 포트·기기 ID를 바꿔 5회 실패하면 6번째는 보안 잠금으로 차단되어야 합니다.")
         }
-        XCTAssertTrue(reason.contains("보안 잠금"), "보안 잠금 메시지가 반환되어야 합니다 (실제: \(reason)).")
+        guard case .tooManyAttempts = refusal else {
+            return XCTFail("보안 잠금이 반환되어야 합니다 (실제: \(refusal)).")
+        }
 
         // Stale records MUST be pruned when old enough (e.g. > 1 hour after lockout expiry)
         let limiter = AuthRateLimiter(maxFailuresBeforeLock: 5)

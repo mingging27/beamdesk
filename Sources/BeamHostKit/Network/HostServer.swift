@@ -264,7 +264,7 @@ public final class HostServer: @unchecked Sendable {
 
     internal func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         guard let hello = try? JSONDecoder().decode(ClientHelloPayload.self, from: payload) else {
-            refuse(connID, reason: "잘못된 핸드셰이크 요청입니다.")
+            refuse(connID, .failed)
             return
         }
 
@@ -274,14 +274,14 @@ public final class HostServer: @unchecked Sendable {
             if let json = try? JSONEncoder().encode(serverHello) {
                 transport.sendControl(OuterPacket(type: .serverHello, payload: json), to: connID)
             }
-        case let .reject(reason):
-            delegate?.hostServerDidLog("인증 요청 거절: \(reason)", level: .warn)
-            refuse(connID, reason: reason)
+        case let .reject(refusal):
+            refuse(connID, refusal)
         }
     }
 
-    private func refuse(_ connID: ObjectIdentifier, reason: String) {
-        transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
+    private func refuse(_ connID: ObjectIdentifier, _ refusal: LoginRefusal) {
+        delegate?.hostServerDidLog("접속 거절: \(refusal.message)", level: .warn)
+        transport.sendControl(OuterPacket(type: .authError, payload: refusal.encode()), to: connID)
         transport.disconnectControl(connectionID: connID)
     }
 
@@ -292,9 +292,8 @@ public final class HostServer: @unchecked Sendable {
         }
 
         switch authCoordinator.verifyAuthConfirm(confirm, connID: connID) {
-        case let .reject(reason):
-            delegate?.hostServerDidLog("인증 실패: \(reason)", level: .warn)
-            refuse(connID, reason: reason)
+        case let .reject(refusal):
+            refuse(connID, refusal)
 
         case let .requiresManualApproval(verified):
             // Single-use QR has now been consumed -> immediately hide QR in UI!
@@ -326,9 +325,8 @@ public final class HostServer: @unchecked Sendable {
         switch outcome {
         case let .activated(activated):
             commit = activated
-        case let .rejected(reason):
-            delegate?.hostServerDidLog("연결 미승인/거절: \(reason)", level: .warn)
-            refuse(verified.connID, reason: reason)
+        case let .rejected(refusal):
+            refuse(verified.connID, refusal)
             return
         }
 

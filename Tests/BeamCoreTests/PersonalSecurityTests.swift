@@ -29,7 +29,7 @@ final class PersonalSecurityTests: XCTestCase {
         hello: ClientHelloPayload,
         serverHello: ServerHelloPayload?,
         confirm: AuthConfirmPayload?,
-        rejection: String?
+        rejection: LoginRefusal?
     ) {
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
@@ -39,7 +39,7 @@ final class PersonalSecurityTests: XCTestCase {
         let hello = clientAuth.beginHandshake(clientDeviceID: clientDeviceID, authMode: authMode)
         let helloBytes = (try? JSONEncoder().encode(hello).count) ?? 0
         guard host.onIncomingTCPBytes(connID: connID, byteCount: helloBytes, now: nowUptime) else {
-            return (conn, nil, nil, nil, hello, nil, nil, "pre-auth limit")
+            return (conn, nil, nil, nil, hello, nil, nil, .failed)
         }
 
         let helloOut = host.handleClientHello(
@@ -51,24 +51,21 @@ final class PersonalSecurityTests: XCTestCase {
             nowUptime: nowUptime
         )
         guard case let .sendServerHello(serverHello) = helloOut else {
-            if case let .reject(reason) = helloOut {
-                return (conn, nil, nil, nil, hello, nil, nil, reason)
+            if case let .reject(refusal) = helloOut {
+                return (conn, nil, nil, nil, hello, nil, nil, refusal)
             }
-            return (conn, nil, nil, nil, hello, nil, nil, "unexpected")
+            return (conn, nil, nil, nil, hello, nil, nil, .failed)
         }
 
         let clientVerify = clientAuth.verifyServerHello(serverHello, authKeyData: authKey, clientDeviceName: clientDeviceName)
         guard case let .verified(confirm, clientSession) = clientVerify else {
-            if case let .failedKeepStoredKey(reason) = clientVerify {
-                return (conn, nil, nil, nil, hello, serverHello, nil, reason)
-            }
-            return (conn, nil, nil, nil, hello, serverHello, nil, "verify failed")
+            return (conn, nil, nil, nil, hello, serverHello, nil, .failed)
         }
 
         let outcome: HostAuthCoordinator.CommitOutcome
         switch host.verifyAuthConfirm(confirm, connID: connID, nowDate: nowDate) {
-        case let .reject(reason):
-            outcome = .rejected(reason: reason)
+        case let .reject(refusal):
+            outcome = .rejected(refusal)
         case let .requiresManualApproval(verified):
             outcome = host.commitAuthenticatedSession(verified, approved: approveIfPairing, nowDate: nowDate)
         case let .readyToCommit(verified):
@@ -77,8 +74,8 @@ final class PersonalSecurityTests: XCTestCase {
         switch outcome {
         case let .activated(commit):
             return (conn, commit.session, clientSession, commit, hello, serverHello, confirm, nil)
-        case let .rejected(reason):
-            return (conn, nil, nil, nil, hello, serverHello, confirm, reason)
+        case let .rejected(refusal):
+            return (conn, nil, nil, nil, hello, serverHello, confirm, refusal)
         }
     }
 
@@ -318,7 +315,7 @@ final class PersonalSecurityTests: XCTestCase {
             nowDate: t0.addingTimeInterval(121.0)
         )
         XCTAssertNil(expiredAttempt.hostSession, "2분이 지난 QR 코드는 거절되어야 합니다.")
-        XCTAssertNotNil(expiredAttempt.rejection)
+        XCTAssertEqual(expiredAttempt.rejection, .unknownKey)
 
         // Case B: QR used ONCE at t0 + 10s -> immediately invalidated, 2nd use at t0 + 15s (still within 2 min!) REJECTED!
         let qr2 = host.pairingManager.beginPairing(now: t0.addingTimeInterval(200))
@@ -341,7 +338,7 @@ final class PersonalSecurityTests: XCTestCase {
             nowDate: t0.addingTimeInterval(215)
         )
         XCTAssertNil(secondUse.hostSession, "이미 한 번 쓴 QR 코드는 2분 이내라도 즉시 무효화되어 거절되어야 합니다.")
-        XCTAssertNotNil(secondUse.rejection)
+        XCTAssertEqual(secondUse.rejection, .unknownKey)
     }
 
     // MARK: - 5. Attack #4 : Multiple Wrong-Key Attempts & Fake Host Preserve Stored Key
@@ -1078,14 +1075,14 @@ final class PersonalSecurityTests: XCTestCase {
         // Wire Packet 4 (Mac -> iPad, pre-auth failure case): AuthError on unknown device
         let strangerConn = DummyConn()
         let strangerHello = ClientAuthCoordinator().beginHandshake(clientDeviceID: "stranger-uuid", authMode: .registered)
-        if case let .reject(reason) = host.handleClientHello(
+        if case let .reject(refusal) = host.handleClientHello(
             strangerHello,
             pathKind: .homeWiFi,
             remoteKey: "192.168.0.99",
             connID: ObjectIdentifier(strangerConn),
             nowDate: t0.addingTimeInterval(6)
         ) {
-            let authErrWire = OuterPacket(type: .authError, payload: Data(reason.utf8)).encodeTCPFramed()
+            let authErrWire = OuterPacket(type: .authError, payload: refusal.encode()).encodeTCPFramed()
             assertNoLeakedName(in: authErrWire, label: "AuthError")
         } else {
             return XCTFail("Expected stranger rejection")
