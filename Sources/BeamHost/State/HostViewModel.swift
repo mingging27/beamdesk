@@ -15,29 +15,30 @@ public struct ActivityLogEntry: Identifiable, Equatable {
     public let message: String
 }
 
+/// Lives as long as the app, so its timers and monitors are never stopped.
 @MainActor
 public final class HostViewModel: ObservableObject {
     // Server & Session State
-    @Published public var isServerRunning: Bool = false
-    @Published public var connectedClientName: String? = nil
-    @Published public var telemetry: StreamTelemetry = StreamTelemetry()
+    @Published public private(set) var isServerRunning: Bool = false
+    @Published public private(set) var connectedClientName: String? = nil
+    @Published public private(set) var telemetry: StreamTelemetry = StreamTelemetry()
 
     // Rolling Telemetry History
-    @Published public var rttHistory: [Double] = []
-    @Published public var bitrateHistory: [Double] = []
+    @Published public private(set) var rttHistory: [Double] = []
+    @Published public private(set) var bitrateHistory: [Double] = []
 
     // Permissions & Hardware
-    @Published public var permissions = PermissionManager()
-    @Published public var displays: [DisplayInfo] = []
-    @Published public var networkAddresses: [NetworkAddressInfo] = []
+    public let permissions = PermissionManager()
+    @Published public private(set) var displays: [DisplayInfo] = []
+    @Published public private(set) var networkAddresses: [NetworkAddressInfo] = []
     @Published public private(set) var cachedTailscaleIP: String? = nil
     @Published public private(set) var cachedPreferredLANIP: String = "127.0.0.1"
-    @Published public var currentWiFiSignature: WiFiNetworkSignature? = nil
+    @Published public private(set) var currentWiFiSignature: WiFiNetworkSignature? = nil
     @Published public var homeWiFiAutoDisabledNotice: String? = nil
 
     // Persisted Configuration (NO PIN, NO keys in UserDefaults!)
-    @Published public var hostName: String
-    @Published public var hostID: String
+    public let hostName: String
+    public let hostID: String
     @Published public var listenPort: UInt16 { didSet { UserDefaults.standard.set(Int(listenPort), forKey: Keys.listenPort) } }
     @Published public var streamConfig: StreamConfig {
         didSet {
@@ -53,10 +54,7 @@ public final class HostViewModel: ObservableObject {
     // Home Wi-Fi Access Policy (auto-turns OFF when Mac moves to a different Wi-Fi!)
     @Published public private(set) var homeWiFiGuard: HomeWiFiGuard
 
-    public var allowHomeWiFi: Bool {
-        get { homeWiFiGuard.allowHomeWiFi }
-        set { setAllowHomeWiFi(newValue) }
-    }
+    public var allowHomeWiFi: Bool { homeWiFiGuard.allowHomeWiFi }
 
     @Published public var preventSleepWhileRunning: Bool {
         didSet {
@@ -90,10 +88,13 @@ public final class HostViewModel: ObservableObject {
     @Published public private(set) var pairingRemainingSeconds: Int = 0
     @Published public private(set) var qrCodeImage: NSImage? = nil
     @Published public private(set) var pairingNotice: String? = nil
-    @Published public var pendingApproval: PendingPairingRequest? = nil
+    /// Shown as a sheet. Taking it away without an answer, in whatever way, turns the iPad down.
+    @Published public var pendingApproval: PendingPairingRequest? = nil {
+        didSet { if oldValue?.id != pendingApproval?.id { oldValue?.resolve(approved: false) } }
+    }
 
     // Activity Logs
-    @Published public var logs: [ActivityLogEntry] = []
+    @Published public private(set) var logs: [ActivityLogEntry] = []
     @Published public var lastErrorBanner: String? = nil
 
     private var server: HostServer?
@@ -180,13 +181,6 @@ public final class HostViewModel: ObservableObject {
         refreshSystemInfo()
         startNetworkMonitor()
         appendLog("BeamDesk Host 준비 완료 (256비트 QR 키 · Keychain · UDP 전용 영상)", level: .info)
-    }
-
-    deinit {
-        pathMonitor.cancel()
-        addressCheckTimer?.invalidate()
-        pairingCountdownTimer?.invalidate()
-        approvalTimeoutTask?.cancel()
     }
 
     public func refreshSystemInfo() {
@@ -323,12 +317,7 @@ public final class HostViewModel: ObservableObject {
     public func stopServer() {
         guard let server else { return }
         cancelQRPairing()
-        if let pending = pendingApproval {
-            approvalTimeoutTask?.cancel()
-            approvalTimeoutTask = nil
-            pendingApproval = nil
-            pending.resolve(approved: false)
-        }
+        resolvePendingApproval(approved: false)
         clipboardMonitor.stop()
         powerAssertion.disable()
         Task { [weak self] in
@@ -343,12 +332,7 @@ public final class HostViewModel: ObservableObject {
     /// are released and the server finishes stopping (up to 2s) before the app exits.
     public func shutdownForTermination(maxWaitSeconds: TimeInterval = GracefulShutdownCoordinator.defaultTimeoutSeconds) async {
         cancelQRPairing(silent: true)
-        if let pending = pendingApproval {
-            approvalTimeoutTask?.cancel()
-            approvalTimeoutTask = nil
-            pendingApproval = nil
-            pending.resolve(approved: false)
-        }
+        resolvePendingApproval(approved: false)
         clipboardMonitor.stop()
         powerAssertion.disable()
         guard let server else { return }
@@ -397,20 +381,30 @@ public final class HostViewModel: ObservableObject {
                 self.appendLog("페어링 시작 실패 (서버 미시작): \(reason)", level: .error)
 
             case let .started(session):
-                self.pairingNotice = nil
-                self.activePairing = session
-                self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
-                self.renderPairingQR()
-                self.appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: .info)
-
-                self.pairingCountdownTimer?.invalidate()
-                self.pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.tickPairingCountdown()
-                    }
-                }
+                self.showPairingQR(session)
             }
         }
+    }
+
+    private func showPairingQR(_ session: PairingSessionManager.ActivePairing) {
+        pairingNotice = nil
+        activePairing = session
+        pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
+        renderPairingQR()
+        appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: .info)
+
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tickPairingCountdown() }
+        }
+    }
+
+    private func hidePairingQR() {
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = nil
+        activePairing = nil
+        pairingRemainingSeconds = 0
+        qrCodeImage = nil
     }
 
     /// Draws the code with the addresses the Mac has now; the one-time key inside stays the same.
@@ -426,38 +420,24 @@ public final class HostViewModel: ObservableObject {
             expiresAtUnix: Int64(activePairing.expiresAt.timeIntervalSince1970)
         )
         // NEVER log QR URI or key contents!
-        qrCodeImage = renderQRCode(from: payload.toURI())
+        qrCodeImage = payload.toURI().flatMap(renderQRCode)
     }
 
     public func cancelQRPairing(silent: Bool = false) {
-        pairingCountdownTimer?.invalidate()
-        pairingCountdownTimer = nil
+        let wasActive = activePairing != nil
         server?.cancelPairing()
-        let wasActive = (activePairing != nil)
-        activePairing = nil
-        pairingRemainingSeconds = 0
-        qrCodeImage = nil
+        hidePairingQR()
         if wasActive && !silent {
             appendLog("페어링 QR이 무효화되었습니다.", level: .info)
         }
     }
 
     private func tickPairingCountdown() {
-        guard let cur = activePairing else {
-            cancelQRPairing()
-            return
-        }
-        let rem = Int(ceil(cur.remainingSeconds(at: Date())))
-        if rem <= 0 {
-            pairingCountdownTimer?.invalidate()
-            pairingCountdownTimer = nil
-            server?.cancelPairing()
-            activePairing = nil
-            pairingRemainingSeconds = 0
-            qrCodeImage = nil
+        guard let activePairing else { return }
+        pairingRemainingSeconds = Int(ceil(activePairing.remainingSeconds(at: Date())))
+        if pairingRemainingSeconds <= 0 {
+            cancelQRPairing(silent: true)
             appendLog("페어링 QR 유효 시간(2분)이 만료되어 자동 숨김 처리되었습니다.", level: .info)
-        } else {
-            pairingRemainingSeconds = rem
         }
     }
 
@@ -476,15 +456,13 @@ public final class HostViewModel: ObservableObject {
     public func resolvePendingApproval(approved: Bool) {
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
-        guard let pending = pendingApproval else { return }
+        pendingApproval?.resolve(approved: approved)
         pendingApproval = nil
-        pending.resolve(approved: approved)
     }
 
-    private func renderQRCode(from uri: String?) -> NSImage? {
-        guard let uri, let data = uri.data(using: .utf8) else { return nil }
+    private func renderQRCode(from uri: String) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = data
+        filter.message = Data(uri.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
@@ -584,49 +562,33 @@ public final class HostViewModel: ObservableObject {
     }
 
     fileprivate func handlePairingSessionConsumed() {
-        pairingCountdownTimer?.invalidate()
-        pairingCountdownTimer = nil
-        activePairing = nil
-        pairingRemainingSeconds = 0
-        qrCodeImage = nil
+        hidePairingQR()
     }
 
     fileprivate func requestApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
         NSApp.activate(ignoringOtherApps: true)
-        if let existing = pendingApproval {
-            approvalTimeoutTask?.cancel()
-            approvalTimeoutTask = nil
-            pendingApproval = nil
-            existing.resolve(approved: false)
-        }
+        resolvePendingApproval(approved: false)
         return await withCheckedContinuation { continuation in
-            let req = PendingPairingRequest(
+            pendingApproval = PendingPairingRequest(
                 connectionID: connectionID,
                 clientDeviceID: deviceID,
                 clientDeviceName: deviceName,
                 continuation: continuation
             )
-            self.pendingApproval = req
-            let reqID = req.id
-            let timeoutSec = PreAuthConnectionGuard.defaultApprovalTimeoutSeconds
-            self.approvalTimeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
-                guard let self, let cur = self.pendingApproval, cur.id == reqID else { return }
-                self.pendingApproval = nil
-                self.approvalTimeoutTask = nil
-                self.appendLog("페어링 승인 대기 시간(\(Int(timeoutSec))초)이 초과되어 요청을 취소했습니다.", level: .warn)
-                cur.resolve(approved: false)
+            let timeout = PreAuthConnectionGuard.defaultApprovalTimeoutSeconds
+            approvalTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard !Task.isCancelled else { return }
+                self?.appendLog("페어링 승인 대기 시간(\(Int(timeout))초)이 초과되어 요청을 취소했습니다.", level: .warn)
+                self?.resolvePendingApproval(approved: false)
             }
         }
     }
 
     fileprivate func cancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {
-        guard let cur = pendingApproval, cur.connectionID == connectionID else { return }
-        approvalTimeoutTask?.cancel()
-        approvalTimeoutTask = nil
-        pendingApproval = nil
+        guard pendingApproval?.connectionID == connectionID else { return }
         appendLog(reason, level: .warn)
-        cur.resolve(approved: false)
+        resolvePendingApproval(approved: false)
     }
 
     fileprivate func handleVersionMismatch(_ message: String) {
