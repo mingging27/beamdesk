@@ -17,9 +17,9 @@ final class FlowControlTests: XCTestCase {
         }
     }
 
-    // MARK: - 2. In-Flight Formula, 10s Median, and 200ms Cap
+    // MARK: - 2. In-Flight Formula, 10s Window, and 200ms Cap
 
-    func testInFlightLimitFormulaAnd200msCapAnd10sMedian() {
+    func testInFlightLimitFormulaAnd200msCapAnd10sWindow() {
         // At 60fps (16.667ms interval): ceil(RTT / 16.667) + 2
         XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 10, targetFPS: 60), 3)
         XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 50, targetFPS: 60), 5)
@@ -29,26 +29,23 @@ final class FlowControlTests: XCTestCase {
         XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 450, targetFPS: 60), 14)
         XCTAssertEqual(InFlightFrameController.computeInFlightLimit(baseRTTMs: 1_500, targetFPS: 60), 14)
 
-        // 10-second rolling median window expires old samples
-        let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)
-        ctrl.recordRTTSample(rttMs: 180, now: 1.0)
-        ctrl.recordRTTSample(rttMs: 180, now: 2.0)
-        ctrl.recordRTTSample(rttMs: 180, now: 3.0)
-        XCTAssertEqual(ctrl.medianRTTMs(now: 5.0), 180.0, accuracy: 0.1)
+        // The 10-second window forgets old samples
+        let link = LinkEstimator()
+        let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: link)
+        for second in [1.0, 2.0, 3.0] { link.recordAck(rttMs: 180, now: second) }
         XCTAssertEqual(ctrl.currentLimit(now: 5.0), 13)
 
         // After t = 14.0, old 180ms samples are > 10s old and pruned
-        ctrl.recordRTTSample(rttMs: 20, now: 13.5)
-        ctrl.recordRTTSample(rttMs: 24, now: 13.8)
-        ctrl.recordRTTSample(rttMs: 22, now: 14.0)
-        XCTAssertEqual(ctrl.medianRTTMs(now: 14.0), 22.0, accuracy: 0.1)
+        link.recordAck(rttMs: 20, now: 13.5)
+        link.recordAck(rttMs: 24, now: 13.8)
+        link.recordAck(rttMs: 22, now: 14.0)
         XCTAssertEqual(ctrl.currentLimit(now: 14.0), 4)
     }
 
     // MARK: - 3. Unacked Set & Reconnect Safety (No Frame-ID Subtraction Bug)
 
     func testInFlightCountUsesUnackedSetAndResetsCleanlyOnReconnect() {
-        let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20) // limit = 4
+        let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20)) // limit = 4
 
         // Session 1: send 2,500 frames and ACK up to 2,498
         for id: UInt32 in 1...2_500 {
@@ -85,7 +82,7 @@ final class FlowControlTests: XCTestCase {
     // MARK: - 4. Pre-Encode Waiting Slot Overwrite & Final Static Scene Delivery
 
     func testPreEncodeWaitingSlotOverwritesAndDeliversFinalStaticScene() {
-        let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 10) // limit = 3
+        let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 10)) // limit = 3
         var encodedFrames: [UInt32] = []
         var waitingSlotFrameTag: Int? = nil
 
@@ -127,7 +124,7 @@ final class FlowControlTests: XCTestCase {
     func testAbandonedFramesAdvanceCumulativeUDPAccWithoutStalling() {
         let reassembler = FrameReassembler(maxBufferedFrames: 20)
         let clientAck = ClientAckAccumulator()
-        let hostFlow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 10) // limit = 3
+        let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 10)) // limit = 3
 
         // Host sends frames 1, 2, 3
         for fid: UInt32 in 1...3 {
@@ -163,7 +160,7 @@ final class FlowControlTests: XCTestCase {
     func testAckBlackoutEmitsLowFrequencyRecoveryKeyframesAndRecovers() {
         let ctrl = InFlightFrameController(
             targetFPS: 60,
-            defaultInitialRTTMs: 10, // limit = 3
+            linkEstimator: LinkEstimator(defaultInitialRTTMs: 10), // limit = 3
             ackStallTimeoutSeconds: 1.0,
             recoveryKeyframeIntervalSeconds: 1.0
         )
@@ -534,14 +531,11 @@ private final class SimulatedStreamingScenario {
         self.clientSession = E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt)
 
         self.initialFPS = fps
-        self.flowController = InFlightFrameController(targetFPS: fps, defaultInitialRTTMs: initialRTTSeconds * 1_000.0)
+        let estimator = LinkEstimator(defaultInitialRTTMs: initialRTTSeconds * 1_000.0)
+        self.flowController = InFlightFrameController(targetFPS: fps, linkEstimator: estimator)
         self.qualityController = CodingQualityController(
-            initialFPS: fps,
-            initialBitrateKbps: initialBitrateKbps,
-            minBitrateKbps: 1_200,
-            maxBitrateKbps: initialBitrateKbps,
-            nativeLongEdge: 2360,
-            fecEnabled: false
+            config: StreamConfig(fps: fps, targetBitrateKbps: initialBitrateKbps, fecEnabled: false),
+            linkEstimator: estimator
         )
         self.orderedSendQueue = OrderedVideoSendQueue()
         self.reassembler = FrameReassembler(maxBufferedFrames: 24)
@@ -722,22 +716,12 @@ private final class SimulatedStreamingScenario {
         }
         let res = flowController.onFrameAck(ack, now: arrivalTime)
         if res.accepted {
-            if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                qualityController.recordUDPAck(
-                    rttMs: rtt,
-                    frameSentAt: sentAt,
-                    throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                    now: arrivalTime
-                )
-            }
             let lossStats = reassembler.recentLossStats(now: arrivalTime)
             let dec = qualityController.evaluate(
                 now: arrivalTime,
                 lossRate1s: lossStats.lossRate,
                 lossSampleCount1s: lossStats.sampleCount,
-                deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: arrivalTime),
-                throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                isAckStalled: false
+                deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: arrivalTime)
             )
             if dec.fpsChanged {
                 flowController.updateTargetFPS(dec.targetFPS)

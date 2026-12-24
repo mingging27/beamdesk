@@ -209,7 +209,7 @@ final class QualityControllerTests: XCTestCase {
 
     func testTenMinutesNormalThenTotalLossDetectedWithin1Second() {
         let reassembler = FrameReassembler(maxBufferedFrames: 24)
-        let hostFlow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30, ackStallTimeoutSeconds: 0.8)
+        let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 30), ackStallTimeoutSeconds: 0.8)
 
         // Simulate 10 minutes (600 seconds @ 60fps = 36,000 frames) of 0% loss!
         let frameInterval = 1.0 / 60.0
@@ -262,20 +262,15 @@ final class QualityControllerTests: XCTestCase {
     // MARK: - 4. Early Loss Followed by Recovery Within 30 Seconds
 
     func testEarlyLossRecoversFullCodingQualityWithin30Seconds() {
-        let qc = CodingQualityController(
-            initialFPS: 60,
-            initialBitrateKbps: 12_000,
-            minBitrateKbps: 1_200,
-            maxBitrateKbps: 12_000,
-            nativeLongEdge: 2360
-        )
+        let link = LinkEstimator()
+        let qc = CodingQualityController(linkEstimator: link)
 
         // Early loss phase: 4 seconds of heavy loss (20%) drops quality significantly
         var now: TimeInterval = 0.0
         while now < 4.0 {
             now += 0.20
-            qc.recordUDPAck(rttMs: 120, frameSentAt: now - 0.12, throughputBytesPerSec: 300_000, now: now)
-            _ = qc.evaluate(now: now, lossRate1s: 0.20, throughputBytesPerSec: 300_000, isAckStalled: false)
+            link.recordAck(rttMs: 120, bytesPerSec: 300_000, now: now)
+            _ = qc.evaluate(now: now, lossRate1s: 0.20)
         }
         XCTAssertLessThan(qc.currentBitrateKbps, 6_000, "초반 손실로 화질이 낮아졌어야 합니다.")
         XCTAssertLessThan(qc.currentFPS, 60)
@@ -284,8 +279,8 @@ final class QualityControllerTests: XCTestCase {
         let recoveryStart = now
         while now < recoveryStart + 30.0 {
             now += 0.20
-            qc.recordUDPAck(rttMs: 40, frameSentAt: now - 0.04, throughputBytesPerSec: 2_000_000, now: now)
-            _ = qc.evaluate(now: now, lossRate1s: 0.0, throughputBytesPerSec: 2_000_000, isAckStalled: false)
+            link.recordAck(rttMs: 40, bytesPerSec: 2_000_000, now: now)
+            _ = qc.evaluate(now: now)
         }
 
         XCTAssertEqual(qc.currentLongEdge, 2360, "초반 손실 해소 후 30초 안에 해상도가 원복되어야 합니다.")
@@ -298,8 +293,9 @@ final class QualityControllerTests: XCTestCase {
     func testStallBurstHotspotLinkDoesNotCollapseQualityAndShowsLatestWithin0_2sAfterStall() throws {
         let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.050, udpLossRate: 0.0)
         let (hostE2EE, clientE2EE) = try makeE2EEPair()
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 50, ackStallTimeoutSeconds: 2.0)
-        let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 8_000, maxBitrateKbps: 8_000, nativeLongEdge: 2360)
+        let estimator = LinkEstimator(defaultInitialRTTMs: 50)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator, ackStallTimeoutSeconds: 2.0)
+        let qc = CodingQualityController(config: StreamConfig(targetBitrateKbps: 8_000), linkEstimator: estimator)
         let reassembler = FrameReassembler(maxBufferedFrames: 24)
         let clientAck = ClientAckAccumulator()
         let seq = MonotonicFrameSequence()
@@ -405,20 +401,7 @@ final class QualityControllerTests: XCTestCase {
                 let ack = try XCTUnwrap(FrameAckPacket.decodeBody(plain.dropFirst()))
                 let res = flow.onFrameAck(ack, now: arrived.deliverAt)
                 if res.accepted {
-                    if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                        qc.recordUDPAck(
-                            rttMs: rtt,
-                            frameSentAt: sentAt,
-                            throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                            now: arrived.deliverAt
-                        )
-                    }
-                    _ = qc.evaluate(
-                        now: arrived.deliverAt,
-                        lossRate1s: reassembler.recentLossRate(now: arrived.deliverAt),
-                        throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                        isAckStalled: false
-                    )
+                    _ = qc.evaluate(now: arrived.deliverAt, lossRate1s: reassembler.recentLossRate(now: arrived.deliverAt))
                     if res.shouldDrainPendingSlot, let cap = pendingCap {
                         pendingCap = nil
                         try sendFrame(capturedAt: cap, fromPending: true, at: arrived.deliverAt)
@@ -434,7 +417,7 @@ final class QualityControllerTests: XCTestCase {
 
         XCTAssertFalse(reconnectTriggered, "0.4~1.4초 멈춤 뒤 몰려오는 링크에서 재연결이 일어나면 안 됩니다.")
         // Quality MUST NOT collapse to minimum (minBitrate = 1200, minLongEdge = 1920, minFPS = 20)
-        XCTAssertGreaterThan(qc.currentBitrateKbps, qc.minBitrateKbps, "멈춤 뒤 몰려온 패킷을 혼잡으로 오해해 최저 화질로 떨어지면 안 됩니다.")
+        XCTAssertGreaterThan(qc.currentBitrateKbps, StreamLimits.minBitrateKbps, "멈춤 뒤 몰려온 패킷을 혼잡으로 오해해 최저 화질로 떨어지면 안 됩니다.")
         XCTAssertEqual(qc.currentLongEdge, 2360, "멈춤 뒤 몰림 링크에서 해상도가 깎이면 안 됩니다.")
 
         // After each stall releases, a FRESH frame captured right around release MUST display within 0.20s!
@@ -453,18 +436,12 @@ final class QualityControllerTests: XCTestCase {
     // MARK: - 6. Coding Mode Ladder Order (FPS -> Bitrate -> Resolution) & 1920 Hard Floor
 
     func testCodingModeLadderOrderAndMinimumLongEdge1920() {
-        let qc = CodingQualityController(
-            initialFPS: 60,
-            initialBitrateKbps: 12_000,
-            minBitrateKbps: 1_200,
-            maxBitrateKbps: 12_000,
-            nativeLongEdge: 2360
-        )
+        let link = LinkEstimator()
+        let qc = CodingQualityController(linkEstimator: link)
 
         // Establish clean 40ms baseline over first 1.0s
         for i in 0..<10 {
-            let t = 0.1 + Double(i) * 0.08
-            qc.recordUDPAck(rttMs: 40, frameSentAt: t - 0.04, throughputBytesPerSec: 1_500_000, now: t)
+            link.recordAck(rttMs: 40, bytesPerSec: 1_500_000, now: 0.1 + Double(i) * 0.08)
         }
 
         // Now inject sustained congestion (even lowest RTT in last 1s climbs to 160ms, throughput 600 kbps)
@@ -475,10 +452,12 @@ final class QualityControllerTests: XCTestCase {
 
         for _ in 0..<80 {
             t += 0.10
-            qc.recordUDPAck(rttMs: 160, frameSentAt: t - 0.16, throughputBytesPerSec: 75_000, now: t)
-            let dec = qc.evaluate(now: t, lossRate1s: 0.0, throughputBytesPerSec: 75_000, isAckStalled: false)
+            link.recordAck(rttMs: 160, bytesPerSec: 75_000, now: t)
+            let dec = qc.evaluate(now: t)
             if dec.fpsChanged && firstFPSDropAt == nil { firstFPSDropAt = t }
-            if dec.perFrameQualityChanged && firstBitrateDropAt == nil { firstBitrateDropAt = t }
+            // Fewer frames alone lower the bitrate too; a real quality drop leaves fewer bits for each frame.
+            let kilobitsPerFrame = dec.targetBitrateKbps / dec.targetFPS
+            if kilobitsPerFrame < 12_000 / 60 && firstBitrateDropAt == nil { firstBitrateDropAt = t }
             if dec.resolutionChanged && firstResolutionDropAt == nil { firstResolutionDropAt = t }
 
             // HARD INVARIANT: Coding mode long edge MUST NEVER drop below 1920!
@@ -588,8 +567,9 @@ final class QualityControllerTests: XCTestCase {
         for keyframeBytes in [150_000, 300_000] {
             let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.040)
             let (hostE2EE, clientE2EE) = try makeE2EEPair()
-            let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40)
-            let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
+            let estimator = LinkEstimator(defaultInitialRTTMs: 40)
+            let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
+            let qc = CodingQualityController(linkEstimator: estimator)
             let sendQueue = OrderedVideoSendQueue()
             let reassembler = FrameReassembler(maxBufferedFrames: 24)
             let clientAck = ClientAckAccumulator()
@@ -695,22 +675,12 @@ final class QualityControllerTests: XCTestCase {
                     let ack = try XCTUnwrap(FrameAckPacket.decodeBody(plain.dropFirst()))
                     let res = flow.onFrameAck(ack, now: arrived.deliverAt)
                     if res.accepted {
-                        if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                            qc.recordUDPAck(
-                                rttMs: rtt,
-                                frameSentAt: sentAt,
-                                throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                                now: arrived.deliverAt
-                            )
-                        }
                         let lossStats = reassembler.recentLossStats(now: arrived.deliverAt)
                         let dec = qc.evaluate(
                             now: arrived.deliverAt,
                             lossRate1s: lossStats.lossRate,
                             lossSampleCount1s: lossStats.sampleCount,
-                            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: arrived.deliverAt),
-                            throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                            isAckStalled: false
+                            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: arrived.deliverAt)
                         )
                         if dec.fpsChanged { flow.updateTargetFPS(dec.targetFPS) }
                         if res.shouldDrainPendingSlot,
@@ -731,20 +701,14 @@ final class QualityControllerTests: XCTestCase {
     }
 
     func testCodingQualityControllerStepsDownTo15FPSFloorBeforeTouchingResolutionAndRecovers() {
-        let qc = CodingQualityController(
-            initialFPS: StreamLimits.maxFPS,
-            initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
-            minBitrateKbps: StreamLimits.minBitrateKbps,
-            maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
-            nativeLongEdge: StreamLimits.codingMaxLongEdge
-        )
+        let qc = CodingQualityController()
 
         var sawFPS15 = false
         var resolutionDroppedBeforeFPS15 = false
         var t = 1.0
         for _ in 0..<25 {
             t += 0.40
-            let dec = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5, isAckStalled: false)
+            let dec = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5)
             if dec.targetFPS == StreamLimits.minFPS { sawFPS15 = true }
             if dec.targetLongEdge < StreamLimits.codingMaxLongEdge && dec.targetFPS > StreamLimits.minFPS {
                 resolutionDroppedBeforeFPS15 = true
@@ -757,31 +721,32 @@ final class QualityControllerTests: XCTestCase {
         // Recover back from 15fps -> 20 -> 30 -> 45 -> 60 within 30s
         for _ in 0..<28 {
             t += 1.05
-            _ = qc.evaluate(now: t, lossRate1s: 0.0, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.0, isAckStalled: false)
+            _ = qc.evaluate(now: t, lossSampleCount1s: 30)
         }
         XCTAssertEqual(qc.currentFPS, StreamLimits.maxFPS)
         XCTAssertEqual(qc.currentLongEdge, StreamLimits.codingMaxLongEdge)
         XCTAssertEqual(qc.currentBitrateKbps, StreamLimits.defaultCodingBitrateKbps)
     }
 
+    func testSilenceFromTheClientCountsAsHeavyLoss() {
+        let qc = CodingQualityController(config: StreamConfig(fecEnabled: false))
+        let decision = qc.evaluate(now: 1, isAckStalled: true)
+        XCTAssertLessThan(decision.targetFPS, 60)
+        XCTAssertTrue(qc.fecEnabled, "회신이 끊기면 손실 복구를 켜야 합니다.")
+        XCTAssertEqual(qc.fecGroupSize, 4)
+    }
+
     func testSharedLinkEstimatorFeedsBothInFlightControllerAndCodingQualityControllerFromSingleAckRecord() {
         let estimator = LinkEstimator()
         let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
-        let qc = CodingQualityController(
-            initialFPS: 60,
-            initialBitrateKbps: 12_000,
-            maxBitrateKbps: 12_000,
-            nativeLongEdge: 2360,
-            linkEstimator: estimator
-        )
+        let qc = CodingQualityController(linkEstimator: estimator)
 
-        // Establish 20ms baseline RTT via flowController ONLY (never calling qc.recordUDPAck separately!)
+        // Establish 20ms baseline RTT via flowController ONLY
         for i in 1...15 {
             let sentAt = 1.0 + Double(i) * 0.05
             XCTAssertTrue(flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: sentAt))
             _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: UInt32(i)), now: sentAt + 0.020)
         }
-        XCTAssertEqual(flow.baseRTTMs(now: 2.0), 20.0, accuracy: 2.0)
         XCTAssertEqual(estimator.observedBaseRTTMs(now: 2.0) ?? 0, 20.0, accuracy: 2.0)
 
         // Now inject standing queue delay (120ms for 0.6s) through flowController ONLY; qc must detect delay congestion directly from shared LinkEstimator!
@@ -791,8 +756,8 @@ final class QualityControllerTests: XCTestCase {
             XCTAssertTrue(flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: sentAt))
             let ackAt = sentAt + 0.120
             _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: UInt32(i)), now: ackAt)
-            let dec = qc.evaluate(now: ackAt, lossRate1s: 0, lossSampleCount1s: 20, deferredCaptureRatio1s: 0, isAckStalled: false)
-            if dec.congested { congested = true }
+            _ = qc.evaluate(now: ackAt)
+            if qc.isCurrentlyCongested { congested = true }
         }
         XCTAssertTrue(congested, "공유 LinkEstimator의 RTT 상승을 CodingQualityController가 별도 기록 없이 바로 감지해야 합니다.")
         XCTAssertLessThan(qc.currentFPS, 60)

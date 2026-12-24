@@ -7,7 +7,7 @@ final class PipelineAndShortcutTests: XCTestCase {
     // MARK: - Pipeline Generation Isolation Prevents Stale Callback Leaks
 
     func testStalePipelineCallbackDoesNotLeakPendingEncodeCountAfterReconfigure() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
         let gen0 = flow.currentPipelineGeneration
 
         // Old pipeline (gen0) begins encoding a frame
@@ -246,7 +246,7 @@ final class PipelineAndShortcutTests: XCTestCase {
     // MARK: - Keyframe-Pacing Deferrals Excluded From `deferredCaptureRatio1s`
 
     func testKeyframePacingDeferralExcludedFromDeferredCaptureRatio1s() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
 
         // 10 normal captures succeed
         for i in 0..<10 {
@@ -265,8 +265,9 @@ final class PipelineAndShortcutTests: XCTestCase {
     // MARK: - High-RTT (80ms) Clean 8 Mbps Link With Small App-Limited P-Frames Must NOT Self-Strangle
 
     func testHighRTT8MbpsSmallFramesDoesNotSelfStrangleOrCollapseQuality() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)
-        let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
+        let estimator = LinkEstimator()
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
+        let qc = CodingQualityController(linkEstimator: estimator)
         let seq = MonotonicFrameSequence()
         let clientAck = ClientAckAccumulator()
 
@@ -314,19 +315,9 @@ final class PipelineAndShortcutTests: XCTestCase {
             for arr in uplink.drainArrivals(upTo: now) {
                 let res = flow.onFrameAck(arr.packet, now: arr.deliverAt)
                 if res.accepted {
-                    if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                        qc.recordUDPAck(rttMs: rtt, frameSentAt: sentAt, throughputBytesPerSec: res.measuredThroughputBytesPerSec, now: arr.deliverAt)
-                    }
                     let defRatio = flow.deferredCaptureRatio1s(now: arr.deliverAt)
                     if arr.deliverAt > 1.5 { deferredMax1s = max(deferredMax1s, defRatio) }
-                    let dec = qc.evaluate(
-                        now: arr.deliverAt,
-                        lossRate1s: 0.0,
-                        lossSampleCount1s: 60,
-                        deferredCaptureRatio1s: defRatio,
-                        throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                        isAckStalled: false
-                    )
+                    let dec = qc.evaluate(now: arr.deliverAt, lossSampleCount1s: 60, deferredCaptureRatio1s: defRatio)
                     if dec.fpsChanged { flow.updateTargetFPS(dec.targetFPS) }
                     if res.shouldDrainPendingSlot && pendingCap && flow.canEncodeNow(now: arr.deliverAt) {
                         pendingCap = false

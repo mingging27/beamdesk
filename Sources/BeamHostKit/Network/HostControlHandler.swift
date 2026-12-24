@@ -82,17 +82,12 @@ extension HostServer {
 
         case let .abrFeedback(lossRate, lossSampleCount1s, receivedFPS):
             let inFlight = mediaPipeline.inFlightCount
-            let adaptiveEnabled = stateLock.withLock { () -> Bool in
-                self.telemetry.packetLossPercent = lossRate * 100.0
-                self.telemetry.inFlightFrames = inFlight
-                if receivedFPS > 0 { self.telemetry.fps = receivedFPS }
-                return self.streamConfig.adaptiveBitrate
+            stateLock.withLock {
+                telemetry.packetLossPercent = lossRate * 100.0
+                telemetry.inFlightFrames = inFlight
+                if receivedFPS > 0 { telemetry.fps = receivedFPS }
             }
-            mediaPipeline.updateClientLossReport(
-                lossRate1s: lossRate,
-                sampleCount1s: lossSampleCount1s,
-                adaptiveEnabled: adaptiveEnabled
-            )
+            mediaPipeline.updateClientLossReport(lossRate1s: lossRate, sampleCount1s: lossSampleCount1s)
 
         case let .clipboardUpdate(text, originID):
             // Never log clipboard contents for user privacy.

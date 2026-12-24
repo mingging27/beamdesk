@@ -664,19 +664,19 @@ final class SessionLifecycleTests: XCTestCase {
             XCTAssertEqual(pkt.encodedSize, pkt.encode().count, "OuterPacket.encodedSize는 encode().count와 정확히 일치해야 합니다.")
         }
 
-        let flow = InFlightFrameController(targetFPS: 60)
+        let link = LinkEstimator()
         // Warm up with initial samples at t=1.0
         for i in 0..<10 {
-            flow.recordRTTSample(rttMs: 20.0 + Double(i), now: 1.0)
+            link.recordAck(rttMs: 20.0 + Double(i), now: 1.0)
         }
-        let firstP10 = flow.baseRTTMs(now: 1.0)
+        let firstP10 = link.baseRTTMs(now: 1.0)
         // Within 0.1s, adding a spike/change reuses cached p10 without re-sorting on every call
-        flow.recordRTTSample(rttMs: 5.0, now: 1.05)
-        let cachedP10 = flow.baseRTTMs(now: 1.05)
+        link.recordAck(rttMs: 5.0, now: 1.05)
+        let cachedP10 = link.baseRTTMs(now: 1.05)
         XCTAssertEqual(cachedP10, firstP10, accuracy: 0.001, "0.1초 이내에는 캐시된 RTT 하위 10% 값을 재사용해야 합니다.")
 
         // After 0.1s elapses (t=1.12), recomputes fresh p10 incorporating the new samples
-        let refreshedP10 = flow.baseRTTMs(now: 1.12)
+        let refreshedP10 = link.baseRTTMs(now: 1.12)
         XCTAssertLessThan(refreshedP10, firstP10, "0.1초가 지나면 최신 RTT 표본으로 하위 10% 값을 다시 계산해야 합니다.")
     }
 }

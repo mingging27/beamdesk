@@ -5,35 +5,9 @@ public struct CodingQualityDecision: Sendable, Equatable {
     public let targetFPS: Int
     public let targetBitrateKbps: Int
     public let targetLongEdge: Int
-    public let fecGroupSize: Int
     public let fpsChanged: Bool
     public let bitrateChanged: Bool
-    /// True specifically when Stage 2 reduces per-frame quality (bits per frame), distinct from Stage 1's proportional FPS scaling.
-    public let perFrameQualityChanged: Bool
     public let resolutionChanged: Bool
-    public let congested: Bool
-
-    public init(
-        targetFPS: Int,
-        targetBitrateKbps: Int,
-        targetLongEdge: Int,
-        fecGroupSize: Int,
-        fpsChanged: Bool,
-        bitrateChanged: Bool,
-        perFrameQualityChanged: Bool = false,
-        resolutionChanged: Bool,
-        congested: Bool
-    ) {
-        self.targetFPS = targetFPS
-        self.targetBitrateKbps = targetBitrateKbps
-        self.targetLongEdge = targetLongEdge
-        self.fecGroupSize = fecGroupSize
-        self.fpsChanged = fpsChanged
-        self.bitrateChanged = bitrateChanged
-        self.perFrameQualityChanged = perFrameQualityChanged
-        self.resolutionChanged = resolutionChanged
-        self.congested = congested
-    }
 }
 
 /// UDP-ACK-driven quality controller for "코딩" mode with injectable time for deterministic simulation testing.
@@ -42,14 +16,10 @@ public struct CodingQualityDecision: Sendable, Equatable {
 /// - Declares delay congestion ONLY when even the **lowest RTT in the last 1 second** rises together above base RTT.
 /// - Excludes isolated 1–2 RTT spikes and packets caught in a radio/network stall-then-burst (`frameSentAt <= stallEndedAt`).
 /// - On congestion, reduces strictly in Coding priority order: **FPS → Bitrate → Resolution**.
-/// - Resolution is the last resort and NEVER drops below `minLongEdge = 1920` (preserving crisp VS Code text).
+/// - Resolution is the last resort and NEVER drops below `StreamLimits.codingMinLongEdge` (preserving crisp VS Code text).
 /// - On clean link, recovers slowly in reverse order (`Resolution → Bitrate → FPS`) within 30 seconds.
 public final class CodingQualityController: @unchecked Sendable {
-    public let minBitrateKbps: Int
-    public let minLongEdge: Int
-    public let linkEstimator: LinkEstimator
-    private let ownsLinkEstimator: Bool
-
+    private let linkEstimator: LinkEstimator
     private let lock = NSLock()
     private var level: QualityLevel
     private var isCongested = false
@@ -58,29 +28,10 @@ public final class CodingQualityController: @unchecked Sendable {
     private var lastRecoveryStepAt: TimeInterval = -.infinity
     private var sustainedDeficitStartAt: TimeInterval? = nil
 
-    public init(
-        initialFPS: Int = StreamLimits.maxFPS,
-        initialBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
-        minBitrateKbps: Int = StreamLimits.minBitrateKbps,
-        maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
-        nativeLongEdge: Int = StreamLimits.codingMaxLongEdge,
-        minLongEdge: Int = StreamLimits.codingMinLongEdge,
-        fecEnabled: Bool = true,
-        linkEstimator: LinkEstimator? = nil
-    ) {
-        self.linkEstimator = linkEstimator ?? LinkEstimator()
-        self.ownsLinkEstimator = linkEstimator == nil
-        self.minBitrateKbps = max(StreamLimits.minBitrateKbps, minBitrateKbps)
-        self.minLongEdge = min(nativeLongEdge, max(StreamLimits.codingMinLongEdge, minLongEdge))
-        self.level = QualityLevel(
-            minBitrateKbps: self.minBitrateKbps,
-            minLongEdge: self.minLongEdge,
-            maxFPS: initialFPS,
-            maxBitrateKbps: maxBitrateKbps,
-            maxLongEdge: nativeLongEdge,
-            bitrateKbps: initialBitrateKbps,
-            fecEnabled: fecEnabled
-        )
+    /// - Parameter linkEstimator: the one that `InFlightFrameController` records acknowledgements in.
+    public init(config: StreamConfig = .codingDefault(), linkEstimator: LinkEstimator = LinkEstimator()) {
+        self.linkEstimator = linkEstimator
+        self.level = QualityLevel(topOf: config)
     }
 
     // MARK: - Current values
@@ -108,12 +59,9 @@ public final class CodingQualityController: @unchecked Sendable {
     // MARK: - Limits
 
     /// Starts over at full quality for a new session.
-    public func reset(fps: Int, bitrateKbps: Int, nativeLongEdge: Int, fecEnabled: Bool) {
-        if ownsLinkEstimator {
-            linkEstimator.reset()
-        }
+    public func reset(to config: StreamConfig) {
         lock.withLock {
-            setTopLevelLocked(fps: fps, bitrateKbps: bitrateKbps, longEdge: nativeLongEdge, fecEnabled: fecEnabled)
+            setTopLevelLocked(config)
             isCongested = false
             lastBackoffAt = -.infinity
             lastCongestionAt = -.infinity
@@ -123,14 +71,7 @@ public final class CodingQualityController: @unchecked Sendable {
 
     /// Synchronizes both bounds and current active targets to an explicit user settings change so encoder and controller stay identical.
     public func syncFromUserConfig(_ config: StreamConfig) {
-        lock.withLock {
-            setTopLevelLocked(
-                fps: config.fps,
-                bitrateKbps: config.targetBitrateKbps,
-                longEdge: config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
-                fecEnabled: config.fecEnabled
-            )
-        }
+        lock.withLock { setTopLevelLocked(config) }
     }
 
     /// Allows more from now on. Quality that was at its old limit moves up at once; quality that had stepped down keeps
@@ -145,55 +86,26 @@ public final class CodingQualityController: @unchecked Sendable {
         }
     }
 
-    private func setTopLevelLocked(fps: Int, bitrateKbps: Int, longEdge: Int, fecEnabled: Bool) {
-        level = QualityLevel(
-            minBitrateKbps: minBitrateKbps,
-            minLongEdge: minLongEdge,
-            maxFPS: fps,
-            maxBitrateKbps: bitrateKbps,
-            maxLongEdge: longEdge,
-            bitrateKbps: bitrateKbps,
-            fecEnabled: fecEnabled
-        )
+    private func setTopLevelLocked(_ config: StreamConfig) {
+        level = QualityLevel(topOf: config)
         sustainedDeficitStartAt = nil
     }
 
     // MARK: - Reacting to the link
 
-    /// Records a UDP ACK sample when driving `CodingQualityController` standalone (without a shared `LinkEstimator`).
-    public func recordUDPAck(
-        rttMs: Double,
-        frameSentAt: TimeInterval,
-        throughputBytesPerSec: Double? = nil,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) {
-        linkEstimator.recordStandaloneAck(
-            rttMs: rttMs,
-            frameSentAt: frameSentAt,
-            throughputBytesPerSec: throughputBytesPerSec,
-            now: now
-        )
-    }
-
     /// Evaluates congestion and slow recovery using shared `LinkEstimator` metrics and 1-second sliding loss rate.
+    /// A client that stopped acknowledging (`isAckStalled`) counts as losing everything.
     public func evaluate(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         lossRate1s: Double = 0,
         lossSampleCount1s: Int = 20,
         deferredCaptureRatio1s: Double = 0,
-        throughputBytesPerSec: Double? = nil,
         isAckStalled: Bool = false
     ) -> CodingQualityDecision {
-        if let bps = throughputBytesPerSec, bps > 0, ownsLinkEstimator {
-            linkEstimator.recordExternalThroughput(bytesPerSec: bps, now: now)
-        }
         let baseRTTMs = linkEstimator.observedBaseRTTMs(now: now)
         let recent1s = linkEstimator.recent1sRTTStats(now: now)
         let inPostStallGrace = linkEstimator.isInPostStallGrace(now: now)
-        let measuredThroughputKbps: Double? = {
-            if let bps = throughputBytesPerSec, bps > 0 { return (bps * 8.0) / 1_000.0 }
-            return linkEstimator.measuredThroughputKbps
-        }()
+        let measuredThroughputKbps = linkEstimator.measuredThroughputKbps
 
         return lock.withLock {
             let old = level
@@ -237,9 +149,8 @@ public final class CodingQualityController: @unchecked Sendable {
             }()
 
             // Ignore loss rate for quality decisions when fewer than 20 frames occurred in the last 1 second
-            let effectiveLoss1s = (lossSampleCount1s >= 20) ? lossRate1s : 0.0
-            let lossCongested = (effectiveLoss1s >= 0.05) || isAckStalled
-            isCongested = delayCongested || throughputCongested || lossCongested
+            let effectiveLoss1s = isAckStalled ? 1.0 : (lossSampleCount1s >= 20 ? lossRate1s : 0.0)
+            isCongested = delayCongested || throughputCongested || effectiveLoss1s >= 0.05
 
             if isCongested {
                 lastCongestionAt = now
@@ -268,20 +179,17 @@ public final class CodingQualityController: @unchecked Sendable {
             targetFPS: level.fps,
             targetBitrateKbps: level.bitrateKbps,
             targetLongEdge: level.longEdge,
-            fecGroupSize: level.fecGroupSize,
             fpsChanged: level.fps != old.fps,
             bitrateChanged: level.bitrateKbps != old.bitrateKbps,
-            perFrameQualityChanged: level.perFrameQualityKbps != old.perFrameQualityKbps,
-            resolutionChanged: level.longEdge != old.longEdge,
-            congested: isCongested
+            resolutionChanged: level.longEdge != old.longEdge
         )
     }
 }
 
 /// The quality in use between a floor and a ceiling, and the order in which it goes down and up again.
 private struct QualityLevel {
-    let minBitrateKbps: Int
-    let minLongEdge: Int
+    private let minBitrateKbps = StreamLimits.minBitrateKbps
+    private let minLongEdge = StreamLimits.codingMinLongEdge
     private(set) var maxFPS: Int
     private(set) var maxBitrateKbps: Int
     let maxLongEdge: Int
@@ -294,17 +202,16 @@ private struct QualityLevel {
     private(set) var fecEnabled: Bool
     private(set) var fecGroupSize = 8
 
-    init(minBitrateKbps: Int, minLongEdge: Int, maxFPS: Int, maxBitrateKbps: Int, maxLongEdge: Int, bitrateKbps: Int, fecEnabled: Bool) {
-        self.minBitrateKbps = minBitrateKbps
-        self.minLongEdge = minLongEdge
-        self.maxFPS = StreamLimits.clampFPS(maxFPS)
-        self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
-        self.maxLongEdge = max(minLongEdge, maxLongEdge)
-        self.fps = self.maxFPS
-        self.bitrateKbps = max(minBitrateKbps, min(self.maxBitrateKbps, bitrateKbps))
-        self.perFrameQualityKbps = self.bitrateKbps
-        self.longEdge = self.maxLongEdge
-        self.fecEnabled = fecEnabled
+    /// The best quality that `config` allows.
+    init(topOf config: StreamConfig) {
+        maxFPS = StreamLimits.clampFPS(config.fps)
+        maxBitrateKbps = max(minBitrateKbps, config.targetBitrateKbps)
+        maxLongEdge = max(minLongEdge, config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge)
+        fps = maxFPS
+        bitrateKbps = maxBitrateKbps
+        perFrameQualityKbps = maxBitrateKbps
+        longEdge = maxLongEdge
+        fecEnabled = config.fecEnabled
     }
 
     mutating func raiseLimits(maxFPS: Int, maxBitrateKbps: Int) {

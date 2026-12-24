@@ -117,7 +117,7 @@ final class DroppedFrameRetryTests: XCTestCase {
     /// [0].2: Retry respects the 1-frame waiting slot and in-flight limit when the pipe is full.
     func testDroppedRetryRespectsInFlightLimitAndSingleWaitingSlot() {
         let retry = DroppedFrameRetryController(retryIntervalSeconds: 0.033)
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 10) // limit = ceil(10/16.67)+2 = 3
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 10)) // limit = ceil(10/16.67)+2 = 3
 
         // Fill in-flight pipe to its exact limit (3 frames)
         for i in 1...3 {

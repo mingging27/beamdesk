@@ -244,3 +244,11 @@ public final class FakeClientTransport: ClientTransportLayer, @unchecked Sendabl
         }
     }
 }
+
+extension LinkEstimator {
+    /// Records an acknowledgement that arrives at `now`, `rttMs` after its frame was sent.
+    func recordAck(rttMs: Double, bytesPerSec: Double? = nil, now: TimeInterval) {
+        let sentAt = now - rttMs / 1_000
+        recordAckDelivery(rttMs: rttMs, frameSentAt: sentAt, oldestAckedSentAt: sentAt, deliveryRateSampleBps: bytesPerSec, now: now)
+    }
+}

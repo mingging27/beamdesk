@@ -205,7 +205,10 @@ public enum LocalUDPSelfCheck {
         let feedQueue = DispatchQueue(label: "com.beamdesk.selfcheck.stress.feed", qos: .userInteractive)
 
         let captureEngine = ScreenCaptureEngine()
-        let hostPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.selfcheck.stress.tx", nativeLongEdge: widthA)
+        let hostPipeline = HostStreamPipeline(
+            queueLabel: "com.beamdesk.selfcheck.stress.tx",
+            config: StreamConfig(adaptiveBitrate: false)
+        )
         let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
 
         let stateLock = NSLock()
@@ -273,7 +276,7 @@ public enum LocalUDPSelfCheck {
                       let first = plain.first,
                       InnerPayloadType(rawValue: first) == .frameAck,
                       let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
-                _ = hostPipeline.handleFrameAck(ack, adaptiveEnabled: false)
+                hostPipeline.handleFrameAck(ack)
             }
         }
         hostRead.resume()
@@ -452,14 +455,7 @@ public enum LocalUDPSelfCheck {
         let sweepQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.sweep", qos: .utility)
 
         let captureEngine = ScreenCaptureEngine()
-        let hostPipeline = HostStreamPipeline(
-            queueLabel: "com.beamdesk.selfcheck.loop.tx",
-            initialFPS: 60,
-            initialBitrateKbps: 12_000,
-            maxBitrateKbps: 12_000,
-            nativeLongEdge: widthA,
-            fecEnabled: true
-        )
+        let hostPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.selfcheck.loop.tx")
         let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
 
         let hostToClientShaper: RealtimeUDPShaper? = impairment.map {
@@ -630,14 +626,9 @@ public enum LocalUDPSelfCheck {
                       InnerPayloadType(rawValue: first) == .frameAck,
                       let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
                 let now = ProcessInfo.processInfo.systemUptime
-                let (loss1s, samples1s) = clientReceiver.recentLossStats(now: now)
-                _ = hostPipeline.handleFrameAck(
-                    ack,
-                    adaptiveEnabled: true,
-                    lossRateOverride: loss1s,
-                    lossSampleCountOverride: samples1s,
-                    now: now
-                )
+                let loss = clientReceiver.recentLossStats(now: now)
+                hostPipeline.updateClientLossReport(lossRate1s: loss.lossRate, sampleCount1s: loss.sampleCount, now: now)
+                hostPipeline.handleFrameAck(ack, now: now)
             }
         }
         hostRead.resume()
@@ -647,10 +638,7 @@ public enum LocalUDPSelfCheck {
         hostSweep.schedule(deadline: .now() + 0.05, repeating: 0.05)
         hostSweep.setEventHandler {
             guard !st.stopFlag else { return }
-            hostPipeline.tickMaintenance(
-                adaptiveEnabled: true,
-                enableSharpening: false
-            )
+            hostPipeline.tickMaintenance(enableSharpening: false)
         }
         hostSweep.resume()
 

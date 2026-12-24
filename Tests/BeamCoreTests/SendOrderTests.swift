@@ -71,7 +71,7 @@ final class SendOrderTests: XCTestCase {
 
     /// Captures arriving while `isSendingKeyframe == true` must defer into waiting slot without encoding.
     func testCaptureArrivalDefersToWaitingSlotWhileSendingKeyframe() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
         XCTAssertEqual(flow.onCaptureArrival(now: 1.000, isSendingKeyframe: true), .deferToWaitingSlot)
         XCTAssertTrue(flow.pendingFrameWaiting)
         XCTAssertFalse(flow.canEncodeNow(now: 1.010, isSendingKeyframe: true))
@@ -86,8 +86,9 @@ final class SendOrderTests: XCTestCase {
 
         for keyBytes in keyframeSizes {
             let link = SimulatedNetworkLink(downlinkMbps: 100.0, uplinkMbps: 100.0, rttSeconds: 0.020, udpLossRate: 0.0)
-            let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
-            let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360, fecEnabled: true)
+            let estimator = LinkEstimator(defaultInitialRTTMs: 20)
+            let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
+            let qc = CodingQualityController(linkEstimator: estimator)
             let sendQueue = OrderedVideoSendQueue()
             let reassembler = FrameReassembler(maxBufferedFrames: 24)
             let clientAck = ClientAckAccumulator()
@@ -202,22 +203,12 @@ final class SendOrderTests: XCTestCase {
                     let ack = try XCTUnwrap(FrameAckPacket.decodeBody(plain.dropFirst()))
                     let res = flow.onFrameAck(ack, now: arrived.deliverAt)
                     if res.accepted {
-                        if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                            qc.recordUDPAck(
-                                rttMs: rtt,
-                                frameSentAt: sentAt,
-                                throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                                now: arrived.deliverAt
-                            )
-                        }
                         let lossStats = reassembler.recentLossStats(now: arrived.deliverAt)
                         let dec = qc.evaluate(
                             now: arrived.deliverAt,
                             lossRate1s: lossStats.lossRate,
                             lossSampleCount1s: lossStats.sampleCount,
-                            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: arrived.deliverAt),
-                            throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                            isAckStalled: false
+                            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: arrived.deliverAt)
                         )
                         if dec.fpsChanged { flow.updateTargetFPS(dec.targetFPS) }
                         if res.shouldDrainPendingSlot,
@@ -248,7 +239,7 @@ final class SendOrderTests: XCTestCase {
     // MARK: - 10-Second Peak Throughput for Keyframe Pacing
 
     func testKeyframePacingUses10SecondPeakThroughputWhenUncongestedAndRecentWhenCongested() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
 
         // Phase 1: High-throughput burst at ~8 MB/s (12 frames of 16KB across 25ms)
         var t: TimeInterval = 1.0
@@ -260,7 +251,7 @@ final class SendOrderTests: XCTestCase {
         for fid: UInt32 in 1...12 {
             _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: fid), now: 1.020 + Double(fid) * 0.002)
         }
-        let highRate = flow.peakThroughputBytesPerSec10s(now: 1.1) ?? 0
+        let highRate = flow.linkEstimator.measuredThroughputBytesPerSec ?? 0
         XCTAssertGreaterThan(highRate, 2_000_000)
 
         // Phase 2: Quiet trickle (small frames at low measured rate) at t = 3.0..4.0
@@ -270,7 +261,7 @@ final class SendOrderTests: XCTestCase {
             flow.didSubmitFrame(frameID: fid, wireBytes: 2_000, now: sendT)
             _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: fid), now: sendT + 0.030)
         }
-        let recentLow = flow.measuredThroughputBytesPerSec ?? 0
+        let recentLow = flow.linkEstimator.measuredThroughputBytesPerSec ?? 0
         XCTAssertLessThan(recentLow, highRate * 0.5)
 
         // When NOT congested: pacing bandwidth MUST use the 10s peak (not the quiet low rate!)
@@ -285,14 +276,9 @@ final class SendOrderTests: XCTestCase {
     // MARK: - 30s Typing (3KB every 0.18s, RTT 35~80ms, 0% loss) NEVER Drops Quality
 
     func testTyping30SecondsAtRTT35to80msZeroLossNeverDropsQuality() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40)
-        let qc = CodingQualityController(
-            initialFPS: 60,
-            initialBitrateKbps: 12_000,
-            minBitrateKbps: 1_200,
-            maxBitrateKbps: 12_000,
-            nativeLongEdge: 2360
-        )
+        let estimator = LinkEstimator(defaultInitialRTTMs: 40)
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
+        let qc = CodingQualityController(linkEstimator: estimator)
 
         var now: TimeInterval = 0.0
         var fid: UInt32 = 0
@@ -307,22 +293,11 @@ final class SendOrderTests: XCTestCase {
             XCTAssertEqual(decision, .encodeImmediately)
             flow.didSubmitFrame(frameID: fid, wireBytes: 3_000, now: now)
             let ackTime = now + (rttMs / 1_000.0)
-            let ackRes = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: fid), now: ackTime)
-            if let measuredRTT = ackRes.measuredRTTMs, let sentAt = ackRes.ackedFrameSentAt {
-                qc.recordUDPAck(
-                    rttMs: measuredRTT,
-                    frameSentAt: sentAt,
-                    throughputBytesPerSec: 16_700,
-                    now: ackTime
-                )
-            }
+            _ = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: fid), now: ackTime)
             _ = qc.evaluate(
                 now: ackTime,
-                lossRate1s: 0.0,
                 lossSampleCount1s: 5,
-                deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: ackTime),
-                throughputBytesPerSec: 16_700,
-                isAckStalled: false
+                deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: ackTime)
             )
         }
 
@@ -334,34 +309,35 @@ final class SendOrderTests: XCTestCase {
     /// Loss rate with fewer than 20 frames in last 1s MUST NOT trigger quality reduction,
     /// while >= 20 samples DOES trigger backoff; throughputCongested requires deferredCaptureRatio1s >= 0.30.
     func testLossRateSampleCountGateAndDeferredCaptureRatioGate() {
-        let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
+        let link = LinkEstimator()
+        let qc = CodingQualityController(linkEstimator: link)
 
         // 5 samples in last 1s with 20% loss -> MUST NOT reduce quality!
-        qc.recordUDPAck(rttMs: 40, frameSentAt: 0.96, throughputBytesPerSec: 500_000, now: 1.0)
-        let smallSampleDec = qc.evaluate(now: 1.0, lossRate1s: 0.20, lossSampleCount1s: 5, deferredCaptureRatio1s: 0.0, throughputBytesPerSec: 500_000, isAckStalled: false)
+        link.recordAck(rttMs: 40, bytesPerSec: 500_000, now: 1.0)
+        let smallSampleDec = qc.evaluate(now: 1.0, lossRate1s: 0.20, lossSampleCount1s: 5)
         XCTAssertEqual(smallSampleDec.targetFPS, 60, "최근 1초 표본이 20장 미만이면 손실률로 화질을 낮추면 안 됩니다.")
 
         // Low throughput while deferredCaptureRatio1s < 0.30 (e.g. 0.10) -> MUST NOT trigger throughput congestion!
         for i in 1...10 {
             let t = 1.0 + Double(i) * 0.1
-            qc.recordUDPAck(rttMs: 85, frameSentAt: t - 0.085, throughputBytesPerSec: 100_000, now: t)
-            let d = qc.evaluate(now: t, lossRate1s: 0.0, lossSampleCount1s: 20, deferredCaptureRatio1s: 0.10, throughputBytesPerSec: 100_000, isAckStalled: false)
+            link.recordAck(rttMs: 85, bytesPerSec: 100_000, now: t)
+            let d = qc.evaluate(now: t, deferredCaptureRatio1s: 0.10)
             XCTAssertEqual(d.targetFPS, 60, "대기 칸 밀림 비율이 30% 미만이면 전송량 부족 혼잡으로 오판하면 안 됩니다.")
         }
 
         // Now >= 20 samples with 20% loss -> MUST reduce FPS!
-        let realLossDec = qc.evaluate(now: 2.2, lossRate1s: 0.20, lossSampleCount1s: 25, deferredCaptureRatio1s: 0.0, throughputBytesPerSec: 500_000, isAckStalled: false)
+        let realLossDec = qc.evaluate(now: 2.2, lossRate1s: 0.20, lossSampleCount1s: 25)
         XCTAssertLessThan(realLossDec.targetFPS, 60, "최근 1초 표본이 20장 이상이고 손실률이 5% 이상이면 화질을 낮춰야 합니다.")
     }
 
     // MARK: - Pipeline Restart Uses QualityController Current Values + Single-Flight Coalescer
 
     func testPipelineRestartPreservesQualityControllerValuesAndCoalescesOverlappingRestarts() {
-        let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
+        let qc = CodingQualityController()
         // Drop quality via real loss
         for i in 0..<8 {
             let t = 1.0 + Double(i) * 0.4
-            _ = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5, throughputBytesPerSec: 300_000, isAckStalled: false)
+            _ = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5)
         }
         XCTAssertLessThan(qc.currentFPS, 60)
         XCTAssertLessThan(qc.currentBitrateKbps, 12_000)
@@ -426,7 +402,7 @@ final class SendOrderTests: XCTestCase {
     // MARK: - Recovery Keyframe Skipped While Sending Keyframe + 0.5s Bandwidth Budget
 
     func testRecoveryKeyframeSkippedWhileSendingKeyframeAndBudgetedToHalfSecond() {
-        let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20, ackStallTimeoutSeconds: 1.0) // limit = 4
+        let flow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20), ackStallTimeoutSeconds: 1.0) // limit = 4
         flow.didSubmitFrame(frameID: 1, wireBytes: 50_000, now: 1.0)
         flow.didSubmitFrame(frameID: 2, wireBytes: 50_000, now: 1.02)
         flow.didSubmitFrame(frameID: 3, wireBytes: 50_000, now: 1.04)

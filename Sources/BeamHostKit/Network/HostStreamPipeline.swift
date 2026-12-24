@@ -23,7 +23,6 @@ public final class HostStreamPipeline: @unchecked Sendable {
     private var userConfig: StreamConfig
     private var path: TransportPathKind = .homeWiFi
     private var settling = LinkSettling(startedAt: 0)
-    private var currentFECGroupSize: Int = 8
     private var latestClientLossRate1s: Double = 0
     private var latestClientLossSampleCount1s: Int = 0
 
@@ -37,26 +36,12 @@ public final class HostStreamPipeline: @unchecked Sendable {
     public var onTelemetrySample: (@Sendable (_ bytesSent: Int, _ encodeMs: Double, _ width: Int, _ height: Int) -> Void)?
     public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
-    public init(
-        queueLabel: String = "com.beamdesk.host.media.tx",
-        initialFPS: Int = StreamLimits.maxFPS,
-        initialBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
-        maxBitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps,
-        nativeLongEdge: Int = StreamLimits.codingMaxLongEdge,
-        fecEnabled: Bool = true
-    ) {
+    public init(queueLabel: String = "com.beamdesk.host.media.tx", config: StreamConfig = .codingDefault()) {
         self.mediaSendQueue = DispatchQueue(label: queueLabel, qos: .userInteractive)
-        self.userConfig = StreamConfig(fps: initialFPS, targetBitrateKbps: maxBitrateKbps, fecEnabled: fecEnabled)
+        self.userConfig = config
         self.linkEstimator = LinkEstimator()
-        self.flowController = InFlightFrameController(targetFPS: initialFPS, linkEstimator: linkEstimator)
-        self.qualityController = CodingQualityController(
-            initialFPS: initialFPS,
-            initialBitrateKbps: initialBitrateKbps,
-            maxBitrateKbps: maxBitrateKbps,
-            nativeLongEdge: nativeLongEdge,
-            fecEnabled: fecEnabled,
-            linkEstimator: linkEstimator
-        )
+        self.flowController = InFlightFrameController(targetFPS: config.fps, linkEstimator: linkEstimator)
+        self.qualityController = CodingQualityController(config: config, linkEstimator: linkEstimator)
         self.orderedSendQueue = OrderedVideoSendQueue()
         self.latestFrameAnnouncer = LatestFrameAnnouncer()
         self.sharpener = StaticScreenSharpener()
@@ -72,6 +57,14 @@ public final class HostStreamPipeline: @unchecked Sendable {
 
     public func keyframeBudgetBytes(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         flowController.keyframeBudgetBytes(
+            isCongested: qualityController.isCurrentlyCongested,
+            fallbackKbps: qualityController.currentBitrateKbps,
+            now: now
+        )
+    }
+
+    private func pacingBytesPerSec(now: TimeInterval) -> Double {
+        flowController.pacingBandwidthBytesPerSec(
             isCongested: qualityController.isCurrentlyCongested,
             fallbackKbps: qualityController.currentBitrateKbps,
             now: now
@@ -119,15 +112,9 @@ public final class HostStreamPipeline: @unchecked Sendable {
             let config = limitedConfigLocked
             latestClientLossRate1s = 0
             latestClientLossSampleCount1s = 0
-            currentFECGroupSize = 8
             flowController.reset()
             flowController.updateTargetFPS(config.fps)
-            qualityController.reset(
-                fps: config.fps,
-                bitrateKbps: config.targetBitrateKbps,
-                nativeLongEdge: config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
-                fecEnabled: config.fecEnabled
-            )
+            qualityController.reset(to: config)
             sharpener.reset()
             latestFrameAnnouncer.reset()
         }
@@ -169,11 +156,12 @@ public final class HostStreamPipeline: @unchecked Sendable {
                 return
             }
 
-            let (fecEnabled, fecGroup) = self.stateLock.withLock {
-                (self.qualityController.fecEnabled, self.currentFECGroupSize)
-            }
-            let effectiveFECGroup = frame.isKeyframe ? min(4, fecGroup) : fecGroup
-            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled, fecGroupSize: effectiveFECGroup)
+            let fecGroup = self.qualityController.fecGroupSize
+            let shards = FrameChunker.chunk(
+                frame: frame,
+                fecEnabled: self.qualityController.fecEnabled,
+                fecGroupSize: frame.isKeyframe ? min(4, fecGroup) : fecGroup
+            )
             var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
             prepared.reserveCapacity(shards.count)
             var bytesSent = 0
@@ -191,17 +179,11 @@ public final class HostStreamPipeline: @unchecked Sendable {
             let now = ProcessInfo.processInfo.systemUptime
             self.flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: bytesSent)
 
-            let pacingBps = self.flowController.pacingBandwidthBytesPerSec(
-                isCongested: self.qualityController.isCurrentlyCongested,
-                fallbackKbps: self.qualityController.currentBitrateKbps,
-                now: now
-            )
-
             _ = self.orderedSendQueue.enqueueFrame(
                 frameID: frame.frameID,
                 isKeyframe: frame.isKeyframe,
                 packets: prepared,
-                bandwidthBytesPerSec: pacingBps,
+                bandwidthBytesPerSec: self.pacingBytesPerSec(now: now),
                 now: now
             )
             self.pumpOrderedSendQueueOnMediaQueue()
@@ -232,9 +214,6 @@ public final class HostStreamPipeline: @unchecked Sendable {
     @discardableResult
     public func handleFrameAck(
         _ ack: FrameAckPacket,
-        adaptiveEnabled: Bool,
-        lossRateOverride: Double? = nil,
-        lossSampleCountOverride: Int? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> InFlightFrameController.AckResult {
         let result = flowController.onFrameAck(ack, now: now)
@@ -242,14 +221,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             if result.recoveredFromAckStall {
                 onLog?("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", .info)
             }
-            evaluateAndApplyQuality(
-                adaptiveEnabled: adaptiveEnabled,
-                now: now,
-                lossRateOverride: lossRateOverride,
-                lossSampleCountOverride: lossSampleCountOverride,
-                throughputBytesPerSec: result.measuredThroughputBytesPerSec,
-                isAckStalled: false
-            )
+            evaluateAndApplyQuality(now: now)
             if result.shouldDrainPendingSlot {
                 onDrainPendingSlot?()
             }
@@ -261,58 +233,35 @@ public final class HostStreamPipeline: @unchecked Sendable {
     public func updateClientLossReport(
         lossRate1s: Double,
         sampleCount1s: Int,
-        adaptiveEnabled: Bool,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         stateLock.withLock {
             self.latestClientLossRate1s = lossRate1s
             self.latestClientLossSampleCount1s = sampleCount1s
         }
-        if adaptiveEnabled && sampleCount1s >= 20 && lossRate1s >= 0.05 {
-            evaluateAndApplyQuality(
-                adaptiveEnabled: adaptiveEnabled,
-                now: now,
-                lossRateOverride: lossRate1s,
-                lossSampleCountOverride: sampleCount1s,
-                isAckStalled: false
-            )
+        if sampleCount1s >= 20 && lossRate1s >= 0.05 {
+            evaluateAndApplyQuality(now: now)
         }
     }
 
     /// Single quality-evaluation entry point gathering all inputs for `CodingQualityController.evaluate`.
-    public func evaluateAndApplyQuality(
-        adaptiveEnabled: Bool,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        lossRateOverride: Double? = nil,
-        lossSampleCountOverride: Int? = nil,
-        throughputBytesPerSec: Double? = nil,
-        isAckStalled: Bool = false
-    ) {
-        guard adaptiveEnabled else { return }
-        let (loss1s, lossSamples) = stateLock.withLock {
-            (
-                lossRateOverride ?? self.latestClientLossRate1s,
-                lossSampleCountOverride ?? self.latestClientLossSampleCount1s
-            )
+    private func evaluateAndApplyQuality(now: TimeInterval, isAckStalled: Bool = false) {
+        let (isAdaptive, lossRate1s, lossSampleCount1s) = stateLock.withLock {
+            (userConfig.adaptiveBitrate, latestClientLossRate1s, latestClientLossSampleCount1s)
         }
-        let decision = qualityController.evaluate(
+        guard isAdaptive else { return }
+        onApplyQualityDecision?(qualityController.evaluate(
             now: now,
-            lossRate1s: loss1s,
-            lossSampleCount1s: lossSamples,
+            lossRate1s: lossRate1s,
+            lossSampleCount1s: lossSampleCount1s,
             deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
-            throughputBytesPerSec: throughputBytesPerSec ?? linkEstimator.measuredThroughputBytesPerSec,
             isAckStalled: isAckStalled
-        )
-        stateLock.withLock {
-            self.currentFECGroupSize = decision.fecGroupSize
-        }
-        onApplyQualityDecision?(decision)
+        ))
     }
 
     /// Periodic 50ms host media sweep: latest-frame announcements, ACK-stall recovery keyframe, and static sharpening.
     public func tickMaintenance(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        adaptiveEnabled: Bool,
         enableSharpening: Bool = true
     ) {
         guard canTransmit?() ?? false else { return }
@@ -326,27 +275,16 @@ public final class HostStreamPipeline: @unchecked Sendable {
         let sendingKey = orderedSendQueue.isSendingKeyframe(at: now)
         if flowController.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendingKey) {
             onLog?("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", .warn)
-            evaluateAndApplyQuality(
-                adaptiveEnabled: adaptiveEnabled,
-                now: now,
-                lossRateOverride: 1.0,
-                lossSampleCountOverride: 20,
-                isAckStalled: true
-            )
+            evaluateAndApplyQuality(now: now, isAckStalled: true)
             onRequestRecoveryKeyframe?()
             return
         }
 
         // 3. Progressive static-screen sharpening
         guard enableSharpening, !sendingKey else { return }
-        let bwBps = flowController.pacingBandwidthBytesPerSec(
-            isCongested: qualityController.isCurrentlyCongested,
-            fallbackKbps: qualityController.currentBitrateKbps,
-            now: now
-        )
         if let pass = sharpener.nextPassIfDue(
             now: now,
-            bandwidthBytesPerSec: bwBps,
+            bandwidthBytesPerSec: pacingBytesPerSec(now: now),
             inFlightCount: flowController.inFlightCount
         ) {
             onEmitSharpeningPass?(pass)

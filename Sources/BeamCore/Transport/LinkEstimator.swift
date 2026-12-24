@@ -111,56 +111,6 @@ public final class LinkEstimator: @unchecked Sendable {
         }
     }
 
-    /// Records a standalone ACK observation (used when `CodingQualityController` is driven directly without `InFlightFrameController`).
-    public func recordStandaloneAck(
-        rttMs: Double,
-        frameSentAt: TimeInterval,
-        throughputBytesPerSec: Double? = nil,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) {
-        guard rttMs >= 0 else { return }
-        lock.withLock {
-            if let prev = lastAckReceivedAt,
-               (now - prev) >= StreamLimits.stallGapThresholdSeconds,
-               (now - frameSentAt) >= StreamLimits.stallGapThresholdSeconds {
-                stallEndedAt = now
-            }
-            lastAckReceivedAt = now
-
-            if frameSentAt <= stallEndedAt {
-                return
-            }
-
-            if let bps = throughputBytesPerSec, bps > 0 {
-                measuredThroughputBps = bps
-                throughputWindow10s.append((time: now, bytesPerSec: bps))
-                pruneThroughputLocked(now: now)
-            }
-
-            appendRTTSampleLocked(rttMs: rttMs, now: now)
-            pruneWindowsLocked(now: now)
-        }
-    }
-
-    /// Injects an RTT sample directly (e.g. from handshake RTT or tests).
-    public func recordExternalRTTSample(rttMs: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard rttMs >= 0 else { return }
-        lock.withLock {
-            pruneWindowsLocked(now: now)
-            appendRTTSampleLocked(rttMs: rttMs, now: now)
-        }
-    }
-
-    /// Records a directly observed throughput measurement.
-    public func recordExternalThroughput(bytesPerSec: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard bytesPerSec > 0 else { return }
-        lock.withLock {
-            measuredThroughputBps = bytesPerSec
-            throughputWindow10s.append((time: now, bytesPerSec: bytesPerSec))
-            pruneThroughputLocked(now: now)
-        }
-    }
-
     // MARK: - Read-Only Queries
 
     public var lastAckTime: TimeInterval? {
@@ -173,13 +123,6 @@ public final class LinkEstimator: @unchecked Sendable {
 
     public var measuredThroughputKbps: Double? {
         lock.withLock { measuredThroughputBps.map { ($0 * 8.0) / 1_000.0 } }
-    }
-
-    public func peakThroughputBytesPerSec10s(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
-        lock.withLock {
-            pruneThroughputLocked(now: now)
-            return throughputWindow10s.map(\.bytesPerSec).max() ?? measuredThroughputBps
-        }
     }
 
     /// Lower 10% (p10) RTT over the last 10 seconds, falling back to `defaultInitialRTTMs` before any sample arrives.
@@ -199,16 +142,6 @@ public final class LinkEstimator: @unchecked Sendable {
         }
     }
 
-    /// Median (p50) RTT over the last 10 seconds.
-    public func medianRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
-        lock.withLock {
-            pruneWindowsLocked(now: now)
-            guard !rttWindow10s.isEmpty else { return defaultInitialRTTMs }
-            let sorted = rttWindow10s.map(\.rttMs).sorted()
-            return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.50)
-        }
-    }
-
     /// Lowest RTT, sample count, and time span over the last 1 second (excluding stall-burst packets).
     public func recent1sRTTStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RecentRTTStats {
         lock.withLock {
@@ -224,18 +157,14 @@ public final class LinkEstimator: @unchecked Sendable {
         }
     }
 
-    public func isInPostStallGrace(
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        graceSeconds: TimeInterval = 0.60
-    ) -> Bool {
-        lock.withLock { (now - stallEndedAt) < graceSeconds }
+    /// Packets that piled up during a stall arrive late all at once; that is not congestion.
+    public func isInPostStallGrace(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.withLock { (now - stallEndedAt) < 0.60 }
     }
 
-    public func isRecentlyQueued(
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        withinSeconds: TimeInterval = 1.0
-    ) -> Bool {
-        lock.withLock { (now - lastQueueingObservedAt) <= withinSeconds }
+    /// Whether packets waited in a queue somewhere on the way during the last second.
+    public func isRecentlyQueued(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.withLock { (now - lastQueueingObservedAt) <= 1.0 }
     }
 
     /// Pacing bandwidth for keyframe sharding: uses peak 10s delivery rate on clean links so quiet screens

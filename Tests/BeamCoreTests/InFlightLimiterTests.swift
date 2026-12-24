@@ -13,7 +13,7 @@ final class InFlightLimiterTests: XCTestCase {
         let frameSeq = MonotonicFrameSequence()
         let reassembler = FrameReassembler(maxBufferedFrames: 20)
         let clientAck = ClientAckAccumulator()
-        let hostFlow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
 
         // Simulate 600 frames in an active session (frames 1..600 sent, ACKed through 598; 599 & 600 still in flight)
         for _ in 1...600 {
@@ -79,7 +79,7 @@ final class InFlightLimiterTests: XCTestCase {
     func testStaticScreen5SecondsThenFirstAckAt400msIsNotTreatedAsAckStall() {
         let ctrl = InFlightFrameController(
             targetFPS: 60,
-            defaultInitialRTTMs: 10, // limit = 3
+            linkEstimator: LinkEstimator(defaultInitialRTTMs: 10), // limit = 3
             ackStallTimeoutSeconds: 1.0,
             recoveryKeyframeIntervalSeconds: 1.0
         )
@@ -112,14 +112,15 @@ final class InFlightLimiterTests: XCTestCase {
     /// a: In-flight limit must use 10th-percentile (lower 10%) RTT over last 10s,
     /// NOT median RTT, so self-induced queueing spikes do not inflate the window to 14 frames.
     func testInFlightLimitUsesLower10PercentRTTNotMedian() {
-        let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)
+        let link = LinkEstimator()
+        let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: link)
 
         // 20 low-queue baseline samples at 30ms + 80 queue-inflated samples at 200ms within 10s
         for i in 0..<20 {
-            ctrl.recordRTTSample(rttMs: 30.0, now: 1.0 + Double(i) * 0.02)
+            link.recordAck(rttMs: 30.0, now: 1.0 + Double(i) * 0.02)
         }
         for i in 0..<80 {
-            ctrl.recordRTTSample(rttMs: 200.0, now: 2.0 + Double(i) * 0.02)
+            link.recordAck(rttMs: 200.0, now: 2.0 + Double(i) * 0.02)
         }
 
         // Median is 200ms (limit = 14), whereas lower 10% (p10) is 30ms (limit = ceil(30/16.67)+2 = 4)!
@@ -152,7 +153,7 @@ final class InFlightLimiterTests: XCTestCase {
 
     /// b: In-flight bytes must be capped at `measuredThroughput * (baseRTT + 60ms)` while always allowing >= 2 frames.
     func testInFlightByteCapRestrictsQueueWhileAlwaysAllowingTwoFrames() {
-        let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40) // frameLimit = 5
+        let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 40)) // frameLimit = 5
 
         // Simulate back-to-back frames crossing a 2 Mbps (250 KB/s) link with 40ms base RTT:
         // Each 20 KB frame takes 80ms to cross 2 Mbps -> byte budget ≈ 250_000 * (0.040 + 0.060) = 25,000 bytes.
@@ -166,7 +167,7 @@ final class InFlightLimiterTests: XCTestCase {
         _ = ctrl.onFrameAck(FrameAckPacket(latestProcessedFrameID: 3), now: 0.200)
         _ = ctrl.onFrameAck(FrameAckPacket(latestProcessedFrameID: 4), now: 0.280)
 
-        XCTAssertNotNil(ctrl.measuredThroughputBytesPerSec)
+        XCTAssertNotNil(ctrl.linkEstimator.measuredThroughputBytesPerSec)
         XCTAssertEqual(ctrl.inFlightCount, 0)
 
         // Now send 2 large frames (20 KB each = 40 KB > ~25 KB budget):
@@ -205,7 +206,7 @@ final class InFlightLimiterTests: XCTestCase {
     /// instead of waiting 1s for ACK stall recovery, without polluting RTT/throughput.
     func testPeriodic0_1sAckRetransmitRecoversLostFinalAckWithoutSkewingRTT() {
         let clientAck = ClientAckAccumulator()
-        let hostFlow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
+        let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
 
         // Frame 1 delivered cleanly -> RTT = 20ms
         hostFlow.didSubmitFrame(frameID: 1, wireBytes: 5_000, now: 1.000)
@@ -230,6 +231,6 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertTrue(r2.accepted, "0.1초 재전송 회신으로 유실된 마지막 회신이 즉시 복구되어야 합니다.")
         XCTAssertNil(r2.measuredRTTMs, "재전송 회신은 0.1초 대기 시간이 섞여 있으므로 RTT 샘플에 넣지 않아야 합니다.")
         XCTAssertEqual(hostFlow.inFlightCount, 0)
-        XCTAssertEqual(hostFlow.baseRTTMs(now: 1.160), 20.0, accuracy: 0.5)
+        XCTAssertEqual(hostFlow.linkEstimator.baseRTTMs(now: 1.160), 20.0, accuracy: 0.5)
     }
 }

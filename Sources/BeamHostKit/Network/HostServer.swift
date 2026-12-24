@@ -512,8 +512,7 @@ public final class HostServer: @unchecked Sendable {
         case .frameAck:
             guard streamGate.canSendVideoOverUDP else { return }
             guard let ack = FrameAckPacket.decodeBody(body) else { return }
-            let adaptiveEnabled = stateLock.withLock { self.streamConfig.adaptiveBitrate }
-            let result = mediaPipeline.handleFrameAck(ack, adaptiveEnabled: adaptiveEnabled)
+            let result = mediaPipeline.handleFrameAck(ack)
             if result.accepted {
                 stateLock.withLock {
                     self.telemetry.inFlightFrames = result.inFlightCount
@@ -736,8 +735,7 @@ public final class HostServer: @unchecked Sendable {
             }
             guard self.isStreamWanted else { return }
 
-            let adaptiveEnabled = self.stateLock.withLock { self.streamConfig.adaptiveBitrate }
-            self.mediaPipeline.tickMaintenance(now: now, adaptiveEnabled: adaptiveEnabled)
+            self.mediaPipeline.tickMaintenance(now: now)
         }
         timer.resume()
         stateLock.withLock { noChangeSweepTimer = timer }
