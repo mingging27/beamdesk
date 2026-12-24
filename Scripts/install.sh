@@ -43,19 +43,21 @@ install_mac() {
 
 # Xcode와 짝지어진 iPad의 UDID를 하나 고른다. 지금 닿는 기기가 먼저다.
 find_ipad() {
-    xcrun devicectl list devices --json-output "$LOGS/devices.json" > "$LOGS/devices.log" 2>&1
-    /usr/bin/python3 - "$LOGS/devices.json" << 'PY'
-import json, sys
+    local list="$LOGS/devices.json" index=0 not_reachable=""
+    device() { plutil -extract "result.devices.$index.$1" raw -o - "$list" 2> /dev/null; }
 
-try:
-    devices = json.load(open(sys.argv[1]))["result"]["devices"]
-except (OSError, ValueError, KeyError):
-    devices = []
-ipads = [d for d in devices if d.get("hardwareProperties", {}).get("deviceType") == "iPad"]
-ipads.sort(key=lambda d: d.get("connectionProperties", {}).get("tunnelState") == "unavailable")
-if ipads:
-    print(ipads[0]["hardwareProperties"]["udid"])
-PY
+    xcrun devicectl list devices --json-output "$list" > "$LOGS/devices.log" 2>&1
+    while device identifier > /dev/null; do
+        if [ "$(device hardwareProperties.deviceType)" = "iPad" ]; then
+            if [ "$(device connectionProperties.tunnelState)" != "unavailable" ]; then
+                device hardwareProperties.udid
+                return
+            fi
+            not_reachable="${not_reachable:-$(device hardwareProperties.udid)}"
+        fi
+        index=$((index + 1))
+    done
+    echo "$not_reachable"
 }
 
 install_ipad() {
