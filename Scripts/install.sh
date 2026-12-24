@@ -37,8 +37,15 @@ install_mac() {
     fi
     # 연결이 얼마나 빠르고 고른지 숫자만 적어 둔다(입력 내용, 화면, 주소는 없음). 느릴 때 원인을 찾는 데 쓴다.
     defaults write com.beamdesk.machost connectionLogFolder "$PWD/.build/connection-log"
-    open "dist/BeamDesk Host.app"
-    echo "맥 앱을 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
+    # 앱을 막 끈 뒤에는 macOS가 아직 켜져 있다고 여겨서 열지 못할 때가 있다(-600). 그래서 몇 번 더 해 본다.
+    for _ in $(seq 20); do
+        if open "dist/BeamDesk Host.app" 2> /dev/null; then
+            echo "맥 앱을 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
+            return
+        fi
+        sleep 0.5
+    done
+    echo "맥 앱은 빌드했는데 켜지 못했어요. Finder에서 dist 폴더의 BeamDesk Host를 두 번 눌러 켜 주세요."
 }
 
 # Xcode와 짝지어진 iPad의 UDID를 하나 고른다. 지금 닿는 기기가 먼저다.
