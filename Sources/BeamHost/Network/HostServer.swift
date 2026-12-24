@@ -201,10 +201,21 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: "INFO")
     }
 
-    public func disconnectActiveClient(reason: String = "맥북 호스트에서 연결을 종료했습니다.") {
+    public func disconnectActiveClient(reason: String = "맥에서 연결을 끊었습니다") {
         Task { [weak self] in
-            await self?.disconnectClient(reason: reason)
+            await self?.disconnectActiveClientGracefully(reason: reason, recordManualCooldown: true)
         }
+    }
+
+    /// Sends `.disconnect(reason:)` before closing TCP (waiting up to 0.3s for flush) and applies a 10s
+    /// reconnect cooldown so iPad does not auto-reconnect after an explicit host disconnect or idle timeout.
+    public func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
+        let deviceID = authCoordinator.currentActiveClientID
+        if recordManualCooldown {
+            authCoordinator.recordManualHostDisconnect(deviceID: deviceID)
+        }
+        await sendControlMessageAndWait(.disconnect(reason: reason), timeoutSeconds: 0.3)
+        await disconnectClient(reason: reason)
     }
 
     public func sendLocalClipboard(_ text: String) {
@@ -809,15 +820,12 @@ public final class HostServer: @unchecked Sendable {
                     self.transport.disconnectControl(connectionID: staleConnID)
                 }
 
-                // 0b. Enforce configurable 30-minute idle auto-disconnect (Spec 8.12)
+                // 0b. Enforce configurable 30-minute idle auto-disconnect using the same graceful disconnect path
                 if self.idleDisconnectTracker.shouldDisconnect(now: now) {
                     let mins = self.idleDisconnectTracker.currentPolicy.timeoutMinutes
                     self.idleDisconnectTracker.onSessionDisconnected()
                     self.delegate?.hostServerDidLog("\(mins)분간 입력이 없어 보안을 위해 연결을 자동 종료합니다.", level: "INFO")
-                    self.sendControlMessage(.disconnect(reason: "\(mins)분간 입력이 없어 맥북 호스트가 연결을 종료했습니다."))
-                    Task { [weak self] in
-                        await self?.disconnectClient(reason: "\(mins)분간 무입력 자동 종료")
-                    }
+                    self.disconnectActiveClient(reason: "\(mins)분간 입력이 없어 맥북 호스트가 연결을 종료했습니다.")
                     return
                 }
 
@@ -920,6 +928,37 @@ public final class HostServer: @unchecked Sendable {
 
         if let snapshot {
             delegate?.hostServerTelemetryUpdated(snapshot)
+        }
+    }
+
+    private func sendControlMessageAndWait(_ msg: ControlMessage, timeoutSeconds: Double = 0.3) async {
+        guard let session = authCoordinator.currentSession,
+              let connID = authCoordinator.currentActiveTCPConnID,
+              let inner = try? msg.encodeInner(),
+              let encrypted = try? session.encryptControl(inner) else {
+            return
+        }
+        let packet = OuterPacket(type: .encryptedControl, payload: encrypted)
+        final class OnceResume: @unchecked Sendable {
+            private let lock = NSLock()
+            private var resumed = false
+            func tryResume() -> Bool {
+                lock.withLock {
+                    guard !resumed else { return false }
+                    resumed = true
+                    return true
+                }
+            }
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = OnceResume()
+            let finish: @Sendable () -> Void = {
+                if once.tryResume() {
+                    continuation.resume()
+                }
+            }
+            transport.sendControl(packet, to: connID, completion: finish)
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + max(0.05, timeoutSeconds), execute: finish)
         }
     }
 

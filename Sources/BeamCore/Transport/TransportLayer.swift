@@ -97,9 +97,17 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws
     func stop()
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?)
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?)
     func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?)
     func markControlAuthenticated(connectionID: ObjectIdentifier)
     func disconnectControl(connectionID: ObjectIdentifier?)
+}
+
+public extension HostTransportLayer {
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
+        sendControl(packet, to: connectionID)
+        completion?()
+    }
 }
 
 /// Separated connection-layer abstraction for the iPad Client (TCP control + UDP media).

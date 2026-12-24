@@ -72,4 +72,83 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertNil(host.pairingManager.peekActive())
         XCTAssertEqual(notice, "네트워크가 바뀌었습니다. 다시 페어링하세요")
     }
+
+    // MARK: - S2: Mac manual disconnect sends disconnect reason + 10s reconnect cooldown (network drop still auto-reconnects)
+
+    func testS2ManualDisconnectRejectsAutoReconnectFor10sThenAllowsManualConnectWhileNetworkDropStillReconnects() throws {
+        let key = PairingKeyCodec.generate256BitKey()
+        let host = HostAuthCoordinator(
+            hostID: "mac-s2",
+            registeredDevice: RegisteredDevice(id: "ipad-s2", name: "Owner iPad", authKeyBase64URL: key.base64URL)
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func tryConnect(at date: Date) -> HostAuthCoordinator.ClientHelloOutcome {
+            let client = ClientAuthCoordinator()
+            let hello = client.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered)
+            let conn = DummyConn()
+            let connID = ObjectIdentifier(conn)
+            host.onTCPConnected(connID: connID)
+            return host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID, nowDate: date)
+        }
+
+        // 1. Accidental network drop (NOT manual disconnect): immediate auto-reconnect at +1s MUST succeed!
+        _ = host.clearActiveSession()
+        if case .sendServerHello = tryConnect(at: t0.addingTimeInterval(1.0)) {
+            // OK
+        } else {
+            return XCTFail("네트워크 끊김 직후 자동 재연결은 그대로 허용되어야 합니다.")
+        }
+
+        // 2. Mac-initiated manual disconnect at t0 + 5s:
+        host.recordManualHostDisconnect(deviceID: "ipad-s2", nowDate: t0.addingTimeInterval(5.0))
+        _ = host.clearActiveSession()
+
+        // Within 10s (at +6s and +14.5s): auto-reconnect MUST be rejected with "맥에서 연결을 끊었습니다"!
+        for dt in [6.0, 14.5] {
+            let outcome = tryConnect(at: t0.addingTimeInterval(dt))
+            guard case let .reject(reason, disconnect) = outcome else {
+                return XCTFail("맥에서 직접 끊은 뒤 10초 내(\(dt)s) 자동 재접속은 거절되어야 합니다.")
+            }
+            XCTAssertTrue(disconnect)
+            XCTAssertEqual(reason, "맥에서 연결을 끊었습니다")
+        }
+
+        // 3. After 10s (at +15.1s): user taps [다시 연결] -> MUST succeed (and rate limiter MUST NOT have locked out the user)!
+        let afterCooldown = tryConnect(at: t0.addingTimeInterval(15.1))
+        guard case .sendServerHello = afterCooldown else {
+            return XCTFail("10초가 지난 뒤 사용자가 수동으로 다시 연결하면 성공해야 합니다 (실제: \(afterCooldown)).")
+        }
+
+        // 4. Verify client-side auto-reconnect stops on host rejection/disconnect, but stays active on unexpected network drop
+        final class NoopTransport: ClientTransportLayer, @unchecked Sendable {
+            var onTCPReady: (@Sendable () -> Void)?
+            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
+            var onTCPClosed: (@Sendable (String) -> Void)?
+            var onUDPReady: (@Sendable () -> Void)?
+            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+            var onUDPFailed: (@Sendable (String) -> Void)?
+            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
+            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
+            func startUDP(address: String, port: UInt16) {}
+            func disconnect() {}
+            func sendTCP(_ packet: OuterPacket) {}
+            func sendUDP(_ packet: OuterPacket) {}
+        }
+        final class NoopKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
+            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {}
+            func deleteDeviceKey(for hostID: UUID) {}
+        }
+        let clientCtrl = ClientSecureSessionController(transport: NoopTransport(), keyStore: NoopKeyStore())
+        _ = clientCtrl.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered, authKeyData: key.raw)
+        XCTAssertTrue(clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false))
+        clientCtrl.handleHostRejectionOrDisconnect(reason: "맥에서 연결을 끊었습니다")
+        XCTAssertFalse(
+            clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false),
+            "맥의 연결 종료 또는 거절을 받으면 iPad는 자동 재연결을 멈춰야 합니다."
+        )
+        // Starting a fresh manual connection re-enables auto-reconnect for future unexpected drops
+        _ = clientCtrl.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered, authKeyData: key.raw)
+        XCTAssertTrue(clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false))
+    }
 }

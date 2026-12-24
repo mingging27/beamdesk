@@ -177,11 +177,25 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
+        sendControl(packet, to: connectionID, completion: nil)
+    }
+
+    public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
         let conn: NWConnection? = lock.withLock {
             if let id = connectionID { return tcpConnections[id] }
             return tcpConnections.values.first
         }
-        conn?.send(content: packet.encodeTCPFramed(), completion: .idempotent)
+        guard let conn else {
+            completion?()
+            return
+        }
+        if let completion {
+            conn.send(content: packet.encodeTCPFramed(), completion: .contentProcessed { _ in
+                completion()
+            })
+        } else {
+            conn.send(content: packet.encodeTCPFramed(), completion: .idempotent)
+        }
     }
 
     public func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?) {

@@ -511,6 +511,7 @@ public final class ClientSession: ObservableObject {
             let errText = String(data: pkt.payload, encoding: .utf8) ?? "인증 오류"
             Task { @MainActor in
                 self.authAborted = true
+                self.secureSession.handleHostRejectionOrDisconnect(reason: errText)
                 self.state = .failed(errText)
                 self.disconnect(userInitiated: false)
             }
@@ -598,6 +599,8 @@ public final class ClientSession: ObservableObject {
             showClipboardNotice("맥북 클립보드 동기화됨")
 
         case let .disconnect(reason):
+            authAborted = true
+            secureSession.handleHostRejectionOrDisconnect(reason: reason)
             state = .failed(reason)
             disconnect(userInitiated: false)
 
@@ -920,7 +923,13 @@ public final class ClientSession: ObservableObject {
     }
 
     private func handleConnectionDropped(_ reason: String) {
-        guard !userRequestedDisconnect, !authAborted else { return }
+        guard !userRequestedDisconnect, !authAborted,
+              secureSession.shouldAutoReconnectOnUnexpectedClose(
+                autoReconnectSettingEnabled: autoReconnectEnabled,
+                userRequestedDisconnect: userRequestedDisconnect
+              ) else {
+            return
+        }
         if autoReconnectEnabled, let host = activeHost, reconnectAttempt < 5 {
             reconnectAttempt += 1
             let attempt = reconnectAttempt

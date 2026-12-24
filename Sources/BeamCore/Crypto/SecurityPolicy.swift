@@ -340,6 +340,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     private var activeDeviceName: String?
     private var activePathKind: TransportPathKind = .homeWiFi
     private var maxConcurrentPendingHandshakes: Int = 8
+    private var manualDisconnectCooldowns: [String: Date] = [:]
 
     public init(
         hostID: String,
@@ -444,6 +445,18 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         nowDate: Date = Date(),
         nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> ClientHelloOutcome {
+        // Reject automatic reconnects for 10 seconds after Mac user explicitly disconnected this device
+        let inManualCooldown: Bool = lock.withLock {
+            manualDisconnectCooldowns = manualDisconnectCooldowns.filter { $0.value > nowDate }
+            if let until = manualDisconnectCooldowns[hello.clientDeviceID], nowDate < until {
+                return true
+            }
+            return false
+        }
+        if inManualCooldown {
+            return .reject(reason: "맥에서 연결을 끊었습니다", disconnect: true)
+        }
+
         let rateKey = "\(remoteKey)#\(hello.clientDeviceID)"
         if let remaining = rateLimiter.lockoutRemainingSeconds(for: rateKey, now: nowDate) {
             let secs = Int(ceil(remaining))
@@ -750,6 +763,15 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             return prev
         }
     }
+
+    /// Records a Mac-initiated manual disconnect so auto-reconnect attempts from the same device are rejected for 10s.
+    public func recordManualHostDisconnect(deviceID: String?, nowDate: Date = Date(), cooldownSeconds: TimeInterval = 10.0) {
+        guard let deviceID, !deviceID.isEmpty else { return }
+        lock.withLock {
+            manualDisconnectCooldowns = manualDisconnectCooldowns.filter { $0.value > nowDate }
+            manualDisconnectCooldowns[deviceID] = nowDate.addingTimeInterval(max(1.0, cooldownSeconds))
+        }
+    }
 }
 
 /// Shared iPad-side Step 5 mutual-auth handshake verifier (used directly by `ClientSession` & fake-host attack tests).
@@ -891,6 +913,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     private var authMode: HandshakeAuthMode = .registered
     private var activeAuthKeyData: Data? = nil
     private var e2eeSession: E2EESession? = nil
+    private var autoReconnectSuppressed: Bool = false
 
     public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
         self.transport = transport
@@ -901,6 +924,25 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     public var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
+    public var isAutoReconnectSuppressed: Bool { lock.withLock { autoReconnectSuppressed } }
+
+    /// Called when the host explicitly sends `.disconnect(reason:)` or `.authError` (e.g. "맥에서 연결을 끊었습니다").
+    /// Suppresses automatic reconnects until the user initiates a new connection manually.
+    public func handleHostRejectionOrDisconnect(reason: String) {
+        lock.withLock {
+            self.autoReconnectSuppressed = true
+            self.e2eeSession = nil
+            self.phase = .failedKeepStoredKey(reason)
+        }
+        authCoordinator.reset()
+        transport.disconnect()
+    }
+
+    /// Evaluates whether an unexpected TCP close should trigger automatic reconnect.
+    public func shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: Bool, userRequestedDisconnect: Bool) -> Bool {
+        guard autoReconnectSettingEnabled, !userRequestedDisconnect else { return false }
+        return lock.withLock { !autoReconnectSuppressed }
+    }
 
     /// Starts a fresh v4 mutual-auth handshake over TCP without exposing any plaintext device name.
     @discardableResult
@@ -914,6 +956,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
             self.authMode = authMode
             self.activeAuthKeyData = authKeyData
             self.e2eeSession = nil
+            self.autoReconnectSuppressed = false
             self.phase = .awaitingServerHello
         }
         if let json = try? JSONEncoder().encode(hello) {
