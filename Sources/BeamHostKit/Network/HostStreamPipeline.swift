@@ -109,12 +109,12 @@ public final class HostStreamPipeline: @unchecked Sendable {
             userConfig = config
             self.path = path
             settling = LinkSettling(startedAt: now)
-            let config = limitedConfigLocked
+            let limited = limitedConfigLocked
             latestClientLossRate1s = 0
             latestClientLossSampleCount1s = 0
             flowController.reset()
-            flowController.updateTargetFPS(config.fps)
-            qualityController.reset(to: config)
+            flowController.updateTargetFPS(limited.fps)
+            qualityController.reset(to: limited)
             sharpener.reset()
             latestFrameAnnouncer.reset()
         }
@@ -192,20 +192,14 @@ public final class HostStreamPipeline: @unchecked Sendable {
     }
 
     public func sendAudioPacket(_ packet: AudioFramePacket) {
-        mediaSendQueue.async { [weak self] in
-            guard let self, self.canTransmit?() ?? false,
-                  let session = self.sessionProvider?() else { return }
-            let inner = packet.encodeInner()
-            guard let encrypted = try? session.encryptMedia(inner) else { return }
-            self.sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
-        }
+        sendAheadOfVideo(packet.encodeInner())
     }
 
-    public func sendLatestFrameNotice(_ notice: LatestFrameNoticePacket) {
+    /// Sends something small without waiting for the video frames that are still being paced out.
+    private func sendAheadOfVideo(_ inner: Data) {
         mediaSendQueue.async { [weak self] in
             guard let self, self.canTransmit?() ?? false,
-                  let session = self.sessionProvider?() else { return }
-            guard let encrypted = try? session.encryptMedia(notice.encodeInner()) else { return }
+                  let encrypted = try? self.sessionProvider?()?.encryptMedia(inner) else { return }
             self.sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
         }
     }
@@ -266,9 +260,9 @@ public final class HostStreamPipeline: @unchecked Sendable {
     ) {
         guard canTransmit?() ?? false else { return }
 
-        // 1. Announce latest sent frameID on static screens (bypasses ordered video queue)
+        // 1. Announce latest sent frameID on static screens
         if let notice = latestFrameAnnouncer.nextNoticeIfDue(now: now) {
-            sendLatestFrameNotice(notice)
+            sendAheadOfVideo(notice.encodeInner())
         }
 
         // 2. ACK blackout detection & low-frequency recovery keyframe
