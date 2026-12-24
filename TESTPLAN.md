@@ -93,6 +93,7 @@
 | S5-5 | 다른 Wi-Fi 가짜 호스트 인증 실패 시 저장 키 유지 | **미확인** | 타 Wi-Fi(동일 사설 IP 대역)에서 집 Wi-Fi 먼저 시도 실패 또는 오응답 유도 후 Tailscale로 전환해 진짜 맥 접속 확인 | 인증 실패 시 저장된 Keychain 키가 삭제되지 않고 다음 경로(Tailscale)로 넘어가 진짜 맥에 정상 접속됨 | 5단계 (`ClientAuthCoordinator`, `ClientSession.swift`) |
 | S5-6 | macOS 잠금 화면 원격 해제 불가 확인 (기능 미구현 사유) | **불가 확인됨 (기능 제외)** | macOS 14+ 사용자 공간 `ScreenCaptureKit`은 잠금 화면(`loginwindow`) 캡처 불가, `CGEvent`는 잠금 화면 암호창의 `EnableSecureEventInput`에 의해 차단됨 | 요구사항(8.13)에 따라 "접속 종료 5분 뒤 맥 화면 잠금" 기능은 구현하지 않음(원격 재접속 불가 위험 방지) | 5단계 설계 결정 |
 | S5-7 | 맥 앱 종료 시 입력 해제 및 서버 정리 완료 확인 (S5) | **미확인** | iPad 연결 상태에서 마우스/키를 누른 채 ① 메뉴 막대 [BeamDesk 종료], ② `⌘Q`, ③ 로그아웃을 각각 수행 | 눌린 키·버튼이 맥에 남지 않고 서버 정리(최대 2초)를 마친 뒤 정상 종료됨 | 5.3단계 (`BeamHostApp.swift`, `HostViewModel.swift`, `MenuBarStatusView.swift`) |
+| S5-8 | Keychain 업데이트 우선 저장 및 재페어링 유지 확인 (S6) | **미확인** | 기존 등록 상태에서 iPad를 다시 QR 페어링 → 맥·iPad 양쪽 앱을 완전 종료 후 재실행해 자동 등록 상태 확인 | `SecItemUpdate`로 기존 항목이 덮어씌워지며 앱 재실행 후에도 등록이 풀리지 않음 (실패 시 OSStatus 오류 코드 배너 표시, 키 내용 미노출) | 5.3단계 (`HostKeychainStore.swift`, `SavedHost.swift`, `SecurityPolicy.swift`) |
 
 ---
 

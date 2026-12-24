@@ -102,9 +102,13 @@ public enum KeychainStore {
         SecItemDelete(query as CFDictionary)
     }
 
-    /// Saves a 256-bit persistent device key (base64url) protected by `.userPresence` (Touch ID / iPad passcode) when available.
-    public static func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
-        guard PairingKeyCodec.decode256BitKey(keyBase64URL) != nil else { return }
+    /// Saves a 256-bit persistent device key (base64url) using update-first Keychain persistence (`SecItemUpdate` -> `SecItemAdd` only if missing).
+    /// Protected by `.userPresence` (Touch ID / iPad passcode) when available; returns status code on failure without exposing key material.
+    @discardableResult
+    public static func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+        guard PairingKeyCodec.decode256BitKey(keyBase64URL) != nil else {
+            return .failed(statusCode: errSecParam)
+        }
         let account = deviceKeyAccount(for: hostID)
         let data = Data(keyBase64URL.utf8)
 
@@ -113,31 +117,41 @@ public enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(baseQuery as CFDictionary)
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: data
+        ]
 
-        var attrs = baseQuery
-        attrs[kSecValueData as String] = data
+        return KeychainUpsertPolicy.upsert(
+            update: {
+                SecItemUpdate(baseQuery as CFDictionary, updateAttrs as CFDictionary)
+            },
+            add: {
+                var attrs = baseQuery
+                attrs[kSecValueData as String] = data
 
-        var accessError: Unmanaged<CFError>?
-        if let access = SecAccessControlCreateWithFlags(
-            kCFAllocatorDefault,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            .userPresence,
-            &accessError
-        ) {
-            attrs[kSecAttrAccessControl as String] = access
-        } else {
-            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        }
+                var accessError: Unmanaged<CFError>?
+                if let access = SecAccessControlCreateWithFlags(
+                    kCFAllocatorDefault,
+                    kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                    .userPresence,
+                    &accessError
+                ) {
+                    attrs[kSecAttrAccessControl as String] = access
+                } else {
+                    attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                }
 
-        let status = SecItemAdd(attrs as CFDictionary, nil)
-        if status != errSecSuccess {
-            // Fallback for devices/simulators without passcode enrolled (still gated by LAContext in app)
-            var fallback = baseQuery
-            fallback[kSecValueData as String] = data
-            fallback[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            SecItemAdd(fallback as CFDictionary, nil)
-        }
+                let status = SecItemAdd(attrs as CFDictionary, nil)
+                if status == errSecSuccess {
+                    return errSecSuccess
+                }
+                // Fallback for devices/simulators without passcode enrolled (still gated by LAContext in app)
+                var fallback = baseQuery
+                fallback[kSecValueData as String] = data
+                fallback[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                return SecItemAdd(fallback as CFDictionary, nil)
+            }
+        )
     }
 
     /// Loads the 256-bit persistent key using an already-authenticated `LAContext` (Touch ID / iPad passcode).
@@ -195,6 +209,10 @@ public final class iOSClientKeychainAdapter: ClientDeviceKeyStorage, @unchecked 
     public init() {}
 
     public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
+        _ = KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
+    }
+
+    public func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
         KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
     }
 

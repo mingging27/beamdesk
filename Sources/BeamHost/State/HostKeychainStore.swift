@@ -8,18 +8,27 @@ public enum HostKeychainStore {
     private static let service = "com.beamdesk.host.registeredDevice"
     private static let account = "primary"
 
-    public static func save(_ device: RegisteredDevice) {
-        guard let data = try? JSONEncoder().encode(device) else { return }
+    @discardableResult
+    public static func save(_ device: RegisteredDevice) -> KeychainUpsertResult {
+        guard let data = try? JSONEncoder().encode(device) else {
+            return .failed(statusCode: errSecParam)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(attrs as CFDictionary, nil)
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: data
+        ]
+        var addAttrs = query
+        addAttrs[kSecValueData as String] = data
+        addAttrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        return KeychainUpsertPolicy.upsert(
+            update: { SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary) },
+            add: { SecItemAdd(addAttrs as CFDictionary, nil) }
+        )
     }
 
     public static func load() -> RegisteredDevice? {

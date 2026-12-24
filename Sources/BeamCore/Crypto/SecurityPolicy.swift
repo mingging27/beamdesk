@@ -925,10 +925,62 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
     }
 }
 
+/// Result of an atomic update-first Keychain upsert (`SecItemUpdate`, then `SecItemAdd` ONLY on `errSecItemNotFound`).
+public enum KeychainUpsertResult: Equatable, Sendable {
+    case updated
+    case added
+    case failed(statusCode: Int32)
+
+    public var succeeded: Bool {
+        switch self {
+        case .updated, .added: return true
+        case .failed: return false
+        }
+    }
+
+    public var errorCode: Int32? {
+        if case let .failed(code) = self { return code }
+        return nil
+    }
+}
+
+/// Update-first Keychain persistence helper: avoids deleting existing credentials before saving and reports OSStatus errors without leaking key bytes.
+public enum KeychainUpsertPolicy {
+    public static let successStatus: Int32 = 0           // errSecSuccess
+    public static let itemNotFoundStatus: Int32 = -25300 // errSecItemNotFound
+
+    public static func upsert(
+        update: () -> Int32,
+        add: () -> Int32
+    ) -> KeychainUpsertResult {
+        let updateStatus = update()
+        if updateStatus == successStatus {
+            return .updated
+        }
+        if updateStatus == itemNotFoundStatus {
+            let addStatus = add()
+            return addStatus == successStatus ? .added : .failed(statusCode: addStatus)
+        }
+        return .failed(statusCode: updateStatus)
+    }
+
+    public static func userFacingSaveError(statusCode: Int32) -> String {
+        "Keychain에 접속 키를 저장하지 못했습니다 (오류 코드: \(statusCode)). 다음 실행 시 다시 페어링이 필요할 수 있습니다."
+    }
+}
+
 /// Abstract client-side device key persistence so both iPad `KeychainStore` and `BeamCoreTests` share identical auth-failure invariants.
 public protocol ClientDeviceKeyStorage: AnyObject, Sendable {
     func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID)
+    func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult
     func deleteDeviceKey(for hostID: UUID)
+}
+
+public extension ClientDeviceKeyStorage {
+    func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+        saveDeviceKey(keyBase64URL, for: hostID)
+        return .added
+    }
 }
 
 /// Shared client-side secure handshake & pre-auth send gate used by both iPad `ClientSession` and Step 5 attack tests ([B]#6, #7).
@@ -963,6 +1015,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     private var activeAuthKeyData: Data? = nil
     private var e2eeSession: E2EESession? = nil
     private var autoReconnectSuppressed: Bool = false
+    private var keySaveErrorMessage: String? = nil
 
     public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
         self.transport = transport
@@ -974,6 +1027,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
     public var isAutoReconnectSuppressed: Bool { lock.withLock { autoReconnectSuppressed } }
+    public var lastKeySaveError: String? { lock.withLock { keySaveErrorMessage } }
 
     /// Called when the host explicitly sends `.disconnect(reason:)` or `.authError` (e.g. "맥에서 연결을 끊었습니다").
     /// Suppresses automatic reconnects until the user initiates a new connection manually.
@@ -1067,13 +1121,18 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     @discardableResult
     public func confirmHostInfoAuthenticated(hostID: UUID, grantedDeviceKey: String?) -> Data? {
         var newKeyData: Data? = nil
+        var saveErr: String? = nil
         if let grantedDeviceKey, let decoded = PairingKeyCodec.decode256BitKey(grantedDeviceKey) {
-            keyStore.saveDeviceKey(grantedDeviceKey, for: hostID)
+            let status = keyStore.saveDeviceKeyWithStatus(grantedDeviceKey, for: hostID)
+            if let code = status.errorCode {
+                saveErr = KeychainUpsertPolicy.userFacingSaveError(statusCode: code)
+            }
             newKeyData = decoded
         }
         lock.withLock {
             guard self.e2eeSession != nil else { return }
             self.phase = .authenticated
+            self.keySaveErrorMessage = saveErr
             if let newKeyData {
                 self.activeAuthKeyData = newKeyData
                 self.authMode = .registered

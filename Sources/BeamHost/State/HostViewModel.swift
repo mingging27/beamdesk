@@ -515,7 +515,13 @@ public final class HostViewModel: ObservableObject {
     fileprivate func handleRegisteredDeviceUpdated(_ device: RegisteredDevice?) {
         self.registeredDevice = device
         if let device {
-            HostKeychainStore.save(device)
+            let result = HostKeychainStore.save(device)
+            if let statusCode = result.errorCode {
+                // Record error code ONLY; never log key contents.
+                let message = KeychainUpsertPolicy.userFacingSaveError(statusCode: statusCode)
+                self.lastErrorBanner = message
+                self.appendLog("등록 기기 키 저장 실패 (OSStatus=\(statusCode))", level: "ERROR")
+            }
         } else {
             HostKeychainStore.delete()
         }

@@ -362,4 +362,83 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertFalse(timedOutResult, "시간 초과 시 종료를 무한 대기하지 않고 탈출해야 합니다.")
         XCTAssertLessThan(elapsed, 0.5, "지정한 타임아웃 내에 종료 응답을 반환해야 합니다.")
     }
+
+    // MARK: - S6: Keychain save uses SecItemUpdate first, adds only on errSecItemNotFound, reports status without leaking key
+
+    func testS6KeychainUpsertUpdatesFirstAndSurfacesErrorCodeWithoutLeakingKey() {
+        var addCalls = 0
+        // 1. Existing item -> update succeeds without calling add
+        let updated = KeychainUpsertPolicy.upsert(
+            update: { KeychainUpsertPolicy.successStatus },
+            add: { addCalls += 1; return KeychainUpsertPolicy.successStatus }
+        )
+        XCTAssertEqual(updated, .updated)
+        XCTAssertEqual(addCalls, 0, "기존 항목이 있으면 SecItemUpdate만 호출하고 SecItemAdd는 호출하지 않아야 합니다.")
+
+        // 2. Item not found (-25300) -> falls back to SecItemAdd
+        let added = KeychainUpsertPolicy.upsert(
+            update: { KeychainUpsertPolicy.itemNotFoundStatus },
+            add: { addCalls += 1; return KeychainUpsertPolicy.successStatus }
+        )
+        XCTAssertEqual(added, .added)
+        XCTAssertEqual(addCalls, 1)
+
+        // 3. Update fails with error other than not-found -> returns error code without touching add
+        let updateErr = KeychainUpsertPolicy.upsert(
+            update: { -25308 },
+            add: { addCalls += 1; return KeychainUpsertPolicy.successStatus }
+        )
+        XCTAssertEqual(updateErr, .failed(statusCode: -25308))
+        XCTAssertEqual(addCalls, 1)
+
+        // 4. Add fails -> returns error code
+        let addErr = KeychainUpsertPolicy.upsert(
+            update: { KeychainUpsertPolicy.itemNotFoundStatus },
+            add: { -34018 }
+        )
+        XCTAssertEqual(addErr, .failed(statusCode: -34018))
+
+        // 5. ClientSecureSessionController surfaces Keychain save error to UI without leaking key bytes!
+        final class FailingKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
+            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {}
+            func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+                .failed(statusCode: -34018)
+            }
+            func deleteDeviceKey(for hostID: UUID) {}
+        }
+        final class StubTransport: ClientTransportLayer, @unchecked Sendable {
+            var onTCPReady: (@Sendable () -> Void)?
+            var onTCPPacket: (@Sendable (OuterPacket) -> Void)?
+            var onTCPClosed: (@Sendable (String) -> Void)?
+            var onUDPReady: (@Sendable () -> Void)?
+            var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+            var onUDPFailed: (@Sendable (String) -> Void)?
+            var onBytesTransferred: (@Sendable (Int, Int) -> Void)?
+            func connect(address: String, port: UInt16, timeoutSeconds: Int) {}
+            func startUDP(address: String, port: UInt16) {}
+            func disconnect() {}
+            func sendTCP(_ packet: OuterPacket) {}
+            func sendUDP(_ packet: OuterPacket) {}
+        }
+
+        let host = HostAuthCoordinator(hostID: "mac-s6")
+        let qr = host.pairingManager.beginPairing()
+        let client = ClientSecureSessionController(transport: StubTransport(), keyStore: FailingKeyStore())
+        let conn = DummyConn()
+        let connID = ObjectIdentifier(conn)
+        host.onTCPConnected(connID: connID)
+        let hello = client.beginHandshake(clientDeviceID: "ipad-s6", authMode: .pairing, authKeyData: qr.keyData)
+        guard case let .sendServerHello(sh) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.70", connID: connID),
+              let shData = try? JSONEncoder().encode(sh),
+              case .sentAuthConfirm = client.handleServerHello(shData, clientDeviceName: "iPad") else {
+            return XCTFail("Expected pairing handshake to succeed")
+        }
+        let granted = PairingKeyCodec.generate256BitKey()
+        _ = client.confirmHostInfoAuthenticated(hostID: UUID(), grantedDeviceKey: granted.base64URL)
+        guard let errMsg = client.lastKeySaveError else {
+            return XCTFail("Keychain 저장 실패 시 화면에 알릴 오류 메시지를 남겨야 합니다.")
+        }
+        XCTAssertTrue(errMsg.contains("-34018"), "오류 코드가 메시지에 포함되어야 합니다.")
+        XCTAssertFalse(errMsg.contains(granted.base64URL), "오류 메시지에 실제 키 내용이 절대 포함되면 안 됩니다.")
+    }
 }

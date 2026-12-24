@@ -54,6 +54,27 @@ public struct RemoteSessionView: View {
                     .allowsHitTesting(false)
                 }
 
+                if let alertMsg = session.securityAlertBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.yellow)
+                        Text(alertMsg)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Button {
+                            session.securityAlertBanner = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.red.opacity(0.85), in: Capsule())
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 if let notice = session.clipboardNotice {
                     Label(notice, systemImage: "doc.on.clipboard.fill")
                         .font(.caption.weight(.semibold))

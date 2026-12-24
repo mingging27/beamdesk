@@ -45,6 +45,7 @@ public final class ClientSession: ObservableObject {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
     @Published public var clipboardNotice: String? = nil
+    @Published public var securityAlertBanner: String? = nil
     @Published public private(set) var metalRendererError: String? = nil
 
     public nonisolated let transformState = ViewportTransformState()
@@ -553,8 +554,13 @@ public final class ClientSession: ObservableObject {
                 self.unlockedKeyCache[host.id] = decodedKey
                 self.activeAuthKeyData = decodedKey
                 self.activeAuthMode = .registered
+                self.securityAlertBanner = secureSession.lastKeySaveError
+                if let err = secureSession.lastKeySaveError {
+                    NSLog("[BeamClient] Keychain key save failed: %@", err)
+                }
             } else if let host = activeHost {
                 _ = secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: nil)
+                self.securityAlertBanner = nil
             }
 
             let nativeBounds = UIScreen.main.nativeBounds
