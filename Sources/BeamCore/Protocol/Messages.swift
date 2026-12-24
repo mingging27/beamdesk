@@ -495,6 +495,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case requestKeyframe
     /// Something on the Mac keeps the picture away and its owner can fix it. `nil` means that it is over.
     case hostNotice(String?)
+    /// Something for the person to read once, such as why a key does nothing.
+    case briefNotice(String)
     /// The iPad app went to the background or came back.
     case pauseStream
     case resumeStream

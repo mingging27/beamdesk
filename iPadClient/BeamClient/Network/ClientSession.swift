@@ -32,7 +32,8 @@ public final class ClientSession: ObservableObject {
     @Published public var isAudioMuted: Bool = false {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
-    @Published public var clipboardNotice: String? = nil
+    /// Shown for a few seconds.
+    @Published public private(set) var briefNotice: String?
     @Published public var securityAlertBanner: String? = nil
     /// Why the Mac cannot send a picture right now.
     @Published public private(set) var hostNotice: String? = nil
@@ -77,6 +78,7 @@ public final class ClientSession: ObservableObject {
     private var clientDeviceID: String = ""
     private var autoClipboardSyncEnabled: Bool = true
     private var connectAuthTask: Task<Void, Never>?
+    private var briefNoticeTimer: Task<Void, Never>?
 
     private var mouseMoveSeq: UInt32 = 0
     private var inputIDCounter: UInt32 = 0
@@ -336,7 +338,7 @@ public final class ClientSession: ObservableObject {
             clientDeviceID: clientDeviceID,
             secureSession: connection.secureSession
         ) {
-            showClipboardNotice(notice)
+            showBriefly(notice)
         }
     }
 
@@ -419,6 +421,9 @@ public final class ClientSession: ObservableObject {
         case let .hostNotice(text):
             hostNotice = text
 
+        case let .briefNotice(text):
+            showBriefly(text)
+
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)
 
@@ -429,7 +434,7 @@ public final class ClientSession: ObservableObject {
                 localDeviceID: clientDeviceID,
                 autoSyncEnabled: autoClipboardSyncEnabled
             ) {
-                showClipboardNotice(notice)
+                showBriefly(notice)
             }
 
         case let .pasteResult(id, failure):
@@ -637,11 +642,13 @@ public final class ClientSession: ObservableObject {
         }
     }
 
-    private func showClipboardNotice(_ text: String) {
-        clipboardNotice = text
-        Task {
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if self.clipboardNotice == text { self.clipboardNotice = nil }
+    /// Longer texts stay longer.
+    private func showBriefly(_ text: String) {
+        briefNotice = text
+        briefNoticeTimer?.cancel()
+        briefNoticeTimer = Task {
+            try? await Task.sleep(for: .seconds(max(1.8, Double(text.count) * 0.09)))
+            if !Task.isCancelled { briefNotice = nil }
         }
     }
 }

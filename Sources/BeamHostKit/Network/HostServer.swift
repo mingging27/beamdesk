@@ -110,6 +110,10 @@ public final class HostServer: @unchecked Sendable {
         self.transport = transport
         self.captureEngine = captureEngine
         self.inputInjector = inputInjector
+        inputInjector.onProblem = { [weak self] text in
+            self?.delegate?.hostServerDidLog(text, level: .warn)
+            self?.sendControlMessage(.briefNotice(text))
+        }
         setupMediaPipelineCallbacks()
         setupTransportCallbacks()
     }

@@ -296,4 +296,12 @@ final class ReconnectTests: XCTestCase {
         XCTAssertTrue(rig.messages.contains(.hostNotice(nil)), "화면이 나오면 안내를 지워야 합니다.")
         await rig.tearDown()
     }
+
+    func testTheIPadIsToldWhatAMacSettingKeepsFromWorking() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.input.onProblem?("맥의 한영 전환 단축키가 꺼져 있습니다.")
+        await rig.wait("안내") { rig.messages.contains(.briefNotice("맥의 한영 전환 단축키가 꺼져 있습니다.")) }
+        await rig.tearDown()
+    }
 }

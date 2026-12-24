@@ -96,12 +96,12 @@ public struct RemoteSessionView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                if let notice = session.clipboardNotice {
-                    Label(notice, systemImage: "doc.on.clipboard.fill")
+                if let notice = session.briefNotice {
+                    Label(notice, systemImage: "info.circle.fill")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
