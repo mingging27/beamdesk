@@ -265,7 +265,7 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func refuse(_ connID: ObjectIdentifier, from address: String, _ refusal: LoginRefusal) {
-        delegate?.hostServerDidLog("\(address)의 접속을 거절함: \(refusal.message)", level: .warn)
+        delegate?.hostServerDidLog("\(address)의 접속을 거절함: \(refusal.reason)", level: .warn)
         transport.sendControl(OuterPacket(type: .authError, payload: refusal.encode()), to: connID)
         transport.disconnectControl(connectionID: connID)
     }

@@ -274,7 +274,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                         ?? (packets: [], exceededLimit: false, versionMismatch: nil)
                 }
                 if let mismatch = result.versionMismatch {
-                    self.onLog?("\(BeamWire.versionMismatchUserMessage) (수신 v\(mismatch.received) / 호스트 v\(mismatch.expected))", .error)
+                    self.onLog?("\(address)의 접속을 거절함: \(BeamWire.versionMismatchUserMessage)", .error)
                     self.onProtocolVersionMismatch?()
                     // Reply using the peer's wire version so older clients can also decode and display the mismatch banner.
                     let notice = OuterPacket(type: .authError, payload: Data(BeamWire.versionMismatchUserMessage.utf8))

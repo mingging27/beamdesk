@@ -36,6 +36,18 @@ public enum LoginRefusal: Equatable, Sendable {
         }
     }
 
+    /// For the Mac's log. The same every time, so that somebody who keeps trying does not fill it.
+    public var reason: String {
+        switch self {
+        case .unknownKey: return "맥이 모르는 키"
+        case .tooManyAttempts: return "실패한 시도가 많아 잠겨 있음"
+        case .endedOnMac: return "맥에서 방금 연결을 끊었음"
+        case .declinedOnMac: return "맥에서 승인하지 않음"
+        case .failed: return "로그인을 마치지 못함"
+        }
+    }
+
+    /// For the person at the iPad.
     public var message: String {
         switch self {
         case .unknownKey: return "맥이 모르는 키입니다. QR 코드가 만료됐거나 등록이 해제됐을 수 있으니, 맥에서 QR을 새로 띄워 다시 스캔해 주세요."

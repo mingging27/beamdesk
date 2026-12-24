@@ -20,6 +20,14 @@ final class ActivityLogTests: XCTestCase {
         XCTAssertEqual(log.entries[0].latestAt, start.addingTimeInterval(500.9))
     }
 
+    func testSomebodyWhoIsLockedOutOnlyTakesOneLine() {
+        var log = ActivityLog()
+        for second in 0..<900 {
+            log.add(LoginRefusal.tooManyAttempts(retryAfter: 900 - second).reason, level: .warn, at: start.addingTimeInterval(Double(second)))
+        }
+        XCTAssertEqual(log.entries.map(\.count), [900])
+    }
+
     func testTheSameThingLaterIsANewLine() {
         var log = ActivityLog()
         for (message, seconds) in [("연결됨", 0.0), ("끊김", 10), ("연결됨", 20), ("연결됨", 200)] {
