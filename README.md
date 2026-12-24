@@ -35,10 +35,23 @@ BeamDesk-app/
 │   └── BeamClient/               # SwiftUI, Metal 렌더링, 터치·키보드 입력, 소켓, 클립보드, 프롬프트 입력창
 ├── Tests/BeamCoreTests/          # 단위·통합·가짜 링크 시뮬레이션 자동 테스트
 ├── Scripts/build_mac_app.sh      # dist/BeamDesk Host.app 릴리즈 빌드·서명 스크립트
+├── Scripts/install.sh            # 맥 앱과 iPad 앱을 새로 빌드해서 설치 (업데이트할 때)
 ├── Scripts/check_all.sh          # 테스트 + 맥 빌드 + iPad 빌드 (+ 자체 점검) 한 번에 확인
 ├── ARCHITECTURE.md               # 프레임 흐름, 파일 지도, 핵심 불변 규칙
 └── TESTPLAN.md                   # 실기 검증 체크리스트
 ```
+
+---
+
+## 업데이트할 때
+
+처음 설치한 뒤에는 한 줄이면 됩니다. iPad는 케이블로 연결하거나 같은 Wi-Fi에 두고 잠금을 풀어 두세요.
+
+```bash
+cd ~/.gemini/antigravity/scratch/BeamDesk-app && ./Scripts/install.sh
+```
+
+두 앱을 빌드해서 맥 앱은 새 버전으로 다시 켜고, iPad에는 새 앱을 설치합니다. `./Scripts/install.sh ipad`는 iPad 앱만 다시 설치합니다(무료 계정의 7일을 다시 채울 때).
 
 ---
 
@@ -73,13 +86,14 @@ open "dist/BeamDesk Host.app"
 
 1. Xcode에서 `iPadClient/BeamClient.xcodeproj`를 엽니다.
 2. **BeamClient** 타깃 → **Signing & Capabilities**에서 본인의 `Team`과 고유 `Bundle Identifier`를 설정합니다.
-3. USB-C로 iPad를 연결하고 상단 기기 목록에서 iPad를 선택한 뒤 **Run (`⌘R`)**으로 설치합니다.
+   - `iPadClient/Local.xcconfig` 파일에 `DEVELOPMENT_TEAM = 팀 ID`를 적어 두면 고르지 않아도 됩니다. git에는 올라가지 않습니다.
+3. USB-C로 iPad를 연결하고 상단 기기 목록에서 iPad를 선택한 뒤 **Run (`⌘R`)**으로 설치합니다. 그다음부터는 iPad 홈 화면의 아이콘으로 켭니다.
    - 빌드 스크립트 단계에서 Git 커밋 해시와 빌드 날짜가 자동으로 기록됩니다.
 4. 처음 설치할 때만 필요한 것:
    - iPad **설정 → 개인정보 보호 및 보안 → 개발자 모드**를 켜고 재시동합니다(Xcode에 한 번 연결해야 메뉴가 나타납니다).
    - 앱이 "신뢰할 수 없는 개발자"라며 열리지 않으면 iPad **설정 → 일반 → VPN 및 기기 관리**에서 신뢰합니다.
    - 앱이 로컬 네트워크와 카메라 사용을 물으면 허용합니다.
-   - 무료 Apple 계정으로 설치한 앱은 7일이 지나면 열리지 않습니다. 밖에 나가기 전에 Xcode에서 다시 한번 실행(`⌘R`)해 두세요. 페어링은 유지됩니다.
+   - 무료 Apple 계정으로 설치한 앱은 7일이 지나면 열리지 않습니다. 밖에 나가기 전에 `./Scripts/install.sh ipad`로 다시 설치해 두세요. 페어링은 유지됩니다.
 5. iPad 앱에서 **[QR 스캔]**를 눌러 맥의 QR 코드를 스캔하고, 맥에 뜨는 **기기 승인 팝업**에서 승인합니다.
    - 승인 후 256비트 키가 양쪽 Keychain에 저장됩니다(등록 기기 1대; 새로 페어링하면 기존 키 폐기).
    - 이후 재실행하거나 10분 이상 백그라운드를 떠났다 돌아올 때는 Touch ID/암호로 키를 꺼내 접속합니다.

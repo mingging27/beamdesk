@@ -1,0 +1,80 @@
+#!/bin/bash
+# 맥 앱과 iPad 앱을 새로 빌드해서 설치한다. iPad는 케이블로 연결하거나 같은 Wi-Fi에 두고 잠금을 풀어 둔다.
+# 사용법: ./Scripts/install.sh         (둘 다)
+#         ./Scripts/install.sh mac     (맥 앱만)
+#         ./Scripts/install.sh ipad    (iPad 앱만. 무료 계정으로 설치한 앱의 7일을 다시 채울 때)
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+LOGS=".build/install"
+mkdir -p "$LOGS"
+
+# 한 단계를 돌리고, 실패하면 기록의 끝부분을 보여 주고 멈춘다.
+run() {
+    local title="$1" log="$LOGS/$2.log"
+    shift 2
+    printf '%s ... ' "$title"
+    if "$@" > "$log" 2>&1; then
+        echo "됐어요"
+    else
+        echo "실패했어요"
+        echo
+        grep -E "error:|ERROR:|오류" "$log" | sort -u | head -12
+        echo "--- 기록의 끝 ($log)"
+        tail -n 15 "$log"
+        exit 1
+    fi
+}
+
+install_mac() {
+    run "맥 앱 빌드" mac ./Scripts/build_mac_app.sh
+    if pkill -x BeamHost; then
+        for _ in $(seq 20); do
+            pgrep -x BeamHost > /dev/null || break
+            sleep 0.25
+        done
+        pkill -9 -x BeamHost
+    fi
+    open "dist/BeamDesk Host.app"
+    echo "맥 앱을 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
+}
+
+# Xcode와 짝지어진 iPad의 UDID를 하나 고른다. 지금 닿는 기기가 먼저다.
+find_ipad() {
+    xcrun devicectl list devices --json-output "$LOGS/devices.json" > "$LOGS/devices.log" 2>&1
+    /usr/bin/python3 - "$LOGS/devices.json" << 'PY'
+import json, sys
+
+try:
+    devices = json.load(open(sys.argv[1]))["result"]["devices"]
+except (OSError, ValueError, KeyError):
+    devices = []
+ipads = [d for d in devices if d.get("hardwareProperties", {}).get("deviceType") == "iPad"]
+ipads.sort(key=lambda d: d.get("connectionProperties", {}).get("tunnelState") == "unavailable")
+if ipads:
+    print(ipads[0]["hardwareProperties"]["udid"])
+PY
+}
+
+install_ipad() {
+    local udid
+    udid="$(find_ipad)"
+    if [ -z "$udid" ]; then
+        echo "iPad를 찾지 못했어요. 케이블로 연결하고 잠금을 푼 뒤 다시 해 주세요."
+        exit 1
+    fi
+    run "iPad 앱 빌드" ipad xcodebuild \
+        -project iPadClient/BeamClient.xcodeproj -scheme BeamClient \
+        -destination "id=$udid" -derivedDataPath .build/ipad-derived \
+        -allowProvisioningUpdates build
+    run "iPad에 설치" ipad-install xcrun devicectl device install app \
+        --device "$udid" .build/ipad-derived/Build/Products/Release-iphoneos/BeamDesk.app
+    echo "iPad 홈 화면의 BeamDesk 아이콘을 눌러 켜 주세요."
+}
+
+case "${1:-all}" in
+    all) install_mac && install_ipad ;;
+    mac) install_mac ;;
+    ipad) install_ipad ;;
+    *) sed -n '2,5p' Scripts/install.sh | sed 's/^# //'; exit 1 ;;
+esac

@@ -4,8 +4,16 @@ import AppKit
 final class BeamHostAppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static weak var activeViewModel: HostViewModel?
     private var isTerminating = false
+    private var terminationSignal: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // `Scripts/install.sh` ends the old version with SIGTERM. Quitting properly tells the iPad and releases held keys.
+        signal(SIGTERM, SIG_IGN)
+        let terminationSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        terminationSignal.setEventHandler { NSApp.terminate(nil) }
+        terminationSignal.resume()
+        self.terminationSignal = terminationSignal
+
         // Ensure full GUI app presence in Dock + foreground window even when launched via SwiftPM or Finder
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
