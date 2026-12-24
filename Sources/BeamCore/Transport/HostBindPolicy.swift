@@ -135,4 +135,19 @@ public enum HostBindPolicy {
         }
         return ip
     }
+
+    /// Extracts only the remote IP address from an endpoint string (stripping ephemeral port, brackets, and interface zone).
+    public static func extractRemoteIP(from endpoint: String) -> String {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let closeBracket = trimmed.firstIndex(of: "]") {
+            let inner = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeBracket])
+            return stripInterfaceZone(inner)
+        }
+        // Single colon indicates IPv4:port (whereas multiple colons indicate bare IPv6 without brackets)
+        let colonCount = trimmed.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
+        if colonCount == 1, let colon = trimmed.firstIndex(of: ":") {
+            return stripInterfaceZone(String(trimmed[..<colon]))
+        }
+        return stripInterfaceZone(trimmed)
+    }
 }

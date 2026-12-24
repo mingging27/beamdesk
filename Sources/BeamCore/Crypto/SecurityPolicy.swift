@@ -229,25 +229,34 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
 }
 
 /// Progressive brute-force rate limiter protecting Host authentication.
-/// Blocks repeated invalid attempts from the same endpoint/device (5 failures -> 60s -> 5m -> 15m).
+/// Keys strictly on normalized remote IP (5 failures -> 60s -> 5m -> 15m) and automatically prunes stale records.
 public final class AuthRateLimiter: @unchecked Sendable {
     private struct AttemptRecord {
         var consecutiveFailures: Int = 0
+        var lastFailureAt: Date
         var lockedUntil: Date?
     }
 
     private let lock = NSLock()
     private var records: [String: AttemptRecord] = [:]
     private let maxFailuresBeforeLock: Int
+    private let staleTTLSeconds: TimeInterval
 
-    public init(maxFailuresBeforeLock: Int = 5) {
+    public init(maxFailuresBeforeLock: Int = 5, staleTTLSeconds: TimeInterval = 3600.0) {
         self.maxFailuresBeforeLock = max(1, maxFailuresBeforeLock)
+        self.staleTTLSeconds = max(60.0, staleTTLSeconds)
+    }
+
+    public var trackedEntryCount: Int {
+        lock.withLock { records.count }
     }
 
     /// Returns remaining lockout seconds if blocked, or `nil` if allowed.
     public func lockoutRemainingSeconds(for key: String, now: Date = Date()) -> TimeInterval? {
-        lock.withLock {
-            guard let record = records[key], let until = record.lockedUntil else { return nil }
+        let ipKey = HostBindPolicy.extractRemoteIP(from: key)
+        return lock.withLock {
+            pruneStaleLocked(now: now)
+            guard let record = records[ipKey], let until = record.lockedUntil else { return nil }
             let remaining = until.timeIntervalSince(now)
             return remaining > 0 ? remaining : nil
         }
@@ -256,9 +265,12 @@ public final class AuthRateLimiter: @unchecked Sendable {
     /// Records a failed authentication attempt and returns the new lockout duration if triggered.
     @discardableResult
     public func recordFailure(for key: String, now: Date = Date()) -> TimeInterval? {
-        lock.withLock {
-            var record = records[key] ?? AttemptRecord()
+        let ipKey = HostBindPolicy.extractRemoteIP(from: key)
+        return lock.withLock {
+            pruneStaleLocked(now: now)
+            var record = records[ipKey] ?? AttemptRecord(consecutiveFailures: 0, lastFailureAt: now, lockedUntil: nil)
             record.consecutiveFailures += 1
+            record.lastFailureAt = now
             if record.consecutiveFailures >= maxFailuresBeforeLock {
                 let tier = record.consecutiveFailures - maxFailuresBeforeLock
                 let duration: TimeInterval
@@ -268,23 +280,34 @@ public final class AuthRateLimiter: @unchecked Sendable {
                 default: duration = 900      // 15 minutes
                 }
                 record.lockedUntil = now.addingTimeInterval(duration)
-                records[key] = record
+                records[ipKey] = record
                 return duration
             }
-            records[key] = record
+            records[ipKey] = record
             return nil
         }
     }
 
     public func recordSuccess(for key: String) {
+        let ipKey = HostBindPolicy.extractRemoteIP(from: key)
         lock.withLock {
-            _ = records.removeValue(forKey: key)
+            _ = records.removeValue(forKey: ipKey)
         }
     }
 
     public func resetAll() {
         lock.withLock {
             records.removeAll()
+        }
+    }
+
+    private func pruneStaleLocked(now: Date) {
+        records = records.filter { _, record in
+            if let until = record.lockedUntil, until > now {
+                return true
+            }
+            let referenceDate = record.lockedUntil ?? record.lastFailureAt
+            return now.timeIntervalSince(referenceDate) < staleTTLSeconds
         }
     }
 }
@@ -480,7 +503,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             return .reject(reason: "맥에서 연결을 끊었습니다", disconnect: true)
         }
 
-        let rateKey = "\(remoteKey)#\(hello.clientDeviceID)"
+        // Rate-limit strictly by remote IP (ignoring changing ephemeral port and attacker-supplied clientDeviceID)
+        let rateKey = HostBindPolicy.extractRemoteIP(from: remoteKey)
         if let remaining = rateLimiter.lockoutRemainingSeconds(for: rateKey, now: nowDate) {
             let secs = Int(ceil(remaining))
             return .reject(reason: "보안 잠금 중입니다. \(secs)초 후 다시 시도하세요.", disconnect: true)

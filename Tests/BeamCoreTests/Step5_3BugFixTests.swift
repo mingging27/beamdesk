@@ -441,4 +441,62 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertTrue(errMsg.contains("-34018"), "오류 코드가 메시지에 포함되어야 합니다.")
         XCTAssertFalse(errMsg.contains(granted.base64URL), "오류 메시지에 실제 키 내용이 절대 포함되면 안 됩니다.")
     }
+
+    // MARK: - S7: Auth rate limit keys strictly on remote IP (ignores changing port & clientDeviceID) and prunes stale records
+
+    func testS7AuthRateLimiterAccumulatesByIPOnlyAcrossChangingPortsAndDeviceIDsAndPrunesStaleEntries() {
+        let validKey = PairingKeyCodec.generate256BitKey()
+        let host = HostAuthCoordinator(
+            hostID: "mac-s7",
+            registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: validKey.base64URL)
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Attacker connects 5 times from the SAME IP with DIFFERENT ephemeral ports and DIFFERENT clientDeviceIDs
+        for attempt in 0..<5 {
+            let conn = DummyConn()
+            let connID = ObjectIdentifier(conn)
+            host.onTCPConnected(connID: connID)
+            let client = ClientAuthCoordinator()
+            let hello = client.beginHandshake(clientDeviceID: "attacker-\(attempt)", authMode: .registered)
+            let out = host.handleClientHello(
+                hello,
+                pathKind: .homeWiFi,
+                remoteKey: "192.168.0.200:\(50_000 + attempt)",
+                connID: connID,
+                nowDate: t0.addingTimeInterval(Double(attempt))
+            )
+            guard case .reject = out else {
+                return XCTFail("잘못된 기기 시도 \(attempt)는 거절되어야 합니다.")
+            }
+        }
+
+        // 6th attempt from the SAME IP (even with yet another port & even guessing the real owner's deviceID) MUST be locked out!
+        let sixthConn = DummyConn()
+        let sixthID = ObjectIdentifier(sixthConn)
+        host.onTCPConnected(connID: sixthID)
+        let client6 = ClientAuthCoordinator()
+        let hello6 = client6.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered)
+        let lockedOut = host.handleClientHello(
+            hello6,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.200:59999",
+            connID: sixthID,
+            nowDate: t0.addingTimeInterval(10.0)
+        )
+        guard case let .reject(reason, _) = lockedOut else {
+            return XCTFail("같은 IP에서 포트·기기 ID를 바꿔 5회 실패하면 6번째는 보안 잠금으로 차단되어야 합니다.")
+        }
+        XCTAssertTrue(reason.contains("보안 잠금"), "보안 잠금 메시지가 반환되어야 합니다 (실제: \(reason)).")
+
+        // Stale records MUST be pruned when old enough (e.g. > 1 hour after lockout expiry)
+        let limiter = AuthRateLimiter(maxFailuresBeforeLock: 5)
+        for i in 0..<20 {
+            _ = limiter.recordFailure(for: "10.0.0.\(i)", now: t0)
+        }
+        XCTAssertEqual(limiter.trackedEntryCount, 20)
+        // Advance 2 hours and trigger prune via lookup/failure on a new IP
+        _ = limiter.lockoutRemainingSeconds(for: "10.0.1.1", now: t0.addingTimeInterval(7_200))
+        XCTAssertEqual(limiter.trackedEntryCount, 0, "오래된 인증 실패 기록은 자동으로 정리되어야 합니다.")
+    }
 }

@@ -234,7 +234,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
 
     private func handleIncomingTCP(_ conn: NWConnection, boundIP: String, boundKind: TransportPathKind) {
         let connID = ObjectIdentifier(conn)
-        let remoteDesc = "\(conn.endpoint)"
+        let remoteDesc: String = {
+            if case let .hostPort(host, _) = conn.endpoint {
+                return HostBindPolicy.stripInterfaceZone("\(host)")
+            }
+            return HostBindPolicy.extractRemoteIP(from: "\(conn.endpoint)")
+        }()
 
         lock.withLock {
             tcpConnections[connID] = conn
