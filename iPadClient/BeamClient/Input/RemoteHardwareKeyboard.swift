@@ -109,9 +109,10 @@ extension RemoteInputSurfaceView {
     /// Sends 0.1s `keyHoldKeepAlive` heartbeats on `.common` RunLoop mode so scrolling/tracking never stalls Mac-side key repeat.
     private func ensureKeyKeepAliveTimerRunning() {
         guard keyKeepAliveTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
             // The timer runs on the main run loop, so this closure is already on the main actor.
-            MainActor.assumeIsolated { self?.sendKeyHoldKeepAlives() }
+            MainActor.assumeIsolated { self.sendKeyHoldKeepAlives() }
         }
         RunLoop.main.add(timer, forMode: .common)
         keyKeepAliveTimer = timer

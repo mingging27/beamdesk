@@ -117,10 +117,6 @@ final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        keyKeepAliveTimer?.invalidate()
-    }
-
     func attach(to session: ClientSession) {
         self.session = session
         session.onBeforeNonTextInput = { [weak self] in

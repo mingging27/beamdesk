@@ -7,6 +7,7 @@ public enum HostPairingLifecycle {
 
     static let networkChangedNotice = "네트워크가 바뀌었습니다. 다시 페어링하세요"
 
+    @MainActor
     public static func startPairing(
         isServerRunning: () -> Bool,
         startServer: () async throws -> Void,

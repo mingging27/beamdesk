@@ -4,7 +4,7 @@ import BeamCore
 /// Writes how each connection did to a file, one line of JSON per report of the iPad, for whoever works on the app. Off
 /// unless a folder is named, which `Scripts/install.sh` does. Contains numbers only: no input, no picture, no address.
 public final class ConnectionLog: @unchecked Sendable {
-    public struct Entry: Encodable {
+    public struct Entry: Encodable, Sendable {
         var at = Date()
         var macVersion = BeamBuildInfo.gitCommit
         let path: TransportPathKind
