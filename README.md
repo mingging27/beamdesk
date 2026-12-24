@@ -11,7 +11,7 @@ VS Code 코딩과 터미널 기반 AI 에이전트 작업에서 클릭·타이�
 - **네이티브 미디어 파이프라인**: macOS `ScreenCaptureKit`(NV12) → Apple Silicon `VideoToolbox` HEVC 하드웨어 인코딩 → **UDP 전용** 영상 전송(XOR-FEC) → iPad `VideoToolbox` 하드웨어 디코딩 → Metal(`Shaders.metal`) 60Hz 즉시 렌더링
 - **지연 비누적 흐름 제어**: 프레임별 누적 UDP 회신(ACK), `LinkEstimator` 기반 전송 중 프레임·바이트 한도, 한도 초과 시 인코딩 전 최신 1장 대기 칸 덮어쓰기, 순서 보장 전송 대기열(`OrderedVideoSendQueue`)
 - **코딩 중심 화질 제어**: iPad Air 4 해상도 맞춤(긴 변 최대 2360px, 비율 유지·확대 없음, 60fps, 12Mbps, 기본 무음), 혼잡 시 `FPS(최저 15) → 비트레이트 → 해상도(긴 변 최저 1920)` 순으로 하향, 정지 화면 점진 선명화
-- **개인용 상호 인증 보안**: 표준 [Noise](https://noiseprotocol.org) 프로토콜(`NNpsk0`, X25519·AES-256-GCM·SHA-256) 종단간 암호화, 256비트 1회용 2분 QR 페어링 + 맥 승인 팝업(등록 기기 1대), 양쪽 Keychain 저장, iPad Touch ID/암호 잠금(10분 경과 시 재확인), 집 Wi-Fi 직접 연결(타 Wi-Fi 이동 시 자동 해제) 및 Tailscale(`100.x.y.z`) 지원
+- **개인용 상호 인증 보안**: 표준 [Noise](https://noiseprotocol.org) 프로토콜(`NNpsk0`, X25519·AES-256-GCM·SHA-256) 종단간 암호화, 256비트 1회용 2분 QR 페어링 + 맥 승인 팝업(등록 기기 1대), 양쪽 Keychain 저장, iPad Touch ID/암호 잠금(10분 경과 시 재확인), 집 Wi-Fi 직접 연결(타 Wi-Fi 이동 시 자동 해제) 및 Tailscale(`100.x.y.z`) 지원. 자세한 내용은 [SECURITY.md](SECURITY.md)
 - **밖에서 쓰기**: 집 Wi-Fi ↔ 핫스팟 전환 뒤 3초 안에 자동 재연결(그동안 마지막 화면 유지), 0.1초 신호로 끊김을 바로 알아챔, Tailscale에서는 15fps·3Mbps로 시작해 안정되면 30fps·8Mbps까지 올림(맥과 iPad에서 선택)
 - **프롬프트 입력창**: 여러 줄을 iPad에서 다 쓴 뒤 맥의 커서 위치에 한 번에 붙여넣음. 맥이 넣었다고 답해야 쓴 글이 사라지고, 맥 클립보드는 원래대로 되돌림
 - **코딩 조작감**: 더블탭 대기 없는 즉시 싱글탭, 손가락 아래 창이 1:1로 따라오는 관성 스크롤, 로컬 GPU 핀치 줌·2손가락 이동(설정에서 켰을 때), 클릭·키·드래그 순서 보장, 화면 키보드 한글 조합 보호, 외장 키보드 맥 측 키 반복(0.3초 무신호 자동 정지), 코딩 단축키 및 특수키 바(`Spotlight` 포함), 수동 클립보드 전송 및 맥 비밀번호 관리자 항목 자동 제외
@@ -38,6 +38,7 @@ BeamDesk-app/
 ├── Scripts/install.sh            # 맥 앱과 iPad 앱을 새로 빌드해서 설치 (업데이트할 때)
 ├── Scripts/check_all.sh          # 테스트 + 맥 빌드 + iPad 빌드 (+ 자체 점검) 한 번에 확인
 ├── ARCHITECTURE.md               # 프레임 흐름, 파일 지도, 핵심 불변 규칙
+├── SECURITY.md                   # 누구를 어떻게 막는지, 못 막는 것, iPad를 잃어버렸을 때
 └── TESTPLAN.md                   # 실기 검증 체크리스트
 ```
 

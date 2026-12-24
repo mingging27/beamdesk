@@ -104,7 +104,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
    - 드래그 중에는 이동에도 번호를 매긴다(`InputRoutePolicy`). 순서가 뒤집히면 드래그 시작점이 밀리거나 선택 도중 뗌이 먼저 처리된다. 시작 좌표는 손가락이 처음 닿은 지점(`DragStartAnchor`)을 쓴다.
    - TCP로만 가는 것(클립보드, 프롬프트) 다음에 오는 입력은 앞지르지 않게 한다(`InputSender.holdBehindTCP`). 안 그러면 ⌘V가 옛 클립보드를 붙여 넣는다.
 
-5. **상호 인증이 끝나기 전에는 아무 상태도 바꾸지 않는다**
+5. **상호 인증이 끝나기 전에는 아무 상태도 바꾸지 않는다** ([SECURITY.md](SECURITY.md))
    - 미인증 접속이 지금 접속(`HostAuthCoordinator`의 `active`), 영상을 보내는 UDP 주소, 등록 기기 키를 건드리면, 같은 네트워크의 다른 기기가 기존 화면을 끊거나 세션을 가로챌 수 있다.
    - 인증 전 수신은 4KB·5초로 제한하고 기기 이름 등 평문 정보를 노출하지 않으며, 양쪽이 키를 가졌다는 확인(`NoiseHandshake`)과(페어링 시) 맥 승인까지 끝난 뒤에만 활성 세션과 키를 교체한다.
    - 로그인한 뒤의 제어 메시지에는 번호가 없고 양쪽이 센다. 그래서 암호화한 순서대로, 그 세션의 연결로만 보내야 한다(`SerializedControlSender`, `ClientSecureSessionController.sendControl`). 하나라도 빠지거나 바뀌면 그 뒤를 읽을 수 없으므로 받는 쪽이 연결을 닫는다.
