@@ -2,22 +2,11 @@ import Foundation
 import CryptoKit
 import Security
 
-public enum BeamCryptoError: Error, LocalizedError, Equatable {
-    case invalidKeyLength
-    case authenticationFailed
+/// Why a received packet was thrown away. Nobody is told, because anyone on the network can send such packets.
+public enum BeamCryptoError: Error, Equatable {
     case invalidCiphertext
     case replayDetected
     case decryptFailed
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidKeyLength: return "암호화 키 형식이 올바르지 않습니다."
-        case .authenticationFailed: return "256비트 페어링 키 또는 등록 기기 인증에 실패했습니다."
-        case .invalidCiphertext: return "손상된 암호화 패킷입니다."
-        case .replayDetected: return "중복/재전송 공격 패킷이 차단되었습니다."
-        case .decryptFailed: return "패킷 복호화에 실패했습니다."
-        }
-    }
 }
 
 public enum E2EEChannel: UInt32, Sendable {
@@ -163,7 +152,6 @@ public final class E2EESession: @unchecked Sendable {
         case client
     }
 
-    private let role: Role
     private let txControlKey: SymmetricKey
     private let rxControlKey: SymmetricKey
     private let txMediaKey: SymmetricKey
@@ -187,8 +175,6 @@ public final class E2EESession: @unchecked Sendable {
     private var rxMediaWindow = ReplayWindow()
 
     public init(role: Role, sharedSecret: SharedSecret, transcriptSalt: Data) {
-        self.role = role
-
         let h2cControl = sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: transcriptSalt,

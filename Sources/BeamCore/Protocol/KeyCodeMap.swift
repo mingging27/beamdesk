@@ -29,8 +29,6 @@ public enum KeyCodeMap {
     public static let macKeyC: UInt16 = 0x08
     public static let macKeyV: UInt16 = 0x09
     public static let macKeyZ: UInt16 = 0x06
-    public static let macKeyA: UInt16 = 0x00
-    public static let macKeyQ: UInt16 = 0x0C
     public static let macKeyW: UInt16 = 0x0D
     public static let macKeyP: UInt16 = 0x23
     public static let macKeyS: UInt16 = 0x01

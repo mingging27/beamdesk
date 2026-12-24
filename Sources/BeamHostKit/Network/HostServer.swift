@@ -23,21 +23,18 @@ public struct PendingPairingRequest: Identifiable, Sendable {
     public let connectionID: ObjectIdentifier
     public let clientDeviceID: String
     public let clientDeviceName: String
-    public let remoteAddress: String
     private let resolver: OnceResolver
 
     public init(
         connectionID: ObjectIdentifier,
         clientDeviceID: String,
         clientDeviceName: String,
-        remoteAddress: String,
         continuation: CheckedContinuation<Bool, Never>
     ) {
         self.id = UUID()
         self.connectionID = connectionID
         self.clientDeviceID = clientDeviceID
         self.clientDeviceName = clientDeviceName
-        self.remoteAddress = remoteAddress
         self.resolver = OnceResolver(continuation)
     }
 
@@ -48,14 +45,14 @@ public struct PendingPairingRequest: Identifiable, Sendable {
 
 public protocol HostServerDelegate: AnyObject, Sendable {
     func hostServerDidLog(_ message: String, level: BeamLogLevel)
-    func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind)
+    func hostServerClientConnected(deviceName: String)
     func hostServerClientDisconnected(reason: String)
     func hostServerTelemetryUpdated(_ telemetry: StreamTelemetry)
     func hostServerDidUpdateConfig(_ config: StreamConfig)
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String)
     func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?)
     func hostServerPairingSessionConsumed()
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool
+    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String)
     func hostServerDidEncounterVersionMismatch(_ message: String)
 }
@@ -94,12 +91,12 @@ public final class HostServer: @unchecked Sendable {
     private var hasSentCaptureNotice = false
     private var noChangeSweepTimer: DispatchSourceTimer?
 
-    private var hostID: String
-    private var hostName: String
+    private let hostID: String
+    private let hostName: String
     internal var streamConfig: StreamConfig = StreamConfig.codingDefault()
     internal var clientPixelSize: (width: Int, height: Int) = (
-        CodingResolutionCalculator.defaultClientWidthPx,
-        CodingResolutionCalculator.defaultClientHeightPx
+        StreamLimits.defaultClientWidthPx,
+        StreamLimits.defaultClientHeightPx
     )
     private var availableDisplays: [DisplayInfo] = []
     private var listenPort: UInt16 = BeamWire.defaultDirectPort
@@ -365,8 +362,7 @@ public final class HostServer: @unchecked Sendable {
                 let approved = await self.delegate?.hostServerRequestManualApproval(
                     connectionID: verified.connID,
                     deviceID: verified.clientDeviceID,
-                    deviceName: verified.clientDeviceName,
-                    remoteAddress: verified.remoteKey
+                    deviceName: verified.clientDeviceName
                 ) ?? false
                 await self.finalizeAuthenticatedConnection(verified, approved: approved)
             }
@@ -434,7 +430,6 @@ public final class HostServer: @unchecked Sendable {
         let cfg = stateLock.withLock { () -> StreamConfig in
             telemetry = StreamTelemetry()
             telemetry.pathKind = pathKind
-            telemetry.transportMode = "\(pathKind.rawValue) · UDP 확인 대기"
             return streamConfig
         }
         inputInjector.releaseAllAndReset()
@@ -488,21 +483,16 @@ public final class HostServer: @unchecked Sendable {
             }
 
             let becameVerified = sessionLock.withLock {
-                authCoordinator.bindVerifiedUDP(connectionID: udpID, pathKind: pathKind, expectedSession: session)
-                    && streamGate.markUDPVerified(path: pathKind)
+                authCoordinator.bindVerifiedUDP(connectionID: udpID, expectedSession: session)
+                    && streamGate.markUDPVerified()
             }
             guard becameVerified else { return }
             stateLock.withLock {
                 self.presence = ClientPresence(at: ProcessInfo.processInfo.systemUptime)
                 self.telemetry.pathKind = pathKind
-                self.telemetry.transportMode = "\(pathKind.rawValue) · UDP E2EE"
             }
             delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: .success)
-            delegate?.hostServerClientConnected(
-                deviceID: authCoordinator.currentActiveClientID ?? "",
-                deviceName: authCoordinator.currentActiveClientName ?? "iPad",
-                pathKind: pathKind
-            )
+            delegate?.hostServerClientConnected(deviceName: authCoordinator.currentActiveClientName ?? "iPad")
             refreshCapture()
 
         case .linkPing:

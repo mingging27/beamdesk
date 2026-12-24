@@ -4,57 +4,38 @@ import Foundation
 /// - Video streaming cannot start until encrypted UDP path probe is verified.
 /// - Never falls back to sending video over TCP.
 public final class HostStreamGate: @unchecked Sendable {
-    public enum State: Equatable, Sendable {
+    private enum State {
         case idle
-        case authenticatedAwaitingUDP
-        case udpVerifiedStreaming(path: TransportPathKind)
+        case awaitingUDP
+        case streaming
     }
 
     private let lock = NSLock()
-    private var _state: State = .idle
+    private var state: State = .idle
 
     public init() {}
 
-    public var state: State {
-        lock.withLock { _state }
-    }
-
     public var canSendVideoOverUDP: Bool {
-        lock.withLock {
-            if case .udpVerifiedStreaming = _state { return true }
-            return false
-        }
+        lock.withLock { state == .streaming }
     }
 
     public func markAuthenticatedAwaitingUDP() {
-        lock.withLock {
-            _state = .authenticatedAwaitingUDP
-        }
+        lock.withLock { state = .awaitingUDP }
     }
 
-    /// Marks UDP path verified after decrypting a valid `.udpPathProbe` with the active E2EE session.
-    /// Returns `true` on the transition from awaiting -> verified (triggering capture start once).
+    /// Call after a `.udpPathProbe` could be decrypted with the active session.
+    /// Returns `true` only the first time after a login, which is when the capture has to start.
     @discardableResult
-    public func markUDPVerified(path: TransportPathKind) -> Bool {
+    public func markUDPVerified() -> Bool {
         lock.withLock {
-            let wasAlreadyVerified: Bool
-            if case .udpVerifiedStreaming = _state {
-                wasAlreadyVerified = true
-            } else {
-                wasAlreadyVerified = false
-            }
-            guard _state == .authenticatedAwaitingUDP || wasAlreadyVerified else {
-                return false
-            }
-            _state = .udpVerifiedStreaming(path: path)
-            return !wasAlreadyVerified
+            guard state == .awaitingUDP else { return false }
+            state = .streaming
+            return true
         }
     }
 
     public func reset() {
-        lock.withLock {
-            _state = .idle
-        }
+        lock.withLock { state = .idle }
     }
 }
 

@@ -20,13 +20,10 @@ public final class HostViewModel: ObservableObject {
     // Server & Session State
     @Published public var isServerRunning: Bool = false
     @Published public var connectedClientName: String? = nil
-    @Published public var connectedClientID: String? = nil
-    @Published public var connectedPathKind: TransportPathKind? = nil
     @Published public var telemetry: StreamTelemetry = StreamTelemetry()
 
     // Rolling Telemetry History
     @Published public var rttHistory: [Double] = []
-    @Published public var fpsHistory: [Double] = []
     @Published public var bitrateHistory: [Double] = []
 
     // Permissions & Hardware
@@ -339,8 +336,6 @@ public final class HostViewModel: ObservableObject {
             await server.stop(sayingGoodbye: "맥에서 BeamDesk 접속 허용을 껐습니다.")
             self.isServerRunning = false
             self.connectedClientName = nil
-            self.connectedClientID = nil
-            self.connectedPathKind = nil
         }
     }
 
@@ -363,8 +358,6 @@ public final class HostViewModel: ObservableObject {
         }
         self.isServerRunning = false
         self.connectedClientName = nil
-        self.connectedClientID = nil
-        self.connectedPathKind = nil
     }
 
     private func restartServerWithCurrentPolicy() {
@@ -546,28 +539,21 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
-    fileprivate func handleClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind) {
-        connectedClientID = deviceID
+    fileprivate func handleClientConnected(deviceName: String) {
         connectedClientName = deviceName
-        connectedPathKind = pathKind
         rttHistory.removeAll()
-        fpsHistory.removeAll()
         bitrateHistory.removeAll()
     }
 
     fileprivate func handleClientDisconnected(reason: String) {
-        connectedClientID = nil
         connectedClientName = nil
-        connectedPathKind = nil
         telemetry = StreamTelemetry()
         appendLog("클라이언트 연결 종료: \(reason)", level: .info)
     }
 
     fileprivate func handleTelemetry(_ t: StreamTelemetry) {
         telemetry = t
-        connectedPathKind = t.pathKind
         appendMetric(&rttHistory, value: t.rttMs)
-        appendMetric(&fpsHistory, value: t.fps)
         appendMetric(&bitrateHistory, value: t.bitrateMbps)
     }
 
@@ -605,7 +591,7 @@ public final class HostViewModel: ObservableObject {
         qrCodeImage = nil
     }
 
-    fileprivate func requestApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
+    fileprivate func requestApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         if let existing = pendingApproval {
             approvalTimeoutTask?.cancel()
@@ -618,7 +604,6 @@ public final class HostViewModel: ObservableObject {
                 connectionID: connectionID,
                 clientDeviceID: deviceID,
                 clientDeviceName: deviceName,
-                remoteAddress: remoteAddress,
                 continuation: continuation
             )
             self.pendingApproval = req
@@ -683,9 +668,9 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind) {
+    func hostServerClientConnected(deviceName: String) {
         Task { @MainActor [weak self] in
-            self?.viewModel?.handleClientConnected(deviceID: deviceID, deviceName: deviceName, pathKind: pathKind)
+            self?.viewModel?.handleClientConnected(deviceName: deviceName)
         }
     }
 
@@ -725,10 +710,10 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
+    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
         await MainActor.run { [weak self] in
             self?.viewModel
-        }?.requestApproval(connectionID: connectionID, deviceID: deviceID, deviceName: deviceName, remoteAddress: remoteAddress) ?? false
+        }?.requestApproval(connectionID: connectionID, deviceID: deviceID, deviceName: deviceName) ?? false
     }
 
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {

@@ -23,9 +23,6 @@ public final class InFlightFrameController: @unchecked Sendable {
         public let measuredThroughputBytesPerSec: Double?
         public let shouldDrainPendingSlot: Bool
         public let inFlightCount: Int
-        public let inFlightBytes: Int
-        public let inFlightLimit: Int
-        public let inFlightByteLimit: Int?
         public let recoveredFromAckStall: Bool
 
         public init(
@@ -35,9 +32,6 @@ public final class InFlightFrameController: @unchecked Sendable {
             measuredThroughputBytesPerSec: Double?,
             shouldDrainPendingSlot: Bool,
             inFlightCount: Int,
-            inFlightBytes: Int,
-            inFlightLimit: Int,
-            inFlightByteLimit: Int?,
             recoveredFromAckStall: Bool
         ) {
             self.accepted = accepted
@@ -46,9 +40,6 @@ public final class InFlightFrameController: @unchecked Sendable {
             self.measuredThroughputBytesPerSec = measuredThroughputBytesPerSec
             self.shouldDrainPendingSlot = shouldDrainPendingSlot
             self.inFlightCount = inFlightCount
-            self.inFlightBytes = inFlightBytes
-            self.inFlightLimit = inFlightLimit
-            self.inFlightByteLimit = inFlightByteLimit
             self.recoveredFromAckStall = recoveredFromAckStall
         }
     }
@@ -62,7 +53,6 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     public static let maxEffectiveRTTMs: Double = 200.0
-    public static let rttWindowSeconds: TimeInterval = 10.0
     public static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
     public static let alwaysAllowedMinFrames: Int = 2
 
@@ -166,10 +156,6 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock { unackedFrames.count + pendingEncodeCount }
     }
 
-    internal var inFlightBytes: Int {
-        lock.withLock { currentInFlightBytesLocked() }
-    }
-
     internal var pendingFrameWaiting: Bool {
         lock.withLock { hasPendingFrame }
     }
@@ -256,12 +242,6 @@ public final class InFlightFrameController: @unchecked Sendable {
     internal func currentLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         lock.withLock {
             return currentLimitLocked(now: now)
-        }
-    }
-
-    internal func currentByteLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
-        lock.withLock {
-            return currentByteLimitLocked(now: now)
         }
     }
 
@@ -379,9 +359,6 @@ public final class InFlightFrameController: @unchecked Sendable {
                     measuredThroughputBytesPerSec: linkEstimator.measuredThroughputBytesPerSec,
                     shouldDrainPendingSlot: false,
                     inFlightCount: unackedFrames.count,
-                    inFlightBytes: currentInFlightBytesLocked(),
-                    inFlightLimit: currentLimitLocked(now: now),
-                    inFlightByteLimit: currentByteLimitLocked(now: now),
                     recoveredFromAckStall: false
                 )
             }
@@ -429,8 +406,6 @@ public final class InFlightFrameController: @unchecked Sendable {
             // Cumulative prune: every frame <= latestProcessedFrameID is now acknowledged
             unackedFrames = unackedFrames.filter { $0.key > ack.latestProcessedFrameID }
 
-            let limit = currentLimitLocked(now: now)
-            let byteLimit = currentByteLimitLocked(now: now)
             let shouldDrain = hasPendingFrame && canSendMoreLocked(now: now)
 
             return AckResult(
@@ -440,9 +415,6 @@ public final class InFlightFrameController: @unchecked Sendable {
                 measuredThroughputBytesPerSec: linkEstimator.measuredThroughputBytesPerSec,
                 shouldDrainPendingSlot: shouldDrain,
                 inFlightCount: unackedFrames.count,
-                inFlightBytes: currentInFlightBytesLocked(),
-                inFlightLimit: limit,
-                inFlightByteLimit: byteLimit,
                 recoveredFromAckStall: wasStalled
             )
         }

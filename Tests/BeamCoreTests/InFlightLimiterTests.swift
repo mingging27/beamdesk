@@ -189,10 +189,10 @@ final class InFlightLimiterTests: XCTestCase {
     func testDecodeQueueGatePreservesMostRecentKeyframeAndTrailingFramesOnOverflow() {
         let gate = DecodeQueueGate<String>(maxPendingFrames: 3)
 
-        _ = gate.enqueue(frameID: 1, hostTimestampUs: 100, isKeyframe: false, item: "P1")
-        _ = gate.enqueue(frameID: 2, hostTimestampUs: 200, isKeyframe: false, item: "P2")
-        _ = gate.enqueue(frameID: 3, hostTimestampUs: 300, isKeyframe: true, item: "K3") // Most recent keyframe!
-        let outcome = gate.enqueue(frameID: 4, hostTimestampUs: 400, isKeyframe: false, item: "P4")
+        _ = gate.enqueue(frameID: 1, isKeyframe: false, item: "P1")
+        _ = gate.enqueue(frameID: 2, isKeyframe: false, item: "P2")
+        _ = gate.enqueue(frameID: 3, isKeyframe: true, item: "K3") // Most recent keyframe!
+        let outcome = gate.enqueue(frameID: 4, isKeyframe: false, item: "P4")
 
         XCTAssertEqual(outcome.flushedFrameIDs, [1, 2], "가장 최근 키프레임(K3) 이전 프레임만 비워야 합니다.")
         XCTAssertFalse(outcome.shouldRequestKeyframe, "대기열에 키프레임(K3)이 남아 있으므로 불필요한 키프레임 요청을 보내면 안 됩니다.")

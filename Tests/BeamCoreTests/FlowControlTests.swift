@@ -214,24 +214,24 @@ final class FlowControlTests: XCTestCase {
     func testDecodeQueueGateFlushesWhenExceedingThreePendingFrames() {
         let gate = DecodeQueueGate<Int>(maxPendingFrames: 3)
 
-        let r1 = gate.enqueue(frameID: 1, hostTimestampUs: 100, item: 1)
+        let r1 = gate.enqueue(frameID: 1, item: 1)
         XCTAssertTrue(r1.flushedFrameIDs.isEmpty)
         XCTAssertFalse(r1.shouldRequestKeyframe)
         XCTAssertTrue(r1.shouldScheduleDrain)
         XCTAssertEqual(gate.pendingCount, 1)
 
-        let r2 = gate.enqueue(frameID: 2, hostTimestampUs: 200, item: 2)
+        let r2 = gate.enqueue(frameID: 2, item: 2)
         XCTAssertTrue(r2.flushedFrameIDs.isEmpty)
         XCTAssertFalse(r2.shouldScheduleDrain)
         XCTAssertEqual(gate.pendingCount, 2)
 
-        let r3 = gate.enqueue(frameID: 3, hostTimestampUs: 300, item: 3)
+        let r3 = gate.enqueue(frameID: 3, item: 3)
         XCTAssertTrue(r3.flushedFrameIDs.isEmpty)
         XCTAssertFalse(r3.shouldRequestKeyframe)
         XCTAssertEqual(gate.pendingCount, 3)
 
         // 4th pending frame exceeds limit of 3 -> MUST flush queue and request keyframe!
-        let r4 = gate.enqueue(frameID: 4, hostTimestampUs: 400, item: 4)
+        let r4 = gate.enqueue(frameID: 4, item: 4)
         XCTAssertEqual(r4.flushedFrameIDs, [1, 2, 3, 4])
         XCTAssertTrue(r4.shouldRequestKeyframe)
         XCTAssertEqual(gate.pendingCount, 0)
@@ -698,7 +698,7 @@ private final class SimulatedStreamingScenario {
             sendClientAck(frameID: maxDropped, hostTimestampUs: 0, flags: [.abandoned], at: arrivalTime)
         }
         if let frame = res.completedFrame {
-            let outcome = decodeGate.enqueue(frameID: frame.frameID, hostTimestampUs: frame.timestampUs, isKeyframe: frame.isKeyframe, item: frame)
+            let outcome = decodeGate.enqueue(frameID: frame.frameID, isKeyframe: frame.isKeyframe, item: frame)
             if let maxFlushed = outcome.flushedFrameIDs.max() {
                 sendClientAck(frameID: maxFlushed, hostTimestampUs: frame.timestampUs, flags: [.abandoned, .decodeQueueOverflow], at: arrivalTime)
             }

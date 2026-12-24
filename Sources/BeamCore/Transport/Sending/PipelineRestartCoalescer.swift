@@ -43,11 +43,6 @@ public final class PipelineRestartCoalescer: @unchecked Sendable {
         }
     }
 
-    /// Safe alias for `cancelPending()` — never clears `isRunning` while a pass is still executing.
-    public func reset() {
-        cancelPending()
-    }
-
     public var isCurrentlyRunning: Bool {
         lock.withLock { isRunning }
     }

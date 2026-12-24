@@ -238,14 +238,14 @@ final class RecordingHostDelegate: HostServerDelegate, @unchecked Sendable {
     func setApproves(_ approves: Bool) { lock.withLock { _approves = approves } }
 
     func hostServerDidLog(_ message: String, level: BeamLogLevel) { lock.withLock { _log.append(message) } }
-    func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind) { lock.withLock { _connected += 1 } }
+    func hostServerClientConnected(deviceName: String) { lock.withLock { _connected += 1 } }
     func hostServerClientDisconnected(reason: String) { lock.withLock { _disconnectReasons.append(reason) } }
     func hostServerTelemetryUpdated(_ telemetry: StreamTelemetry) {}
     func hostServerDidUpdateConfig(_ config: StreamConfig) {}
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String) {}
     func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?) { lock.withLock { _registeredDevice = device } }
     func hostServerPairingSessionConsumed() {}
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
+    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
         lock.withLock { _approves }
     }
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {}

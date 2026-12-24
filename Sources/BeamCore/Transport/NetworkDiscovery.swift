@@ -66,16 +66,6 @@ public enum NetworkDiscovery {
         return result.sorted { (order[$0.kind] ?? 9) < (order[$1.kind] ?? 9) }
     }
 
-    public static func preferredLANIP() -> String {
-        localAddresses().first(where: { $0.kind == .lan })?.ipAddress
-            ?? localAddresses().first?.ipAddress
-            ?? "127.0.0.1"
-    }
-
-    public static func tailscaleIP() -> String? {
-        localAddresses().first(where: { $0.kind == .tailscale })?.ipAddress
-    }
-
     private static func classify(interfaceName: String, ip: String) -> NetworkAddressInfo.Kind {
         if isTailscaleCGNAT(ip) {
             return .tailscale

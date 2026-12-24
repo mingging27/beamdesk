@@ -113,14 +113,14 @@ final class LossRecoveryTests: XCTestCase {
     /// After DecodeQueueGate flushes (no keyframe kept), subsequent P-frames MUST be suppressed until a keyframe arrives.
     func testDecodeQueueGateSuppressesPFramesAfterOverflowFlushUntilKeyframe() {
         let gate = DecodeQueueGate<String>(maxPendingFrames: 3)
-        _ = gate.enqueue(frameID: 1, hostTimestampUs: 100, isKeyframe: false, item: "P1")
-        _ = gate.enqueue(frameID: 2, hostTimestampUs: 200, isKeyframe: false, item: "P2")
-        _ = gate.enqueue(frameID: 3, hostTimestampUs: 300, isKeyframe: false, item: "P3")
-        let overflow = gate.enqueue(frameID: 4, hostTimestampUs: 400, isKeyframe: false, item: "P4")
+        _ = gate.enqueue(frameID: 1, isKeyframe: false, item: "P1")
+        _ = gate.enqueue(frameID: 2, isKeyframe: false, item: "P2")
+        _ = gate.enqueue(frameID: 3, isKeyframe: false, item: "P3")
+        let overflow = gate.enqueue(frameID: 4, isKeyframe: false, item: "P4")
         XCTAssertTrue(overflow.shouldRequestKeyframe)
 
         // Next frame #5 is STILL a P-frame -> MUST NOT be decoded while waiting for keyframe!
-        let p5 = gate.enqueue(frameID: 5, hostTimestampUs: 500, isKeyframe: false, item: "P5")
+        let p5 = gate.enqueue(frameID: 5, isKeyframe: false, item: "P5")
         XCTAssertEqual(gate.pendingCount, 0, "대기열 비운 뒤 키프레임이 오기 전 P-프레임(5)은 디코딩하지 않아야 합니다.")
         XCTAssertEqual(p5.flushedFrameIDs, [5])
         XCTAssertTrue(p5.shouldRequestKeyframe)

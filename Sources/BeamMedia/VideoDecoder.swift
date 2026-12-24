@@ -110,7 +110,6 @@ public final class VideoDecoder: @unchecked Sendable {
         let item = PendingDecodeFrame(frame: frame, reassemblyMs: reassemblyMs, completedAt: completedAt)
         let outcome = queueGate.enqueue(
             frameID: frame.frameID,
-            hostTimestampUs: frame.timestampUs,
             isKeyframe: frame.isKeyframe,
             item: item
         )

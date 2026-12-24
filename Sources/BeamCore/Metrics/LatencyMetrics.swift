@@ -86,7 +86,6 @@ public final class InputCaptureTracker: @unchecked Sendable {
 public struct MeasurementHUDSnapshot: Equatable, Sendable {
     public var clickToDisplayP50Ms: Double? = nil
     public var clickToDisplayP95Ms: Double? = nil
-    public var lastClickToDisplayMs: Double? = nil
     public var clickSampleCount: Int = 0
     public var noChangeExcludedCount: Int = 0
     public var pendingCapturedClickWaitMs: Double = 0
@@ -139,7 +138,6 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
     private var clickSamplesMs: [Double] = []
     private let maxSamples = 200
 
-    private var lastClickToDisplayMs: Double? = nil
     private var noChangeExcludedCount: Int = 0
 
     // Stage averages
@@ -174,7 +172,6 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
             resolvedInputIDs.removeAll()
             resolvedInputOrder.removeAll()
             clickSamplesMs.removeAll()
-            lastClickToDisplayMs = nil
             noChangeExcludedCount = 0
             encodeMsAvg = 0
             reassemblyMsAvg = 0
@@ -405,7 +402,6 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
         lock.withLock {
             var s = MeasurementHUDSnapshot()
             s.clickSampleCount = clickSamplesMs.count
-            s.lastClickToDisplayMs = lastClickToDisplayMs
             if !clickSamplesMs.isEmpty {
                 let sorted = clickSamplesMs.sorted()
                 s.clickToDisplayP50Ms = Self.percentile(sorted: sorted, p: 0.50)
@@ -467,7 +463,6 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
     }
 
     private func appendClickSampleLocked(_ ms: Double) {
-        lastClickToDisplayMs = ms
         clickSamplesMs.append(ms)
         if clickSamplesMs.count > maxSamples {
             clickSamplesMs.removeFirst(clickSamplesMs.count - maxSamples)

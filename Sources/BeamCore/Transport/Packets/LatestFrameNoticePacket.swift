@@ -17,15 +17,6 @@ public struct LatestFrameNoticePacket: Sendable, Equatable {
         return out
     }
 
-    public static func decodeInner(_ data: Data) -> LatestFrameNoticePacket? {
-        guard data.count >= Self.encodedSize,
-              data[data.startIndex] == InnerPayloadType.latestFrameNotice.rawValue,
-              let fid = data.readBigEndianUInt32(at: 1) else {
-            return nil
-        }
-        return LatestFrameNoticePacket(latestFrameID: fid)
-    }
-
     public static func decodeBody(_ body: Data) -> LatestFrameNoticePacket? {
         guard body.count >= Self.encodedSize - 1,
               let fid = body.readBigEndianUInt32(at: 0) else {

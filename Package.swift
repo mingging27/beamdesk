@@ -51,7 +51,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "BeamHost",
-            dependencies: ["BeamCore", "BeamMedia", "BeamHostKit"],
+            dependencies: ["BeamCore", "BeamHostKit"],
             path: "Sources/BeamHost"
         ),
         .executableTarget(

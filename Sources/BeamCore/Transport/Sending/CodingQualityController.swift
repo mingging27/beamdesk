@@ -5,7 +5,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
     public let targetFPS: Int
     public let targetBitrateKbps: Int
     public let targetLongEdge: Int
-    public let fecEnabled: Bool
     public let fecGroupSize: Int
     public let fpsChanged: Bool
     public let bitrateChanged: Bool
@@ -18,7 +17,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
         targetFPS: Int,
         targetBitrateKbps: Int,
         targetLongEdge: Int,
-        fecEnabled: Bool,
         fecGroupSize: Int,
         fpsChanged: Bool,
         bitrateChanged: Bool,
@@ -29,7 +27,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
         self.targetFPS = targetFPS
         self.targetBitrateKbps = targetBitrateKbps
         self.targetLongEdge = targetLongEdge
-        self.fecEnabled = fecEnabled
         self.fecGroupSize = fecGroupSize
         self.fpsChanged = fpsChanged
         self.bitrateChanged = bitrateChanged
@@ -48,9 +45,6 @@ public struct CodingQualityDecision: Sendable, Equatable {
 /// - Resolution is the last resort and NEVER drops below `minLongEdge = 1920` (preserving crisp VS Code text).
 /// - On clean link, recovers slowly in reverse order (`Resolution → Bitrate → FPS`) within 30 seconds.
 public final class CodingQualityController: @unchecked Sendable {
-    public static let codingMinLongEdge: Int = StreamLimits.codingMinLongEdge
-    public static let stallGapThresholdSeconds: TimeInterval = StreamLimits.stallGapThresholdSeconds
-
     public let minBitrateKbps: Int
     public let minLongEdge: Int
     public let linkEstimator: LinkEstimator
@@ -274,7 +268,6 @@ public final class CodingQualityController: @unchecked Sendable {
             targetFPS: level.fps,
             targetBitrateKbps: level.bitrateKbps,
             targetLongEdge: level.longEdge,
-            fecEnabled: level.fecEnabled,
             fecGroupSize: level.fecGroupSize,
             fpsChanged: level.fps != old.fps,
             bitrateChanged: level.bitrateKbps != old.bitrateKbps,

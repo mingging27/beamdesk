@@ -3,7 +3,6 @@ import Foundation
 public struct ReassemblyResult: Sendable {
     public let completedFrame: EncodedVideoFrame?
     public let shouldRequestKeyframe: Bool
-    public let recoveredViaFEC: Bool
     public let reassemblyMs: Double
     /// Frame IDs abandoned/expired due to missing shards or host-notice gap.
     public let droppedFrameIDs: [UInt32]
@@ -20,14 +19,12 @@ public struct ReassemblyResult: Sendable {
     public init(
         completedFrame: EncodedVideoFrame?,
         shouldRequestKeyframe: Bool,
-        recoveredViaFEC: Bool = false,
         reassemblyMs: Double = 0,
         droppedFrameIDs: [UInt32] = [],
         suppressedFrameID: UInt32? = nil
     ) {
         self.completedFrame = completedFrame
         self.shouldRequestKeyframe = shouldRequestKeyframe
-        self.recoveredViaFEC = recoveredViaFEC
         self.reassemblyMs = reassemblyMs
         self.droppedFrameIDs = droppedFrameIDs
         self.suppressedFrameID = suppressedFrameID
@@ -45,7 +42,6 @@ public final class FrameReassembler {
         let expectedDataCount: Int
         var dataShards: [UInt8: Data] = [:]
         var parityShard: Data?
-        var recovered = false
 
         var isComplete: Bool {
             dataShards.count == expectedDataCount
@@ -92,7 +88,6 @@ public final class FrameReassembler {
             }
 
             dataShards[missing] = Data(recoveredBytes)
-            recovered = true
             return true
         }
     }
@@ -110,7 +105,6 @@ public final class FrameReassembler {
         let createdAt: TimeInterval
         var lastShardReceivedAt: TimeInterval
         var groups: [UInt16: GroupBuffer] = [:]
-        var usedFEC = false
 
         var receivedDataCount: Int {
             groups.values.reduce(0) { $0 + $1.dataShards.count }
@@ -166,8 +160,6 @@ public final class FrameReassembler {
     private var pendingGapTargetFrameID: UInt32 = 0
     private var pendingGapFirstSeenAt: TimeInterval? = nil
 
-    public private(set) var totalShardsReceived: Int = 0
-    public private(set) var totalFramesCompleted: Int = 0
     public private(set) var totalFramesDropped: Int = 0
     public private(set) var totalFECRecoveries: Int = 0
 
@@ -211,7 +203,6 @@ public final class FrameReassembler {
     }
 
     public func ingest(_ shard: VideoShardPacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
-        totalShardsReceived += 1
         lastClockTime = max(lastClockTime, now)
         lastAnyPacketReceivedAt = max(lastAnyPacketReceivedAt, now)
 
@@ -249,13 +240,11 @@ public final class FrameReassembler {
         }
 
         if group.tryRecoverMissingShard() {
-            frame.usedFEC = true
             totalFECRecoveries += 1
         }
         frame.groups[shard.groupIndex] = group
 
         if let completed = frame.assembleIfComplete() {
-            let usedFEC = frame.usedFEC
             let reassemblyMs = max(0, (now - frame.createdAt) * 1_000.0)
 
             let olderIDs = activeFrames.keys.filter { $0 < shard.frameID }.sorted()
@@ -293,7 +282,6 @@ public final class FrameReassembler {
 
             lastCompletedFrameID = completed.frameID
             hasCompletedAnyFrame = true
-            totalFramesCompleted += 1
             recordOutcome(dropped: false, at: now)
 
             if completed.frameID >= pendingGapTargetFrameID {
@@ -306,7 +294,6 @@ public final class FrameReassembler {
                 return ReassemblyResult(
                     completedFrame: completed,
                     shouldRequestKeyframe: false,
-                    recoveredViaFEC: usedFEC,
                     reassemblyMs: reassemblyMs,
                     droppedFrameIDs: droppedIDs
                 )
@@ -319,7 +306,6 @@ public final class FrameReassembler {
                 return ReassemblyResult(
                     completedFrame: nil,
                     shouldRequestKeyframe: true,
-                    recoveredViaFEC: usedFEC,
                     reassemblyMs: reassemblyMs,
                     droppedFrameIDs: droppedIDs,
                     suppressedFrameID: completed.frameID
@@ -329,7 +315,6 @@ public final class FrameReassembler {
             return ReassemblyResult(
                 completedFrame: completed,
                 shouldRequestKeyframe: false,
-                recoveredViaFEC: usedFEC,
                 reassemblyMs: reassemblyMs,
                 droppedFrameIDs: droppedIDs
             )

@@ -10,10 +10,6 @@ public final class ClientClipboardSync {
 
     public init() {}
 
-    public func reset() {
-        lastClipboardHash = ""
-    }
-
     /// Reads the local pasteboard and sends it to the authenticated Mac host.
     /// Returns a brief user-facing notice on success, or `nil` if skipped.
     public func pushLocalClipboard(

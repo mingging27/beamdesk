@@ -103,24 +103,16 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
     }
 }
 
-/// Abstract client-side device key persistence so both iPad `KeychainStore` and `BeamCoreTests` share identical auth-failure invariants.
+/// Where the iPad keeps the key that the Mac gave it. The connection can only save one, so that no failed or faked
+/// login can ever delete it.
 public protocol ClientDeviceKeyStorage: AnyObject, Sendable {
-    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID)
-    func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult
-    func deleteDeviceKey(for hostID: UUID)
-}
-
-public extension ClientDeviceKeyStorage {
-    func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
-        saveDeviceKey(keyBase64URL, for: hostID)
-        return .added
-    }
+    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult
 }
 
 /// Single client-side owner of active E2EE session, auth credentials, handshake verification, and pre-auth send gate.
 /// Guarantees:
 /// - On `ServerHello` verification failure (wrong `serverAuthTag`, MITM key swap, malformed payload):
-///   1. NEVER calls `keyStore.deleteDeviceKey` (stored 256-bit key remains intact).
+///   1. The stored 256-bit key remains intact.
 ///   2. NEVER downgrades `authMode` (no PIN retry, no weaker auth fallback).
 ///   3. Clears any E2EE session, resets handshake state, and immediately calls `transport.disconnect()`.
 /// - Blocks ALL input packets and clipboard updates unless mutual auth AND encrypted `.hostInfo` confirmation have completed.
@@ -241,7 +233,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         var newKeyData: Data? = nil
         var saveErr: String? = nil
         if let grantedDeviceKey, let decoded = PairingKeyCodec.decode256BitKey(grantedDeviceKey) {
-            let status = keyStore.saveDeviceKeyWithStatus(grantedDeviceKey, for: hostID)
+            let status = keyStore.saveDeviceKey(grantedDeviceKey, for: hostID)
             if let code = status.errorCode {
                 saveErr = KeychainUpsertPolicy.userFacingSaveError(statusCode: code)
             }
@@ -327,10 +319,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     }
 
     private func abortKeepingStoredKey(reason: String) -> ServerHelloAction {
-        // Keep stored key intact and never downgrade auth mode when a peer fails verification.
-        // - NEVER call `keyStore.deleteDeviceKey(...)`
-        // - NEVER downgrade `authMode` to PIN or any weaker auth scheme
-        // - Clear E2EE session & abort the TCP/UDP connection immediately
+        // NEVER downgrade `authMode` to a weaker scheme here; only drop the session and close the connection.
         lock.withLock {
             self.e2eeSession = nil
             self.phase = .failedKeepStoredKey(reason)

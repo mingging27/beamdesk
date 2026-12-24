@@ -112,10 +112,6 @@ public final class TCPPacketDeframer {
 
     public init() {}
 
-    public func append(_ chunk: Data) -> [OuterPacket] {
-        appendChecked(chunk, maxFrameLength: BeamWire.maxTCPFrameSize).packets
-    }
-
     /// Incrementally deframes TCP chunks while enforcing an explicit `maxFrameLength`
     /// and surfacing any protocol version mismatch rather than silently discarding it.
     public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: (received: UInt8, expected: UInt8)?) {

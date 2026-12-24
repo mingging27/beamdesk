@@ -61,10 +61,6 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         }
     }
 
-    public func isAuthenticated(_ connID: ObjectIdentifier) -> Bool {
-        lock.withLock { entries[connID]?.authenticated ?? false }
-    }
-
     /// Called after cryptographic `AuthConfirm` verifies and Host is displaying the local Mac approval prompt.
     public func markAwaitingUserApproval(_ connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {

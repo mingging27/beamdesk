@@ -219,10 +219,6 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         ackAccumulator.localPendingCount
     }
 
-    public var pendingDecodeQueueDepth: Int {
-        videoDecoder.pendingQueueDepth
-    }
-
     /// Clears all frame-numbered state and resets decoder asynchronously (used on new session or disconnect).
     public func reset() {
         lock.withLock {

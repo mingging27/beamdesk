@@ -198,20 +198,12 @@ public enum KeychainStore {
     }
 }
 
-/// Bridges `ClientDeviceKeyStorage` in `BeamCore` to iOS Keychain (`KeychainStore`).
-public final class iOSClientKeychainAdapter: ClientDeviceKeyStorage, @unchecked Sendable {
+/// Lets the connection save the key it was given in the Keychain.
+public final class KeychainDeviceKeyStorage: ClientDeviceKeyStorage {
     public init() {}
 
-    public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
-        _ = KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
-    }
-
-    public func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+    public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
         KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
-    }
-
-    public func deleteDeviceKey(for hostID: UUID) {
-        KeychainStore.deleteDeviceKey(for: hostID)
     }
 }
 

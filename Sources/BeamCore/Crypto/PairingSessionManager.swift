@@ -116,13 +116,6 @@ public enum KeychainUpsertResult: Equatable, Sendable {
     case added
     case failed(statusCode: Int32)
 
-    public var succeeded: Bool {
-        switch self {
-        case .updated, .added: return true
-        case .failed: return false
-        }
-    }
-
     public var errorCode: Int32? {
         if case let .failed(code) = self { return code }
         return nil

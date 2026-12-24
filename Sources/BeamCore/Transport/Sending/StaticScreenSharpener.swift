@@ -38,10 +38,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     public let maxFrameBandwidthSeconds: Double
     /// Changes affecting less than 0.5% of screen area (e.g. blinking cursor) do not re-trigger full-screen sharpening.
     public let tinyDirtyAreaThreshold: Double
-    /// Tiny P-frame byte threshold when dirty rects are unavailable.
-    public let tinyEncodedBytesThreshold: Int
 
-    private var enabled: Bool = true
     private var lastMotionAt: TimeInterval? = nil
     private var needsSharpening: Bool = false
     private var completedPasses: Int = 0
@@ -71,15 +68,13 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         passIntervalSeconds: TimeInterval = 0.10,
         maxPasses: Int = 5,
         maxFrameBandwidthSeconds: Double = 0.20,
-        tinyDirtyAreaThreshold: Double = 0.005,
-        tinyEncodedBytesThreshold: Int = 1_500
+        tinyDirtyAreaThreshold: Double = 0.005
     ) {
         self.idleTriggerSeconds = max(0.05, idleTriggerSeconds)
         self.passIntervalSeconds = max(0.05, passIntervalSeconds)
         self.maxPasses = max(1, maxPasses)
         self.maxFrameBandwidthSeconds = max(0.02, min(0.25, maxFrameBandwidthSeconds))
         self.tinyDirtyAreaThreshold = max(0, tinyDirtyAreaThreshold)
-        self.tinyEncodedBytesThreshold = max(0, tinyEncodedBytesThreshold)
     }
 
     public func reset() {
@@ -99,48 +94,27 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     /// Tiny updates (such as a blinking text cursor) do not re-trigger full sharpening if the screen is already sharpened.
     public func onScreenChanged(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        dirtyAreaRatio: Double? = nil,
-        encodedFrameBytes: Int? = nil
+        dirtyAreaRatio: Double? = nil
     ) {
-        lock.withLock {
-            let isTinyChange: Bool = {
-                if let ratio = dirtyAreaRatio {
-                    return ratio < tinyDirtyAreaThreshold
-                }
-                if let bytes = encodedFrameBytes {
-                    return bytes < tinyEncodedBytesThreshold
-                }
-                return false
-            }()
-
-            if isTinyChange {
-                // Tiny update (e.g. blinking text cursor < 0.5% screen area):
-                // Never reset in-progress sharpening passes AND never restart completed sharpening.
-                return
-            }
-
-            lastMotionAt = now
-            needsSharpening = enabled
-            completedPasses = 0
-            lastPassAt = nil
-            pendingPass = nil
-            cycleLimitBytes = nil
-            passGeneration &+= 1
-        }
+        // Tiny update (e.g. blinking text cursor < 0.5% screen area):
+        // Never reset in-progress sharpening passes AND never restart completed sharpening.
+        if let dirtyAreaRatio, dirtyAreaRatio < tinyDirtyAreaThreshold { return }
+        lock.withLock { startCycleLocked(at: now) }
     }
 
     /// Arms progressive sharpening after a 0.5s-bandwidth-budgeted keyframe so remaining text detail sharpens cleanly.
     public func armAfterBudgetedKeyframe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        lock.withLock {
-            guard enabled else { return }
-            lastMotionAt = now
-            needsSharpening = true
-            completedPasses = 0
-            lastPassAt = nil
-            pendingPass = nil
-            cycleLimitBytes = nil
-            passGeneration &+= 1
-        }
+        lock.withLock { startCycleLocked(at: now) }
+    }
+
+    private func startCycleLocked(at now: TimeInterval) {
+        lastMotionAt = now
+        needsSharpening = true
+        completedPasses = 0
+        lastPassAt = nil
+        pendingPass = nil
+        cycleLimitBytes = nil
+        passGeneration &+= 1
     }
 
     /// Called when user input arrives on Mac.
@@ -162,8 +136,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         inFlightCount: Int
     ) -> SharpenPass? {
         lock.withLock {
-            guard enabled,
-                  needsSharpening,
+            guard needsSharpening,
                   completedPasses < maxPasses,
                   let motionAt = lastMotionAt,
                   (now - motionAt) >= idleTriggerSeconds,
@@ -207,7 +180,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             if pendingPass?.token == pass.token {
                 pendingPass = nil
             }
-            guard enabled, pass.generation == passGeneration else { return }
+            guard pass.generation == passGeneration else { return }
             guard completedPasses < maxPasses else {
                 needsSharpening = false
                 return

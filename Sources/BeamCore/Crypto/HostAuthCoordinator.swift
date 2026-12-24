@@ -68,8 +68,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     private var activeE2EESession: E2EESession?
     private var activeDeviceID: String?
     private var activeDeviceName: String?
-    private var activePathKind: TransportPathKind = .homeWiFi
-    private var maxConcurrentPendingHandshakes: Int = 8
+    private let maxConcurrentPendingHandshakes = 8
     private var manualDisconnectCooldowns: [String: Date] = [:]
 
     public init(
@@ -108,12 +107,6 @@ public final class HostAuthCoordinator: @unchecked Sendable {
 
     public var currentActiveClientID: String? {
         lock.withLock { activeDeviceID }
-    }
-
-    public func setRegisteredDevice(_ device: RegisteredDevice?) {
-        lock.withLock {
-            self.registeredDevice = device
-        }
     }
 
     /// Revokes the registered device immediately and returns any active TCP connection ID that must be disconnected.
@@ -448,7 +441,6 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             activeE2EESession = session
             activeDeviceID = verified.clientDeviceID
             activeDeviceName = verified.clientDeviceName
-            activePathKind = verified.pathKind
             preAuthGuard.markAuthenticated(verified.connID)
 
             return SessionCommitResult(
@@ -481,11 +473,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     }
 
     /// Updates `activeUDPConnID` ONLY after a valid encrypted `.udpPathProbe` decrypted under `expectedSession`.
-    public func bindVerifiedUDP(connectionID: ObjectIdentifier, pathKind: TransportPathKind, expectedSession: E2EESession) -> Bool {
+    public func bindVerifiedUDP(connectionID: ObjectIdentifier, expectedSession: E2EESession) -> Bool {
         lock.withLock {
             guard activeE2EESession === expectedSession else { return false }
             activeUDPConnID = connectionID
-            activePathKind = pathKind
             return true
         }
     }

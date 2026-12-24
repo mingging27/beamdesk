@@ -447,14 +447,13 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         let nativeH = Int((Double(display.height) * scale).rounded())
 
         if preset == .codingFit {
-            let capEdge = overrideMaxLongEdge.map { max(CodingQualityController.codingMinLongEdge, min(CodingResolutionCalculator.iPadAir4MaxLongEdge, $0)) }
-                ?? CodingResolutionCalculator.iPadAir4MaxLongEdge
+            let longEdge = overrideMaxLongEdge ?? StreamLimits.codingMaxLongEdge
             return CodingResolutionCalculator.compute(
                 macPixelWidth: nativeW,
                 macPixelHeight: nativeH,
                 clientPixelWidth: clientPixelSize.width,
                 clientPixelHeight: clientPixelSize.height,
-                maxLongEdge: capEdge
+                maxLongEdge: max(StreamLimits.codingMinLongEdge, min(StreamLimits.codingMaxLongEdge, longEdge))
             )
         }
 

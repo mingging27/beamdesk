@@ -8,13 +8,11 @@ import Foundation
 public final class DecodeQueueGate<Item>: @unchecked Sendable {
     public struct Entry {
         public let frameID: UInt32
-        public let hostTimestampUs: UInt64
         public let isKeyframe: Bool
         public let item: Item
 
-        public init(frameID: UInt32, hostTimestampUs: UInt64, isKeyframe: Bool = false, item: Item) {
+        public init(frameID: UInt32, isKeyframe: Bool = false, item: Item) {
             self.frameID = frameID
-            self.hostTimestampUs = hostTimestampUs
             self.isKeyframe = isKeyframe
             self.item = item
         }
@@ -24,18 +22,15 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         public let flushedFrameIDs: [UInt32]
         public let shouldRequestKeyframe: Bool
         public let shouldScheduleDrain: Bool
-        public let queueDepth: Int
 
         public init(
             flushedFrameIDs: [UInt32],
             shouldRequestKeyframe: Bool,
-            shouldScheduleDrain: Bool,
-            queueDepth: Int
+            shouldScheduleDrain: Bool
         ) {
             self.flushedFrameIDs = flushedFrameIDs
             self.shouldRequestKeyframe = shouldRequestKeyframe
             self.shouldScheduleDrain = shouldScheduleDrain
-            self.queueDepth = queueDepth
         }
     }
 
@@ -59,7 +54,6 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
 
     public func enqueue(
         frameID: UInt32,
-        hostTimestampUs: UInt64,
         isKeyframe: Bool = false,
         item: Item
     ) -> EnqueueOutcome {
@@ -72,13 +66,12 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
                     return EnqueueOutcome(
                         flushedFrameIDs: [frameID],
                         shouldRequestKeyframe: true,
-                        shouldScheduleDrain: false,
-                        queueDepth: queue.count
+                        shouldScheduleDrain: false
                     )
                 }
             }
 
-            queue.append(Entry(frameID: frameID, hostTimestampUs: hostTimestampUs, isKeyframe: isKeyframe, item: item))
+            queue.append(Entry(frameID: frameID, isKeyframe: isKeyframe, item: item))
             if queue.count > maxPendingFrames {
                 // Keep the most recent keyframe and all frames after it if doing so reduces queue to <= maxPendingFrames
                 if let latestKeyIdx = queue.lastIndex(where: { $0.isKeyframe }), latestKeyIdx > 0 {
@@ -89,8 +82,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
                     return EnqueueOutcome(
                         flushedFrameIDs: flushed,
                         shouldRequestKeyframe: false,
-                        shouldScheduleDrain: schedule,
-                        queueDepth: queue.count
+                        shouldScheduleDrain: schedule
                     )
                 }
 
@@ -100,8 +92,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
                 return EnqueueOutcome(
                     flushedFrameIDs: flushed,
                     shouldRequestKeyframe: true,
-                    shouldScheduleDrain: false,
-                    queueDepth: 0
+                    shouldScheduleDrain: false
                 )
             }
             let schedule = !drainScheduled
@@ -109,8 +100,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
             return EnqueueOutcome(
                 flushedFrameIDs: [],
                 shouldRequestKeyframe: false,
-                shouldScheduleDrain: schedule,
-                queueDepth: queue.count
+                shouldScheduleDrain: schedule
             )
         }
     }

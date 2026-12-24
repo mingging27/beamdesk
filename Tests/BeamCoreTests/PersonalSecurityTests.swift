@@ -181,7 +181,7 @@ final class PersonalSecurityTests: XCTestCase {
         let legitTCPID = ObjectIdentifier(legit.connObj)
         let legitUDPObj = DummyConn()
         let legitUDPID = ObjectIdentifier(legitUDPObj)
-        XCTAssertTrue(host.bindVerifiedUDP(connectionID: legitUDPID, pathKind: .homeWiFi, expectedSession: legitHostSession))
+        XCTAssertTrue(host.bindVerifiedUDP(connectionID: legitUDPID, expectedSession: legitHostSession))
 
         // 2. Unknown attacker connects while legitimate session is active!
         let attackerConn = DummyConn()
@@ -661,32 +661,17 @@ final class PersonalSecurityTests: XCTestCase {
 
     private final class SpyClientKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
         private let lock = NSLock()
-        private var keys: [UUID: String] = [:]
-        private var _saveCount: Int = 0
-        private var _deleteCount: Int = 0
+        private var keys: [UUID: String]
 
-        public init(initialHostID: UUID? = nil, initialKeyBase64URL: String? = nil) {
-            if let id = initialHostID, let key = initialKeyBase64URL {
-                keys[id] = key
-            }
+        init(initialHostID: UUID, initialKeyBase64URL: String) {
+            keys = [initialHostID: initialKeyBase64URL]
         }
 
-        public var saveCallCount: Int { lock.withLock { _saveCount } }
-        public var deleteCallCount: Int { lock.withLock { _deleteCount } }
-        public func storedKey(for hostID: UUID) -> String? { lock.withLock { keys[hostID] } }
+        func storedKey(for hostID: UUID) -> String? { lock.withLock { keys[hostID] } }
 
-        public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {
-            lock.withLock {
-                _saveCount += 1
-                keys[hostID] = keyBase64URL
-            }
-        }
-
-        public func deleteDeviceKey(for hostID: UUID) {
-            lock.withLock {
-                _deleteCount += 1
-                keys.removeValue(forKey: hostID)
-            }
+        func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+            lock.withLock { keys[hostID] = keyBase64URL }
+            return .updated
         }
     }
 
@@ -739,8 +724,7 @@ final class PersonalSecurityTests: XCTestCase {
         }
 
         // 3. Assert: stored key NOT deleted, authMode NOT downgraded, disconnected immediately, ZERO inputs/clipboard sent!
-        XCTAssertEqual(keyStore.deleteCallCount, 0, "검증 실패 시 저장된 키를 절대 지우면 안 됩니다.")
-        XCTAssertEqual(keyStore.storedKey(for: hostUUID), validKey.base64URL, "저장된 256비트 키가 그대로 유지되어야 합니다.")
+        XCTAssertEqual(keyStore.storedKey(for: hostUUID), validKey.base64URL, "검증 실패 시 저장된 키를 절대 지우거나 바꾸면 안 됩니다.")
         XCTAssertEqual(client.currentAuthMode, .registered, "검증 실패 시 PIN 등 더 약한 인증 방식으로 절대 바뀌면 안 됩니다.")
         XCTAssertNil(client.currentSession)
         XCTAssertFalse(client.isAuthenticated)
@@ -784,7 +768,7 @@ final class PersonalSecurityTests: XCTestCase {
         guard case .abortedKeepStoredKey = action2 else {
             return XCTFail("변조된 검증값은 반드시 거절되어야 합니다.")
         }
-        XCTAssertEqual(keyStore.deleteCallCount, 0)
+        XCTAssertEqual(keyStore.storedKey(for: hostUUID), validKey.base64URL)
         XCTAssertEqual(transport.disconnectCallCount, 1)
         XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
         XCTAssertFalse(client.sendClipboardUpdate(text: "SECRET_TAMPERED_TAG", originID: "ipad-owner"))
@@ -823,7 +807,7 @@ final class PersonalSecurityTests: XCTestCase {
         client.confirmHostInfoAuthenticated(hostID: hostUUID, grantedDeviceKey: nil)
         XCTAssertTrue(client.sendInputPacket(clickInner, overUDP: false))
         XCTAssertTrue(client.sendClipboardUpdate(text: "LEGIT_CLIPBOARD", originID: "ipad-owner"))
-        XCTAssertEqual(keyStore.deleteCallCount, 0)
+        XCTAssertEqual(keyStore.storedKey(for: hostUUID), validKey.base64URL)
     }
 
     /// Active MITM swaps both sides' X25519 ephemeral public keys (plus one-way swaps) -> BOTH iPad and Mac reject!
@@ -882,7 +866,7 @@ final class PersonalSecurityTests: XCTestCase {
                 return XCTFail("중간자가 양쪽 공개키를 바꿔치기했을 때 iPad가 반드시 거절해야 합니다.")
             }
             XCTAssertEqual(transport.disconnectCallCount, 1)
-            XCTAssertEqual(keyStore.deleteCallCount, 0)
+            XCTAssertEqual(keyStore.storedKey(for: hostUUID), shared256Key.base64URL)
             XCTAssertEqual(transport.sentTCPPackets.map(\.type), [.clientHello], "MITM 감지 시 iPad는 AuthConfirm을 보내면 안 됩니다.")
 
             // Even if MITM computes its own DH with iPad and forges serverAuthTag with a guessed key, iPad STILL rejects!
@@ -915,7 +899,7 @@ final class PersonalSecurityTests: XCTestCase {
                 return XCTFail("MITM이 자기 DH 공유 비밀로 위조한 ServerHello도 iPad가 거절해야 합니다.")
             }
             XCTAssertEqual(transport2.disconnectCallCount, 1)
-            XCTAssertEqual(keyStore2.deleteCallCount, 0)
+            XCTAssertEqual(keyStore2.storedKey(for: hostUUID), shared256Key.base64URL)
             XCTAssertNil(mac2.currentSession)
 
             // Now MITM tries to complete the handshake on the Mac side using MITM's real DH(mitmForMacPriv, S_pub)!
@@ -974,7 +958,7 @@ final class PersonalSecurityTests: XCTestCase {
                 return XCTFail("ClientHello 공개키만 바꿔치기해도 iPad가 거절해야 합니다.")
             }
             XCTAssertEqual(transport.disconnectCallCount, 1)
-            XCTAssertEqual(keyStore.deleteCallCount, 0)
+            XCTAssertEqual(keyStore.storedKey(for: hostUUID), shared256Key.base64URL)
 
             // Mac rejects any forged AuthConfirm from MITM -> REJECT!
             guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
@@ -1008,7 +992,7 @@ final class PersonalSecurityTests: XCTestCase {
                 return XCTFail("ServerHello 공개키만 바꿔치기해도 iPad가 거절해야 합니다.")
             }
             XCTAssertEqual(transport.disconnectCallCount, 1)
-            XCTAssertEqual(keyStore.deleteCallCount, 0)
+            XCTAssertEqual(keyStore.storedKey(for: hostUUID), shared256Key.base64URL)
 
             guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
                 return XCTFail("맥도 MITM의 AuthConfirm을 거절해야 합니다.")
@@ -1053,7 +1037,7 @@ final class PersonalSecurityTests: XCTestCase {
         let qr = host.pairingManager.beginPairing(now: t0)
 
         let transport = RecordingClientTransport()
-        let keyStore = SpyClientKeyStore()
+        let keyStore = MemoryKeyStore()
         let client = ClientSecureSessionController(transport: transport, keyStore: keyStore)
 
         // Wire Packet 1 (iPad -> Mac, pre-auth): ClientHello

@@ -553,8 +553,8 @@ final class QualityControllerTests: XCTestCase {
         let gate = DecodeQueueGate<String>(maxPendingFrames: 3)
 
         // Queue has P2, P3 waiting while P1 fails inside VideoToolbox
-        _ = gate.enqueue(frameID: 2, hostTimestampUs: 200, isKeyframe: false, item: "P2")
-        _ = gate.enqueue(frameID: 3, hostTimestampUs: 300, isKeyframe: false, item: "P3")
+        _ = gate.enqueue(frameID: 2, isKeyframe: false, item: "P2")
+        _ = gate.enqueue(frameID: 3, isKeyframe: false, item: "P3")
 
         let errRes = gate.markDecodeError()
         XCTAssertEqual(errRes.droppedFrameIDs, [2, 3])
@@ -563,19 +563,19 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertEqual(gate.pendingCount, 0)
 
         // Next P-frame #4 MUST NOT be decoded while waiting for keyframe
-        let p4 = gate.enqueue(frameID: 4, hostTimestampUs: 400, isKeyframe: false, item: "P4")
+        let p4 = gate.enqueue(frameID: 4, isKeyframe: false, item: "P4")
         XCTAssertEqual(gate.pendingCount, 0)
         XCTAssertEqual(p4.flushedFrameIDs, [4])
         XCTAssertTrue(p4.shouldRequestKeyframe)
 
         // Keyframe #5 arrives -> clears gate and decodes cleanly, followed by P6!
-        let k5 = gate.enqueue(frameID: 5, hostTimestampUs: 500, isKeyframe: true, item: "K5")
+        let k5 = gate.enqueue(frameID: 5, isKeyframe: true, item: "K5")
         XCTAssertFalse(gate.isAwaitingKeyframe)
         XCTAssertTrue(k5.flushedFrameIDs.isEmpty)
         XCTAssertFalse(k5.shouldRequestKeyframe)
         XCTAssertEqual(gate.pendingCount, 1)
 
-        let p6 = gate.enqueue(frameID: 6, hostTimestampUs: 600, isKeyframe: false, item: "P6")
+        let p6 = gate.enqueue(frameID: 6, isKeyframe: false, item: "P6")
         XCTAssertTrue(p6.flushedFrameIDs.isEmpty)
         XCTAssertEqual(gate.pendingCount, 2)
         XCTAssertEqual(gate.popNext()?.item, "K5")

@@ -348,12 +348,10 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(addErr, .failed(statusCode: -34018))
 
         // 5. ClientSecureSessionController surfaces Keychain save error to UI without leaking key bytes!
-        final class FailingKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
-            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) {}
-            func saveDeviceKeyWithStatus(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+        final class FailingKeyStore: ClientDeviceKeyStorage {
+            func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
                 .failed(statusCode: -34018)
             }
-            func deleteDeviceKey(for hostID: UUID) {}
         }
 
         let host = HostAuthCoordinator(hostID: "mac-s6")

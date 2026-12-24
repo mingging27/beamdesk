@@ -377,8 +377,6 @@ public final class SoftKeyboardIMEProcessor: @unchecked Sendable {
             self.textToCommit = textToCommit
             self.shouldResetFieldToSentinel = shouldResetFieldToSentinel
         }
-
-        public static let none = Action(backspaceCount: 0, textToCommit: "", shouldResetFieldToSentinel: false)
     }
 
     public static let sentinel = "\u{200B}"

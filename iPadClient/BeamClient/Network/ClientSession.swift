@@ -27,7 +27,6 @@ public final class ClientHUDState: ObservableObject {
 @MainActor
 public final class ClientSession: ObservableObject {
     @Published public private(set) var state: ClientLinkMachine.Status = .idle
-    @Published public var hostName: String = ""
     @Published public var displays: [DisplayInfo] = []
     @Published public var activeConfig: StreamConfig = StreamConfig.codingDefault()
     @Published public var isAudioMuted: Bool = false {
@@ -94,7 +93,7 @@ public final class ClientSession: ObservableObject {
 
     public init(
         transport: any ClientTransportLayer = DirectClientTransport(),
-        keyStore: any ClientDeviceKeyStorage = iOSClientKeychainAdapter()
+        keyStore: any ClientDeviceKeyStorage = KeychainDeviceKeyStorage()
     ) {
         self.connection = ClientConnection(
             transport: transport,
@@ -134,7 +133,6 @@ public final class ClientSession: ObservableObject {
         activeHost = host
         activeSettings = settings
         unusedPairingKey = oneTimePairingKey
-        hostName = host.name
         clientDeviceID = settings.clientDeviceID
         autoClipboardSyncEnabled = settings.autoClipboardSync
         metrics.reset()
@@ -406,8 +404,7 @@ public final class ClientSession: ObservableObject {
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
-        case let .hostInfo(name, displayList, cfg, audioSR, audioCh, _, _, _):
-            hostName = name
+        case let .hostInfo(_, displayList, cfg, audioSR, audioCh, _, _, _):
             displays = displayList
             let nativeBounds = UIScreen.main.nativeBounds
             connection.send(.clientDisplayMetrics(

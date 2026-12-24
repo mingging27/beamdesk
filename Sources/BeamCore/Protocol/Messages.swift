@@ -49,16 +49,12 @@ public enum ResolutionPreset: String, Codable, CaseIterable, Sendable, Identifia
 /// fits Mac's aspect ratio into iPad's actually displayed pixels (capped at maxLongEdge, e.g. 2360 for iPad Air 4)
 /// without ever upscaling beyond Mac's native pixels.
 public enum CodingResolutionCalculator {
-    public static let iPadAir4MaxLongEdge = StreamLimits.codingMaxLongEdge
-    public static let defaultClientWidthPx = StreamLimits.defaultClientWidthPx
-    public static let defaultClientHeightPx = StreamLimits.defaultClientHeightPx
-
     public static func compute(
         macPixelWidth: Int,
         macPixelHeight: Int,
-        clientPixelWidth: Int = defaultClientWidthPx,
-        clientPixelHeight: Int = defaultClientHeightPx,
-        maxLongEdge: Int = iPadAir4MaxLongEdge
+        clientPixelWidth: Int = StreamLimits.defaultClientWidthPx,
+        clientPixelHeight: Int = StreamLimits.defaultClientHeightPx,
+        maxLongEdge: Int = StreamLimits.codingMaxLongEdge
     ) -> (width: Int, height: Int) {
         let srcW = Double(max(2, macPixelWidth))
         let srcH = Double(max(2, macPixelHeight))
@@ -496,7 +492,6 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     )
     case clientDisplayMetrics(widthPx: Int, heightPx: Int)
     case inputCaptureResult(inputID: UInt32, captured: Bool, frameID: UInt32)
-    case updateConfig(StreamConfig)
     case updateConfigPatch(StreamConfigPatch)
     case configSync(activeConfig: StreamConfig, audioSampleRate: Int, audioChannels: Int)
     case requestKeyframe
@@ -541,10 +536,7 @@ public struct StreamTelemetry: Equatable, Sendable {
     public var fps: Double = 0
     public var bitrateMbps: Double = 0
     public var packetLossPercent: Double = 0
-    public var decodeMs: Double = 0
     public var encodeMs: Double = 0
-    public var fecRecovered: Int = 0
-    public var transportMode: String = "UDP 전용 E2EE"
     public var pathKind: TransportPathKind = .homeWiFi
     public var inFlightFrames: Int = 0
     public var codec: VideoCodec = .hevc

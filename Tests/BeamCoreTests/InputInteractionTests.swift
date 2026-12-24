@@ -112,7 +112,7 @@ final class InputInteractionTests: XCTestCase {
         let tracker = PressedInputTracker()
         tracker.recordMouseDown(button: 0)
         tracker.recordMouseDown(button: 1)
-        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyA, modifiers: BeamModifiers.command.rawValue)
+        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyC, modifiers: BeamModifiers.command.rawValue)
         tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: 0)
         XCTAssertTrue(tracker.hasHeldInputs)
 
@@ -124,7 +124,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertFalse(tracker.hasHeldInputs)
         XCTAssertEqual(releases.count, 3)
         XCTAssertTrue(releases.contains(.mouseUp(button: 0, x: -1, y: -1)))
-        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyA, modifiers: BeamModifiers.command.rawValue)))
+        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyC, modifiers: BeamModifiers.command.rawValue)))
         XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: 0)))
 
         // ControlMessage.releaseAllInputs roundtrips over JSON cleanly

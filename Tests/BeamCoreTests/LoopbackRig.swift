@@ -178,8 +178,10 @@ final class MemoryKeyStore: ClientDeviceKeyStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var keys: [UUID: String] = [:]
     func key(for hostID: UUID) -> String? { lock.withLock { keys[hostID] } }
-    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) { lock.withLock { keys[hostID] = keyBase64URL } }
-    func deleteDeviceKey(for hostID: UUID) { lock.withLock { _ = keys.removeValue(forKey: hostID) } }
+    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+        lock.withLock { keys[hostID] = keyBase64URL }
+        return .added
+    }
 }
 
 final class TestClock: @unchecked Sendable {
