@@ -1,6 +1,6 @@
 import Foundation
 
-/// iPad local-unlock policy protecting the Keychain-stored 256-bit key against lost-device access (Spec 8.8):
+/// iPad local-unlock policy protecting the Keychain-stored 256-bit key against lost-device access:
 /// - Fresh app launch: requires Touch ID / iPad passcode.
 /// - Backgrounded >= 10 minutes (600s): locks and requires Touch ID / passcode again on return.
 /// - Short network disconnect auto-reconnect (or < 10 min background): stays unlocked without re-prompting.
@@ -86,7 +86,7 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
     }
 }
 
-/// Tracks Mac-side idle time and triggers automatic disconnect after configurable inactivity (default 30 minutes, Spec 8.12).
+/// Tracks Mac-side idle time and triggers automatic disconnect after configurable inactivity (default 30 minutes).
 public final class IdleDisconnectTracker: @unchecked Sendable {
     public static let defaultTimeoutMinutes: Int = 30
 

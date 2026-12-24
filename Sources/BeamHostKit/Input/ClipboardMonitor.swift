@@ -54,7 +54,7 @@ public final class ClipboardMonitor {
         guard pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
 
-        // Step 5 (Spec 8.7): Exclude password-manager concealed / transient / auto-generated pasteboard items!
+        // Exclude password-manager concealed, transient, and auto-generated pasteboard items from Mac -> iPad clipboard sync.
         var typeIDs: [String] = (pasteboard.types ?? []).map(\.rawValue)
         if let items = pasteboard.pasteboardItems {
             for item in items {

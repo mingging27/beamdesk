@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import ApplicationServices
 
-/// Temporary Step 1 verification tool (`BeamInputProbe`):
+/// Temporary macOS CGEvent input probe kept to verify Stardew Valley keyboard/mouse acceptance before game mode.
 /// Tests whether Stardew Valley (Windowed & Fullscreen) accepts the exact same CGEvent
 /// keyboard hold (1.0s) and mouse click injection path used by BeamHost's InputInjector.
 /// Will be deleted once user confirms verification!

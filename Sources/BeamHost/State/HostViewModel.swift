@@ -68,7 +68,7 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
-    // Step 5: 30-Minute Idle Auto-Disconnect (configurable / toggleable)
+    // Idle Auto-Disconnect (configurable / toggleable, default 30 minutes)
     @Published public var idleDisconnectEnabled: Bool {
         didSet {
             UserDefaults.standard.set(idleDisconnectEnabled, forKey: Keys.idleDisconnectEnabled)
@@ -87,7 +87,7 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
-    // Step 5: Single Registered Device (Keychain-backed) & Temporary 2-Min Single-Use QR Pairing
+    // Single Registered Device (Keychain-backed) & Temporary 2-Min Single-Use QR Pairing
     @Published public private(set) var registeredDevice: RegisteredDevice? = nil
     @Published public private(set) var activePairing: PairingSessionManager.ActivePairing? = nil
     @Published public private(set) var pairingRemainingSeconds: Int = 0
@@ -125,7 +125,7 @@ public final class HostViewModel: ObservableObject {
 
     public init() {
         let ud = UserDefaults.standard
-        // Step 5 ([B]#1): Purge legacy PIN, device token, and trustedDevices from UserDefaults!
+        // Remove any legacy UserDefaults credentials so keys exist only in Keychain.
         LegacyCredentialCleaner.purgeMacLegacyDefaults(ud)
 
         let resolvedHostID = ud.string(forKey: Keys.hostID) ?? {
@@ -378,7 +378,7 @@ public final class HostViewModel: ObservableObject {
         server?.disconnectActiveClient()
     }
 
-    // MARK: - Step 5 Temporary 2-Min Single-Use 256-Bit QR Pairing & Revocation
+    // MARK: - Temporary 2-Min Single-Use 256-Bit QR Pairing & Revocation
 
     public func startQRPairing() {
         guard let server else { return }

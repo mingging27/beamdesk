@@ -33,7 +33,7 @@ public enum HandshakeAuthMode: UInt8, Codable, Equatable, Sendable {
     case registered = 2
 }
 
-/// Unencrypted initial client handshake message (Step 5: carries ZERO plaintext iPad device name).
+/// Unencrypted initial client handshake message; omits iPad device name until encrypted channel is established.
 public struct ClientHelloPayload: Codable, Equatable, Sendable {
     public let clientEphemeralPublicKey: Data
     public let clientDeviceID: String
@@ -53,7 +53,7 @@ public struct ClientHelloPayload: Codable, Equatable, Sendable {
     }
 }
 
-/// Unencrypted initial server handshake message (Step 5: carries ZERO plaintext Mac host name).
+/// Unencrypted initial server handshake message; omits Mac host name until encrypted channel is established.
 public struct ServerHelloPayload: Codable, Equatable, Sendable {
     public let serverEphemeralPublicKey: Data
     public let hostID: String

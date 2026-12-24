@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Shared iPad-side Step 5 mutual-auth handshake verifier (used directly by `ClientSession` & fake-host attack tests).
+/// Client-side mutual-auth handshake verifier ensuring an unauthenticated peer never gains session access.
 /// Guarantees:
 /// - ZERO plaintext device name in `ClientHelloPayload` (encrypted inside `AuthConfirmPayload`).
 /// - Constant-time `serverAuthTag` verification (`E2EESession.constantTimeEqual`).
@@ -72,7 +72,7 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
         )
 
         guard E2EESession.constantTimeEqual(serverHello.serverAuthTag, expectedServerTag) else {
-            // CRITICAL (Spec 8.9): NEVER delete stored key on auth failure!
+            // Keep the stored device key intact so an impersonating host on another Wi-Fi cannot wipe pairing.
             return .failedKeepStoredKey(reason: "호스트 인증 실패: 상대 기기의 키가 일치하지 않습니다.")
         }
 
@@ -117,7 +117,7 @@ public extension ClientDeviceKeyStorage {
     }
 }
 
-/// Shared client-side secure handshake & pre-auth send gate used by both iPad `ClientSession` and Step 5 attack tests ([B]#6, #7).
+/// Single client-side owner of active E2EE session, auth credentials, handshake verification, and pre-auth send gate.
 /// Guarantees:
 /// - On `ServerHello` verification failure (wrong `serverAuthTag`, MITM key swap, malformed payload):
 ///   1. NEVER calls `keyStore.deleteDeviceKey` (stored 256-bit key remains intact).
@@ -368,7 +368,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     }
 
     private func abortKeepingStoredKey(reason: String) -> ServerHelloAction {
-        // CRITICAL ([B]#6, Spec 8.9):
+        // Keep stored key intact and never downgrade auth mode when a peer fails verification.
         // - NEVER call `keyStore.deleteDeviceKey(...)`
         // - NEVER downgrade `authMode` to PIN or any weaker auth scheme
         // - Clear E2EE session & abort the TCP/UDP connection immediately

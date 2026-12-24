@@ -39,7 +39,7 @@ public enum PairingKeyCodec {
 }
 
 /// Direct connection & single-use 256-bit pairing metadata embedded inside the temporary 2-minute QR code on macOS Host.
-/// Step 5: 6-digit PIN is completely removed.
+/// Ephemeral 256-bit QR payload valid for 2 minutes and invalidated after a single use.
 public struct PairingPayload: Codable, Equatable, Sendable {
     public let hostName: String
     public let hostID: String

@@ -67,7 +67,7 @@ final class FlowControlTests: XCTestCase {
         }
         XCTAssertEqual(ctrl.inFlightCount, 2)
 
-        // Disconnect & reconnect -> reset() MUST clear unacked list and highestAckedFrameID
+        // Disconnect & reconnect -> reset MUST clear unacked list and highestAckedFrameID
         ctrl.reset()
         XCTAssertEqual(ctrl.inFlightCount, 0)
         XCTAssertEqual(ctrl.onCaptureArrival(now: 100.0), .encodeImmediately)
@@ -389,7 +389,7 @@ final class FlowControlTests: XCTestCase {
         XCTAssertGreaterThan(sim.presentedFrameCount(from: dropTime + 3.0, to: dropTime + 4.0), 15)
     }
 
-    // MARK: - 11. Fake Link: RTT 300ms <-> 130ms Oscillation (Spec Section 12 Required Test #6)
+    // MARK: - 11. Fake Link: RTT 300ms <-> 130ms Oscillation (Required Test #6)
 
     func testFakeLinkRTTOscillation300msAnd130msDoesNotGrowUnboundedly() throws {
         let sim = try SimulatedStreamingScenario(

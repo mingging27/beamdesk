@@ -101,7 +101,7 @@ public struct NetworkSecurityView: View {
 
                     Section("접근 제어 · 무입력 종료 · 전원 관리") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Label("256비트 1회용 QR 키 + 맥북 승인 필수 (PIN 제거됨)", systemImage: "checkmark.shield.fill")
+                            Label("256비트 1회용 QR 키 + 맥북 승인 필수", systemImage: "checkmark.shield.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
                             Text("인증 전 연결은 4KB · 5초로 제한되며, 기존 활성 연결을 끊거나 영상 주소를 바꿀 수 없습니다.")

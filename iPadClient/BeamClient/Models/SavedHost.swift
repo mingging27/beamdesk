@@ -83,8 +83,8 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Secure iOS Keychain store for 256-bit persistent device keys protected by Touch ID / iPad Passcode (Spec 8.4 & 8.8).
-/// Legacy 6-digit PINs and Step 1–4 device tokens are purged on startup ([B]#1).
+/// Secure iOS Keychain store for 256-bit persistent device keys protected by Touch ID or iPad Passcode.
+/// Deprecated credentials from older storage keys are purged on startup.
 public enum KeychainStore {
     private static let service = "com.beamdesk.ipad.credentials.v2"
     private static let legacyService = "com.beamdesk.ipad.credentials"
@@ -93,7 +93,7 @@ public enum KeychainStore {
         "devicekey.\(hostID.uuidString)"
     }
 
-    /// Removes all legacy Step 1–4 PINs and old device tokens from the previous Keychain service ([B]#1).
+    /// Removes deprecated credential entries from older Keychain service identifiers on startup.
     public static func purgeLegacyCredentials() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -248,7 +248,7 @@ public final class ClientSettingsStore: ObservableObject {
     }
 
     public init() {
-        // Step 5 ([B]#1): Purge legacy iPad PINs and old device tokens on startup!
+        // Purge deprecated credential entries from older Keychain services on startup.
         KeychainStore.purgeLegacyCredentials()
 
         let ud = UserDefaults.standard

@@ -144,7 +144,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     }
 
     /// Proposes the next small high-quality P-frame pass if due and no pass is currently in-flight.
-    /// IMPORTANT ([A] 4.1 addendum #1): Does NOT increment `completedPasses` here!
+    /// Does NOT increment `completedPasses` here; passes count only after VideoToolbox actually emits an encoded frame.
     /// Callers MUST call `markPassEncoded(_:now:)` ONLY when a frame was actually encoded,
     /// or `cancelPendingPass(_:)` whenever the pass is skipped (e.g. cursor blink < 0.18s) or dropped.
     public func nextPassIfDue(

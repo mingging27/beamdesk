@@ -230,7 +230,7 @@ public final class PressedInputTracker: @unchecked Sendable {
     }
 }
 
-// MARK: - 5. Mac-Side Key Repeat Controller with 0.3s Keepalive Dead-Man Cutoff ([B]#5)
+// MARK: - 5. Mac-Side Key Repeat Controller (0.3s Keepalive Cutoff)
 
 /// Generates macOS-style hardware key repeat on the Mac host while iPad sends 0.1s `keyHoldKeepAlive` heartbeats.
 /// - Repeats non-modifier keys (arrows, backspace, characters, etc.) after `initialDelaySeconds` (0.40s) at `repeatIntervalSeconds` (0.035s).
@@ -476,7 +476,7 @@ public final class SoftKeyboardIMEProcessor: @unchecked Sendable {
     }
 }
 
-// MARK: - 7. Coding Shortcut Catalog (Spec Section 7)
+// MARK: - 7. Coding Shortcut Catalog
 
 public struct CodingShortcutSpec: Equatable, Sendable, Identifiable {
     public enum InterceptDisposition: String, Sendable {
@@ -513,7 +513,7 @@ public struct CodingShortcutSpec: Equatable, Sendable, Identifiable {
     }
 }
 
-/// Complete list of Spec Section 7 coding shortcuts (all 18 required combinations).
+/// Complete catalog of coding shortcuts prioritized over iPadOS defaults and mirrored on the virtual key bar.
 public enum CodingShortcutCatalog {
     public static let all: [CodingShortcutSpec] = [
         CodingShortcutSpec(id: "cmd-p", label: "⌘P", uiKeyInput: "p", macKeyCode: KeyCodeMap.macKeyP, modifiers: .command, disposition: .priorityOverSystem),
@@ -568,7 +568,7 @@ public enum CodingShortcutCatalog {
     }
 }
 
-// MARK: - 8. Hardware Keyboard Shortcut Deduplicator (No 60ms Heuristic, Caps-Lock Agnostic) ([A]#8)
+// MARK: - 8. Hardware Keyboard Shortcut Deduplicator (Held-Key Tracking, Caps-Lock Agnostic)
 
 /// Deduplicates `pressesBegan` and `UIKeyCommand` strictly using the set of currently held hardware keys:
 /// - Whichever of `pressesBegan` or `UIKeyCommand` arrives first dispatches the key press exactly ONCE.

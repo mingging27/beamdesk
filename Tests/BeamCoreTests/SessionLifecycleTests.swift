@@ -13,7 +13,7 @@ final class SessionLifecycleTests: XCTestCase {
         var serverRunning = false
         var displayedQR: PairingSessionManager.ActivePairing? = nil
 
-        // Simulates real HostServer.start(): always calls stop() -> cancelPairing() first, then starts listening.
+        // Simulates real HostServer.start: always calls stop -> cancelPairing first, then starts listening.
         let startServer: () async throws -> Void = {
             host.pairingManager.cancelPairing()
             serverRunning = true
@@ -519,7 +519,7 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(cancelled, ["192.168.0.10-tcp", "192.168.0.10-udp"], "중간에 실패하면 먼저 연 수신 소켓을 모두 취소해야 합니다.")
 
         // 2. UDPConnectionReaper: closes unauthenticated & old-session UDP connections after 10s without valid packet,
-        //    while keeping the current active UDP connection alive.
+        // while keeping the current active UDP connection alive.
         let reaper = UDPConnectionReaper(idleTimeoutSeconds: 10.0)
         let activeObj = DummyConn()
         let oldSessionObj = DummyConn()

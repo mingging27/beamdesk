@@ -2,10 +2,10 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-/// Comprehensive Step 3.1 tests covering review items [A]#1~#10 and [A] Tests #1~#4.
+/// Tests verifying strict ordered UDP shard transmission, keyframe pacing, loss gating, and pipeline restart behavior.
 final class SendOrderTests: XCTestCase {
 
-    // MARK: - [A] Test #1: SimulatedPipe Strict Chronological sendAt Ordering
+    // MARK: - SimulatedPipe Strict Chronological sendAt Ordering
 
     func testSimulatedPipeOvertakesFutureScheduledPacketInSendTimeOrder() {
         let pipe = SimulatedPipe<String>(bandwidthMbps: 10.0, oneWayLatencySeconds: 0.010)
@@ -21,7 +21,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(lateArrivals.map(\.packet), ["KEY_TAIL"])
     }
 
-    // MARK: - [A]#1 & [A] Test #2: OrderedVideoSendQueue Prevents P-Frames Overtaking Keyframe
+    // MARK: - OrderedVideoSendQueue Prevents P-Frames Overtaking Keyframe
 
     func testOrderedVideoSendQueuePreventsPFrameOvertakingKeyframe() {
         let pipe = SimulatedPipe<VideoShardPacket>(bandwidthMbps: 10.0, oneWayLatencySeconds: 0.020)
@@ -69,7 +69,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(completedOrder, [1, 2], "OrderedVideoSendQueue는 키프레임 마지막 조각 이후에만 P-프레임을 보내므로 키프레임이 버려지지 않고 순서대로 완성되어야 합니다.")
     }
 
-    /// [A]#1: Captures arriving while `isSendingKeyframe == true` must defer into waiting slot without encoding.
+    /// Captures arriving while `isSendingKeyframe == true` must defer into waiting slot without encoding.
     func testCaptureArrivalDefersToWaitingSlotWhileSendingKeyframe() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
         XCTAssertEqual(flow.onCaptureArrival(now: 1.000, isSendingKeyframe: true), .deferToWaitingSlot)
@@ -78,7 +78,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertTrue(flow.canEncodeNow(now: 1.050, isSendingKeyframe: false))
     }
 
-    // MARK: - [A] Test #3: 100Mbps, 0% Loss, FEC ON, 60/150/300/566KB Keyframes, 10s Continuous Scroll (< 0.3s max stall)
+    // MARK: - 100Mbps, 0% Loss, FEC ON, 60/150/300/566KB Keyframes, 10s Continuous Scroll (< 0.3s max stall)
 
     func test100MbpsZeroLossFECONLargeKeyframes10SecondsContinuousScrollNoStallOver0_3s() throws {
         let keyframeSizes = [60_000, 150_000, 300_000, 566_000]
@@ -245,7 +245,7 @@ final class SendOrderTests: XCTestCase {
         }
     }
 
-    // MARK: - [A]#2: 10-Second Peak Throughput for Keyframe Pacing
+    // MARK: - 10-Second Peak Throughput for Keyframe Pacing
 
     func testKeyframePacingUses10SecondPeakThroughputWhenUncongestedAndRecentWhenCongested() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
@@ -282,7 +282,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(congestedBps, recentLow, accuracy: 1.0, "혼잡할 때만 최근 측정 속도로 낮춰야 합니다.")
     }
 
-    // MARK: - [A]#3 & [A] Test #4: 30s Typing (3KB every 0.18s, RTT 35~80ms, 0% loss) NEVER Drops Quality
+    // MARK: - 30s Typing (3KB every 0.18s, RTT 35~80ms, 0% loss) NEVER Drops Quality
 
     func testTyping30SecondsAtRTT35to80msZeroLossNeverDropsQuality() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40)
@@ -331,7 +331,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(qc.currentLongEdge, 2360, "타이핑 중 화질(해상도)이 한 번도 내려가면 안 됩니다.")
     }
 
-    /// [A]#3: Loss rate with fewer than 20 frames in last 1s MUST NOT trigger quality reduction,
+    /// Loss rate with fewer than 20 frames in last 1s MUST NOT trigger quality reduction,
     /// while >= 20 samples DOES trigger backoff; throughputCongested requires deferredCaptureRatio1s >= 0.30.
     func testLossRateSampleCountGateAndDeferredCaptureRatioGate() {
         let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
@@ -354,7 +354,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertLessThan(realLossDec.targetFPS, 60, "최근 1초 표본이 20장 이상이고 손실률이 5% 이상이면 화질을 낮춰야 합니다.")
     }
 
-    // MARK: - [A]#4: Pipeline Restart Uses QualityController Current Values + Single-Flight Coalescer
+    // MARK: - Pipeline Restart Uses QualityController Current Values + Single-Flight Coalescer
 
     func testPipelineRestartPreservesQualityControllerValuesAndCoalescesOverlappingRestarts() {
         let qc = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: 2360)
@@ -394,7 +394,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertTrue(coalescer.requestRestart(), "종료 후 새 요청은 다시 실행될 수 있어야 합니다.")
     }
 
-    // MARK: - [A]#6: KeyframeRequestScheduler Retries Every 0.25s Without Losing Throttled Requests
+    // MARK: - KeyframeRequestScheduler Retries Every 0.25s Without Losing Throttled Requests
 
     func testKeyframeRequestSchedulerRetriesEvery0_25sAndSuppressesWhileReceivingKeyframe() {
         let sched = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
@@ -423,7 +423,7 @@ final class SendOrderTests: XCTestCase {
         )
     }
 
-    // MARK: - [A]#7: Recovery Keyframe Skipped While Sending Keyframe + 0.5s Bandwidth Budget
+    // MARK: - Recovery Keyframe Skipped While Sending Keyframe + 0.5s Bandwidth Budget
 
     func testRecoveryKeyframeSkippedWhileSendingKeyframeAndBudgetedToHalfSecond() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20, ackStallTimeoutSeconds: 1.0) // limit = 4
@@ -446,7 +446,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(budget2Mbps, 16_000)
     }
 
-    // MARK: - [A]#8: Sharpener Defers on User Input & Ignores Tiny Cursor Blink
+    // MARK: - Sharpener Defers on User Input & Ignores Tiny Cursor Blink
 
     func testSharpenerDefersOnUserInputAndIgnoresTinyCursorBlink() {
         let sharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
@@ -483,7 +483,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(sharpener.nextPassIfDue(now: 2.710, bandwidthBytesPerSec: 500_000, inFlightCount: 0)?.passIndex, 1)
     }
 
-    // MARK: - [A]#9: Output-Order Frame Numbering & Forced Keyframe Retry on Drop
+    // MARK: - Output-Order Frame Numbering & Forced Keyframe Retry on Drop
 
     func testEncoderOutputSequencerAvoidsFrameIDGapsAndRetriesDroppedForcedKeyframe() {
         let seq = EncoderOutputSequencer()
@@ -516,7 +516,7 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(seq.allocateOutputFrameID(), 3)
     }
 
-    // MARK: - [A]#10: Whole-Link Stall Preserves Partial Frame; Other-Traffic Stall Expires After 0.16s
+    // MARK: - Whole-Link Stall Preserves Partial Frame; Other-Traffic Stall Expires After 0.16s
 
     func testWholeLinkRadioStallDoesNotDiscardInProgressPartialFrame() {
         let reassembler = FrameReassembler(maxBufferedFrames: 24)

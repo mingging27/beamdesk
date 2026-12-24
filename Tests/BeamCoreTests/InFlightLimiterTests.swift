@@ -2,11 +2,11 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-/// Red-phase tests for Step 2.1 review items [A] 1~7.
-/// Each test reproduces a specific bug/gap in Step 2 before the fix is applied.
+/// Tests verifying monotonic frame numbering, p10 RTT in-flight bounding, PTS monotonicity, and decode queue recovery.
+/// Each test reproduces a specific bug/gap in before the fix is applied.
 final class InFlightLimiterTests: XCTestCase {
 
-    /// [A]#1: Mid-session settings change after 600 frames MUST keep frameIDs monotonic
+    /// Mid-session settings change after 600 frames MUST keep frameIDs monotonic
     /// so iPad's FrameReassembler & ClientAckAccumulator immediately accept the next frame
     /// and late ACKs from pre-reconfigure frames do not block new ACKs.
     func testMidSessionReconfigureAfter600FramesContinuesMonotonicallyWithoutStaleAckBlocking() {
@@ -74,7 +74,7 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertFalse(staleAck600.accepted)
     }
 
-    /// [A]#2: After 5s static screen -> burst transmit -> first ACK arrives 400ms later:
+    /// After 5s static screen -> burst transmit -> first ACK arrives 400ms later:
     /// MUST NOT trigger ACK stall recovery!
     func testStaticScreen5SecondsThenFirstAckAt400msIsNotTreatedAsAckStall() {
         let ctrl = InFlightFrameController(
@@ -109,7 +109,7 @@ final class InFlightLimiterTests: XCTestCase {
         )
     }
 
-    /// [A]#4a: In-flight limit must use 10th-percentile (lower 10%) RTT over last 10s,
+    /// a: In-flight limit must use 10th-percentile (lower 10%) RTT over last 10s,
     /// NOT median RTT, so self-induced queueing spikes do not inflate the window to 14 frames.
     func testInFlightLimitUsesLower10PercentRTTNotMedian() {
         let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)
@@ -130,7 +130,7 @@ final class InFlightLimiterTests: XCTestCase {
         )
     }
 
-    /// [A]#3: Re-encoding a stored/buffered frame with the same old PTS MUST produce a strictly newer PTS.
+    /// Re-encoding a stored/buffered frame with the same old PTS MUST produce a strictly newer PTS.
     func testMonotonicPTSAdjusterAlwaysAdvancesPTSOnReencode() {
         let adjuster = MonotonicPTSAdjuster()
         let pts1 = adjuster.nextPTSUs(candidatePTSUs: 1_000_000, now: 10.000)
@@ -150,7 +150,7 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertGreaterThan(pts4, pts3)
     }
 
-    /// [A]#4b: In-flight bytes must be capped at `measuredThroughput * (baseRTT + 60ms)` while always allowing >= 2 frames.
+    /// b: In-flight bytes must be capped at `measuredThroughput * (baseRTT + 60ms)` while always allowing >= 2 frames.
     func testInFlightByteCapRestrictsQueueWhileAlwaysAllowingTwoFrames() {
         let ctrl = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 40) // frameLimit = 5
 
@@ -184,7 +184,7 @@ final class InFlightLimiterTests: XCTestCase {
         )
     }
 
-    /// [A]#6: When DecodeQueueGate exceeds 3 frames and a keyframe is inside the queue,
+    /// When DecodeQueueGate exceeds 3 frames and a keyframe is inside the queue,
     /// it MUST keep the most recent keyframe and all subsequent frames (not drop them and request a new keyframe).
     func testDecodeQueueGatePreservesMostRecentKeyframeAndTrailingFramesOnOverflow() {
         let gate = DecodeQueueGate<String>(maxPendingFrames: 3)
@@ -201,7 +201,7 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertEqual(gate.popNext()?.item, "P4")
     }
 
-    /// [A]#7: Client re-sends latest cumulative ACK every 0.1s so a lost final ACK recovers in ~0.1s
+    /// Client re-sends latest cumulative ACK every 0.1s so a lost final ACK recovers in ~0.1s
     /// instead of waiting 1s for ACK stall recovery, without polluting RTT/throughput.
     func testPeriodic0_1sAckRetransmitRecoversLostFinalAckWithoutSkewingRTT() {
         let clientAck = ClientAckAccumulator()

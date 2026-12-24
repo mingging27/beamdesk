@@ -1,10 +1,10 @@
 import XCTest
 @testable import BeamCore
 
-/// Comprehensive Step 4.1 tests covering review fixes [A]#2, #3, #4, #5, #8, #9.
+/// Comprehensive tests covering review fixes , #3, #4, #5, #8, #9.
 final class PipelineAndShortcutTests: XCTestCase {
 
-    // MARK: - [A]#2: Pipeline Generation Isolation Prevents Stale Callback Leaks
+    // MARK: - Pipeline Generation Isolation Prevents Stale Callback Leaks
 
     func testStalePipelineCallbackDoesNotLeakPendingEncodeCountAfterReconfigure() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
@@ -38,7 +38,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertEqual(flow.inFlightCount, 0)
     }
 
-    // MARK: - [A]#3: PipelineRestartCoalescer Never Clears `isRunning` While Active
+    // MARK: - PipelineRestartCoalescer Never Clears `isRunning` While Active
 
     func testPipelineRestartCoalescerDoesNotAllowOverlapAfterDisconnectCancel() {
         let coalescer = PipelineRestartCoalescer()
@@ -62,7 +62,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertTrue(coalescer.requestRestart(), "이전 실행이 완전히 끝난 뒤에는 새 재시작이 실행되어야 합니다.")
     }
 
-    // MARK: - [A]#4: Commit & Reset Korean IME Before Click / Drag / Navigation / Shortcut / Virtual Bar
+    // MARK: - Commit & Reset Korean IME Before Click / Drag / Navigation / Shortcut / Virtual Bar
 
     func testKoreanClickBetweenSyllablesDoesNotSendBackspace() {
         // Test BOTH unmarked ("하" already committed) AND marked ("하" still composing) scenarios!
@@ -106,7 +106,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         }
     }
 
-    // MARK: - [A]#5: Tiny Cursor Blink Never Resets In-Progress Sharpening (60s @ 80ms RTT, 0.5s Blink -> 1 Full Run)
+    // MARK: - Tiny Cursor Blink Never Resets In-Progress Sharpening (60s @ 80ms RTT, 0.5s Blink -> 1 Full Run)
 
     func testSharpeningCompletesOnceDespiteBlinkingCursorEvery0_5sAt80msRTTFor60Seconds() {
         let sharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
@@ -163,8 +163,8 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertEqual(sharpener.completedPassCount, 0)
 
         // 2. Full 60s cursor-blink simulation WITH exact ScreenCaptureEngine 0.18s live-capture skip guard:
-        //    Cursor blinks every 0.5s starting at t=0.25s (updating lastLiveCaptureAt even though dirtyAreaRatio < 0.005).
-        //    Verify ALL 3 passes actually get encoded (NOT 0, 1, or 2!) and NEVER more than 3!
+        // Cursor blinks every 0.5s starting at t=0.25s (updating lastLiveCaptureAt even though dirtyAreaRatio < 0.005).
+        // Verify ALL 3 passes actually get encoded (NOT 0, 1, or 2!) and NEVER more than 3!
         let simSharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
         simSharpener.onScreenChanged(now: 0.000, dirtyAreaRatio: 0.50)
         var lastLiveCaptureAt: TimeInterval = 0.000
@@ -210,7 +210,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertEqual(freshPass?.passIndex, 1)
     }
 
-    // MARK: - [A]#8: Shortcut Deduplication via Held Keys (Both Orders, Ignore Repeat UIKeyCommand, Ignore Caps Lock)
+    // MARK: - Shortcut Deduplication via Held Keys (Both Orders, Ignore Repeat UIKeyCommand, Ignore Caps Lock)
 
     func testShortcutDeduplicatorHandlesBothOrdersIgnoresRepeatsAndIgnoresCapsLock() {
         let dedup = KeyboardShortcutDeduplicator()
@@ -243,7 +243,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         _ = dedup.finishCommandDispatchTurn()
     }
 
-    // MARK: - [A]#9: Keyframe-Pacing Deferrals Excluded From `deferredCaptureRatio1s`
+    // MARK: - Keyframe-Pacing Deferrals Excluded From `deferredCaptureRatio1s`
 
     func testKeyframePacingDeferralExcludedFromDeferredCaptureRatio1s() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 20)
@@ -262,7 +262,7 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertEqual(ratio, 0.0, accuracy: 0.001, "키프레임 전송 때문에 밀린 캡처는 deferredCaptureRatio1s에서 제외해야 합니다 (실측: \(ratio)).")
     }
 
-    // MARK: - [A] Check 4 Root Cause: High-RTT (80ms) Clean 8 Mbps Link With Small App-Limited P-Frames Must NOT Self-Strangle
+    // MARK: - High-RTT (80ms) Clean 8 Mbps Link With Small App-Limited P-Frames Must NOT Self-Strangle
 
     func testHighRTT8MbpsSmallFramesDoesNotSelfStrangleOrCollapseQuality() {
         let flow = InFlightFrameController(targetFPS: 60, defaultInitialRTTMs: 30)

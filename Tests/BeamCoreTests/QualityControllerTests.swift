@@ -4,7 +4,7 @@ import CryptoKit
 
 final class QualityControllerTests: XCTestCase {
 
-    // MARK: - 1. 5 Mbps, 0% Loss: 150 KB and 300 KB Keyframes Complete Intact ([B]#3 & Spec 12)
+    // MARK: - 1. 5 Mbps, 0% Loss: 150 KB and 300 KB Keyframes Complete Intact
 
     func test5MbpsZeroLoss150KBKeyframeCompletes() throws {
         try assertLargeKeyframeCompletesAt5Mbps(payloadBytes: 150_000)
@@ -37,7 +37,7 @@ final class QualityControllerTests: XCTestCase {
             prepared.append((outer, outer.encode().count))
         }
 
-        // Apply Step 3 Keyframe PacketPacer (5 Mbps = 625,000 B/s)
+        // Apply Keyframe PacketPacer (5 Mbps = 625,000 B/s)
         let offsets = PacketPacer.planSendOffsets(
             shardSizes: prepared.map(\.1),
             isKeyframe: true,
@@ -71,7 +71,7 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertEqual(reassembler.totalFramesDropped, 0)
     }
 
-    // MARK: - 2. Last-Frame Loss Followed by Static Screen Recovers Within 1 Second (Spec 6.1, 6.2, 12)
+    // MARK: - 2. Last-Frame Loss Followed by Static Screen Recovers Within 1 Second
 
     func testLastFrameLossThenStaticScreenRecoversWithin1Second() throws {
         // Test BOTH whole-last-frame loss and partial-shard loss before screen goes completely static!
@@ -184,7 +184,7 @@ final class QualityControllerTests: XCTestCase {
                     link.clientToHostTCP.enqueue(req, sizeBytes: 32, at: now)
                 }
 
-                // Host receives keyframe request -> IMMEDIATELY re-encodes stored last frame as keyframe (Spec 6.2)!
+                // Host receives keyframe request -> IMMEDIATELY re-encodes stored last frame as keyframe !
                 for req in link.clientToHostTCP.drainArrivals(upTo: now) {
                     hostReceivedKeyframeRequestAt = req.deliverAt
                     _ = try hostSendFrame(isKeyframe: true, payloadSize: 30_000, at: req.deliverAt)
@@ -205,7 +205,7 @@ final class QualityControllerTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. 10 Minutes Normal -> Total Loss Detected Within 1 Second (Spec 6.5, 12)
+    // MARK: - 3. 10 Minutes Normal -> Total Loss Detected Within 1 Second
 
     func testTenMinutesNormalThenTotalLossDetectedWithin1Second() {
         let reassembler = FrameReassembler(maxBufferedFrames: 24)
@@ -259,7 +259,7 @@ final class QualityControllerTests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Early Loss Followed by Recovery Within 30 Seconds (Spec 6.6, 12)
+    // MARK: - 4. Early Loss Followed by Recovery Within 30 Seconds
 
     func testEarlyLossRecoversFullCodingQualityWithin30Seconds() {
         let qc = CodingQualityController(
@@ -293,7 +293,7 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertEqual(qc.currentFPS, 60, "초반 손실 해소 후 30초 안에 프레임률이 회복되어야 합니다.")
     }
 
-    // MARK: - 5. Stall-Burst Link (0.4s, 0.8s, 1.4s, 0.7s stalls -> burst -> 30~140ms stable) ([B]#4 & Spec 12)
+    // MARK: - 5. Stall-Burst Link (0.4s, 0.8s, 1.4s, 0.7s stalls -> burst -> 30~140ms stable)
 
     func testStallBurstHotspotLinkDoesNotCollapseQualityAndShowsLatestWithin0_2sAfterStall() throws {
         let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.050, udpLossRate: 0.0)
@@ -311,7 +311,7 @@ final class QualityControllerTests: XCTestCase {
         var presented: [(frameID: UInt32, capturedAt: TimeInterval, presentedAt: TimeInterval)] = []
         var reconnectTriggered = false
 
-        // Exact hotspot stall schedule from Spec Section 12: 0.4s, 0.8s, 1.4s, 0.7s stalls followed by stable 30~140ms RTT
+        // Exact hotspot stall schedule from : 0.4s, 0.8s, 1.4s, 0.7s stalls followed by stable 30~140ms RTT
         let stalls: [(start: TimeInterval, duration: TimeInterval)] = [
             (1.0, 0.4),
             (2.2, 0.8),
@@ -426,7 +426,7 @@ final class QualityControllerTests: XCTestCase {
                 }
             }
 
-            // Hotspot unresponsiveness threshold is 3.0s (Step 6): max stall is 1.4s -> zero reconnects!
+            // Hotspot unresponsiveness threshold is 3.0s (): max stall is 1.4s -> zero reconnects!
             if flow.inFlightCount > 0, let lastP = presented.last, (now - lastP.presentedAt) > 3.0 {
                 reconnectTriggered = true
             }
@@ -450,7 +450,7 @@ final class QualityControllerTests: XCTestCase {
         }
     }
 
-    // MARK: - 6. Coding Mode Ladder Order (FPS -> Bitrate -> Resolution) & 1920 Hard Floor (Spec 6.6, 12)
+    // MARK: - 6. Coding Mode Ladder Order (FPS -> Bitrate -> Resolution) & 1920 Hard Floor
 
     func testCodingModeLadderOrderAndMinimumLongEdge1920() {
         let qc = CodingQualityController(
@@ -498,7 +498,7 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertEqual(qc.currentLongEdge, 1920, "최종 해상도 하한은 정확히 긴 변 1920이어야 합니다.")
     }
 
-    // MARK: - 7. Static-Screen Progressive Sharpening & New Input Preemption ([B]#2 & Spec 6.6, 12)
+    // MARK: - 7. Static-Screen Progressive Sharpening & New Input Preemption
 
     func testStaticScreenProgressiveSharpeningRespects0_1sBudgetAndYieldsToNewInput() {
         let sharpener = StaticScreenSharpener(
@@ -547,7 +547,7 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertNil(p4, "정지 화면 선명화가 완료된 뒤에는 무한 반복 전송하지 않아야 합니다.")
     }
 
-    // MARK: - 8. Decode Error Suppresses Subsequent P-Frames Until Keyframe ([B]#1)
+    // MARK: - 8. Decode Error Suppresses Subsequent P-Frames Until Keyframe
 
     func testDecodeErrorSuppressesSubsequentPFramesUntilKeyframeArrives() {
         let gate = DecodeQueueGate<String>(maxPendingFrames: 3)
@@ -582,7 +582,7 @@ final class QualityControllerTests: XCTestCase {
         XCTAssertEqual(gate.popNext()?.item, "P6")
     }
 
-    // MARK: - 9. Realistic 150KB / 300KB Keyframes Under 12Mbps -> 10Mbps -> 2Mbps Drop ([B]#3)
+    // MARK: - 9. Realistic 150KB / 300KB Keyframes Under 12Mbps -> 10Mbps -> 2Mbps Drop
 
     func testBandwidthDropWith150KBAnd300KBKeyframesAndUDPQualityController() throws {
         for keyframeBytes in [150_000, 300_000] {

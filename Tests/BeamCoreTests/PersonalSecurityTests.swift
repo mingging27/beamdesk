@@ -2,7 +2,7 @@ import XCTest
 import CryptoKit
 @testable import BeamCore
 
-/// Comprehensive Step 5 Personal Security test suite covering Spec Section 8, [B]#1~#4 attacks, and Spec Section 12.
+/// Comprehensive Personal Security test suite covering , ~#4 attacks, and .
 final class PersonalSecurityTests: XCTestCase {
 
     // MARK: - Helpers
@@ -78,7 +78,7 @@ final class PersonalSecurityTests: XCTestCase {
         }
     }
 
-    // MARK: - 1. Zero Plaintext Names Before Auth & Zero Legacy 6-Digit PIN (Spec 8.1, 8.10)
+    // MARK: - 1. Zero Plaintext Names Before Auth & Zero Legacy 6-Digit PIN
 
     func testPreAuthHandshakePayloadsDoNotLeakPlaintextNames() throws {
         let clientAuth = ClientAuthCoordinator()
@@ -159,7 +159,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 4, "5단계 인증 프로토콜 변경으로 버전을 4 이상으로 올려야 합니다.")
     }
 
-    // MARK: - 2. Attack #1 ([B]#4 & Spec 12): Unknown Device Connecting During Active Session Does Not Disrupt Screen
+    // MARK: - 2. Attack #1 : Unknown Device Connecting During Active Session Does Not Disrupt Screen
 
     func testUnknownDeviceAttemptDuringActiveSessionDoesNotDisruptActiveScreen() throws {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -238,7 +238,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertEqual(dec?.plaintext, Data([0x36, 1, 2, 3]), "공격 시도 후에도 기존 활성 화면/UDP 세션이 끊기지 않아야 합니다.")
     }
 
-    // MARK: - 3. Attack #2 ([B]#4): Replaying Previous Auth Messages Is Rejected
+    // MARK: - 3. Attack #2 : Replaying Previous Auth Messages Is Rejected
 
     func testReplayingPreviousAuthMessagesIsRejected() throws {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -297,7 +297,7 @@ final class PersonalSecurityTests: XCTestCase {
         }
     }
 
-    // MARK: - 4. Attack #3 ([B]#4): Expired (> 2 min) QR and Already-Used (Single-Use) QR Rejected
+    // MARK: - 4. Attack #3 : Expired (> 2 min) QR and Already-Used (Single-Use) QR Rejected
 
     func testExpiredOver2MinQRAndAlreadyUsedSingleUseQRAreRejected() {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -340,7 +340,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertNotNil(secondUse.rejection)
     }
 
-    // MARK: - 5. Attack #4 ([B]#4 & Spec 12): Multiple Wrong-Key Attempts & Fake Host Preserve Stored Key
+    // MARK: - 5. Attack #4 : Multiple Wrong-Key Attempts & Fake Host Preserve Stored Key
 
     func testMultipleWrongKeyAttemptsRejectedAndStoredValidKeyRemainsIntact() throws {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -432,7 +432,7 @@ final class PersonalSecurityTests: XCTestCase {
             return XCTFail("틀린 키로 응답하는 가짜 호스트는 거절되어야 합니다.")
         }
 
-        // Spec 8.9 & 12: iPad MUST NOT delete `iPadStoredKey` on auth failure!
+        // iPad MUST NOT delete `iPadStoredKey` on auth failure!
         XCTAssertEqual(iPadStoredKey, validKey.raw, "가짜 호스트 인증 실패 시 저장된 키를 지우면 안 됩니다.")
 
         // 2. iPad falls back to Tailscale -> hits Real Mac using the preserved stored key -> SUCCEEDS!
@@ -448,7 +448,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertNotNil(realReconnect.clientSession)
     }
 
-    // MARK: - 6. Attack #5 ([B]#4 & Spec 8.10, 12): Pre-Auth > 4KB Data or > 5s Idle Is Disconnected
+    // MARK: - 6. Attack #5 : Pre-Auth > 4KB Data or > 5s Idle Is Disconnected
 
     func testPreAuthExceeding4KBOrIdlingOver5SecondsIsDisconnected() {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -480,7 +480,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertEqual(expired, [idleID], "인증 전에 5초 넘게 아무것도 보내지 않는 접속은 종료되어야 합니다.")
     }
 
-    // MARK: - 7. Attack #6 ([B]#4 & Spec 8.3, 12): Revoked iPad Rejected & 1-Device Max Replacement
+    // MARK: - 7. Attack #6 : Revoked iPad Rejected & 1-Device Max Replacement
 
     func testRevokedIPadKeyIsRejectedAndNewRegistrationRevokesOldKey() throws {
         let host = HostAuthCoordinator(hostID: "mac-host-1")
@@ -657,7 +657,7 @@ final class PersonalSecurityTests: XCTestCase {
         )
     }
 
-    // MARK: - 9. Step 5 Addendum ([B]#6, #7): Fake Mac Zero-Leak Abort, MITM Public-Key Swap, Full Pre-Auth Wire Privacy
+    // MARK: - 9. (, #7): Fake Mac Zero-Leak Abort, MITM Public-Key Swap, Full Pre-Auth Wire Privacy
 
     private final class RecordingClientTransport: ClientTransportLayer, @unchecked Sendable {
         private let lock = NSLock()
@@ -723,7 +723,7 @@ final class PersonalSecurityTests: XCTestCase {
         }
     }
 
-    /// [B]#6 & #7 Attack 1: Fake Mac sends wrong auth tag -> iPad keeps stored key, never downgrades auth,
+    /// Fake Mac sends wrong auth tag -> iPad keeps stored key, never downgrades auth,
     /// sends ZERO input and ZERO clipboard packets, and disconnects immediately; Real Mac still works afterwards.
     func testFakeMacWrongAuthTagKeepsStoredKeySendsZeroInputAndClipboardAndDisconnects() throws {
         let hostUUID = UUID()
@@ -859,7 +859,7 @@ final class PersonalSecurityTests: XCTestCase {
         XCTAssertEqual(keyStore.deleteCallCount, 0)
     }
 
-    /// [B]#7 Attack 2: Active MITM swaps both sides' X25519 ephemeral public keys (plus one-way swaps) -> BOTH iPad and Mac reject!
+    /// Active MITM swaps both sides' X25519 ephemeral public keys (plus one-way swaps) -> BOTH iPad and Mac reject!
     func testMITMPublicKeySubstitutionRejectedByBothIPadAndMac() throws {
         let hostUUID = UUID()
         let shared256Key = PairingKeyCodec.generate256BitKey()
@@ -1050,7 +1050,7 @@ final class PersonalSecurityTests: XCTestCase {
         }
     }
 
-    /// [B]#7 Attack 3: Inspect EVERY raw TCP wire packet exchanged before auth (ClientHello, ServerHello, AuthConfirm, AuthError)
+    /// Inspect EVERY raw TCP wire packet exchanged before auth (ClientHello, ServerHello, AuthConfirm, AuthError)
     /// plus post-auth encrypted `hostInfo` to guarantee ZERO Mac name or iPad name leaks on the wire!
     func testPreAuthWireTrafficContainsNeitherMacNameNorIPadName() throws {
         let secretMacName = "길동의 MacBook Air SecretHost"

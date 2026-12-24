@@ -259,7 +259,7 @@ public final class VideoEncoder: @unchecked Sendable {
             let cbGen = self.callbackLock.withLock { self.activeCallbackGeneration }
             let (token, shouldForceKey) = self.sequencer.beginSubmit(forceKeyframe: forceKeyframe)
 
-            // [A]#6: Apply keyframeBudget to ALL forced keyframes (first frame, moving/static request, recovery)!
+            // Apply keyframeBudget to all forced keyframes so no single I-frame stalls the link.
             let effectiveBudget: EncodeRateBudget?
             if let explicit = rateBudget {
                 effectiveBudget = explicit

@@ -1,7 +1,7 @@
 import XCTest
 @testable import BeamCore
 
-/// Comprehensive Step 4 (조작감) tests covering Spec Section 7, Spec Section 12 Required Test #10, and Review [B]#1~#5.
+/// Comprehensive (조작감) tests covering , Required Test #10, and Review ~#5.
 final class InputInteractionTests: XCTestCase {
 
     // MARK: - 1. Immediate First-Tap Click & Unified MultiClickResolver (Touch / Trackpad / Mouse)
@@ -36,7 +36,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(resolver.registerClick(button: 0, x: -1, y: -1, isRelativeMode: true, at: 3.25), 1)
     }
 
-    // MARK: - 2. Drag Start Anchor Uses Initial Touch-Down Point ([B]#1)
+    // MARK: - 2. Drag Start Anchor Uses Initial Touch-Down Point
 
     func testDragStartAnchorPreservesInitialFingerDownPositionNotPostPanThreshold() {
         let anchor = DragStartAnchor()
@@ -54,7 +54,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(second.x, 150.0, accuracy: 0.001)
     }
 
-    // MARK: - 3. Drag Ordering Over Same Ordered TCP Path ([B]#2)
+    // MARK: - 3. Drag Ordering Over Same Ordered TCP Path
 
     func testDragEventsMustNotReorderWhenDownMoveUpUseSameOrderedPath() {
         let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.040)
@@ -106,7 +106,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(dragArrivalOrder, ["DOWN", "MOVE1", "MOVE2", "UP"], "드래그 중 누름·이동·뗌의 순서가 뒤바뀌면 안 됩니다.")
     }
 
-    // MARK: - 4. Disconnect / Background Releases Every Held Button & Key ([B]#3)
+    // MARK: - 4. Disconnect / Background Releases Every Held Button & Key
 
     func testPressedInputTrackerReleasesAllHeldButtonsAndKeysOnDisconnectOrBackground() throws {
         let tracker = PressedInputTracker()
@@ -134,7 +134,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertEqual(decoded, .releaseAllInputs)
     }
 
-    // MARK: - 5. Mac-Side Key Repeat, 0.3s Keepalive Cutoff & Disconnect Immediate Stop ([B]#5 & Spec 12)
+    // MARK: - 5. Mac-Side Key Repeat, 0.3s Keepalive Cutoff & Disconnect Immediate Stop
 
     func testKeyHoldKeepAliveBinaryEventExistsAndRoundTrips() {
         let ev = InputEvent.keyHoldKeepAlive(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: BeamModifiers.option.rawValue)
@@ -145,7 +145,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertFalse(ev.isMeasurableClickOrKey)
     }
 
-    /// [B]#5: Mac generates macOS-style repeat while 0.1s keepalives arrive, and stops + releases within 0.3s if keepalive stops!
+    /// Mac generates macOS-style repeat while 0.1s keepalives arrive, and stops + releases within 0.3s if keepalive stops!
     func testMacKeyRepeatGeneratesRepeatsWhileKeepAliveFlowsAndAutoReleasesAfter0_3sSilence() {
         let repeater = MacKeyRepeatController(
             initialDelaySeconds: 0.40,
@@ -201,7 +201,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertFalse(repeater.hasHeldKeys)
     }
 
-    /// Spec Section 12 Required Test #10: "키를 누른 상태에서 연결이 끊기면 맥에서 반복 입력이 즉시 멈춤"
+    /// Required Test #10: "키를 누른 상태에서 연결이 끊기면 맥에서 반복 입력이 즉시 멈춤"
     func testMacKeyRepeatStopsImmediatelyOnDisconnectWhileKeyIsHeld() {
         let repeater = MacKeyRepeatController(
             initialDelaySeconds: 0.40,
@@ -328,7 +328,7 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertTrue(bs.shouldResetFieldToSentinel)
     }
 
-    // MARK: - 7. Complete Spec 7 Coding Shortcut Catalog & HID Mappings
+    // MARK: - 7. Complete Coding Shortcut Catalog & HID Mappings
 
     func testCodingShortcutCatalogAndHIDMappingsAreComplete() {
         let requiredIDs: Set<String> = [

@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Shared Host-side Step 5 authentication & session-isolation state machine (used directly by `HostServer` & attack tests).
+/// Host-side mutual authentication & pre-auth session-isolation state machine used by `HostServer` and security tests.
 /// Guarantees:
 /// - Unauthenticated connections NEVER touch `activeTCPConnID`, `activeUDPConnID`, or `activeE2EESession`.
 /// - 6-digit PIN is completely absent; accepts ONLY a valid 2-min single-use 256-bit QR key (with Mac approval)

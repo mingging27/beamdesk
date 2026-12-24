@@ -5,7 +5,7 @@ import CryptoKit
 
 final class BeamCoreTests: XCTestCase {
 
-    // MARK: - Step 1 Simplification & Protocol Invariants
+    // MARK: - Simplification & Protocol Invariants
 
     func testCodingDefaultConfigMatchesStep1Spec() {
         let cfg = StreamConfig()
@@ -123,7 +123,7 @@ final class BeamCoreTests: XCTestCase {
         XCTAssertEqual(transport.classifyAllowedBoundLocalIP("192.168.35.10%en0"), .homeWiFi)
         XCTAssertNil(transport.classifyAllowedBoundLocalIP("10.0.0.1"))
 
-        // After transport.stop(), allowed local IP map is cleared
+        // After transport.stop, allowed local IP map is cleared
         transport.stop()
         XCTAssertNil(transport.classifyAllowedBoundLocalIP("100.88.12.34"))
         XCTAssertNil(transport.classifyAllowedBoundLocalIP("192.168.35.10"))

@@ -103,7 +103,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         onFrameCaptured: @escaping FrameCapturedHook,
         onError: @escaping @Sendable (Error) -> Void
     ) async throws -> (displayID: UInt32, width: Int, height: Int) {
-        // 1. Fully stop previous SCStream & invalidate previous VideoEncoder FIRST ([A]#2)
+        // Fully stop previous SCStream and invalidate previous VideoEncoder first so old callbacks cannot mutate new pipeline counts.
         await stop()
 
         var clampedConfig = config

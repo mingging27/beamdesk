@@ -1,7 +1,7 @@
 import SwiftUI
 import BeamCore
 
-/// Edge-to-edge native 60Hz Metal remote desktop viewport with Step 1 Measurement HUD,
+/// Edge-to-edge native 60Hz Metal remote desktop viewport with latency measurement HUD,
 /// collapsible floating toolbar, virtual modifier/function key bar, and display switcher.
 public struct RemoteSessionView: View {
     let host: SavedHost
@@ -39,7 +39,7 @@ public struct RemoteSessionView: View {
             )
             .ignoresSafeArea()
 
-            // 3. Top Toolbar + Step 1 Measurement HUD + Virtual Modifier Bar
+            // 3. Top Toolbar + Latency Measurement HUD + Virtual Modifier Bar
             VStack(spacing: 8) {
                 topFloatingToolbar
                     .padding(.top, 10)

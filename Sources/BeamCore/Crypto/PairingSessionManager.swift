@@ -154,7 +154,7 @@ public enum KeychainUpsertPolicy {
     }
 }
 
-/// Cleans up legacy Step 1–4 PIN, device token, and `trustedDevices` entries from UserDefaults ([B]#1).
+/// Removes deprecated UserDefaults credentials on startup so keys are kept solely in Keychain.
 public enum LegacyCredentialCleaner {
     public static let legacyMacUserDefaultsKeys: [String] = [
         "beamdesk.host.pin",

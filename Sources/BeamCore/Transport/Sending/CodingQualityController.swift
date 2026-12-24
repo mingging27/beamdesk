@@ -39,7 +39,7 @@ public struct CodingQualityDecision: Sendable, Equatable {
     }
 }
 
-/// Step 3 UDP-ACK-driven quality controller for "코딩" mode (injectable time for deterministic fake-link testing).
+/// UDP-ACK-driven quality controller for "코딩" mode with injectable time for deterministic simulation testing.
 /// Rules:
 /// - Driven strictly by UDP `FrameAckPacket` RTT/throughput (NOT TCP ping).
 /// - Declares delay congestion ONLY when even the **lowest RTT in the last 1 second** rises together above base RTT.

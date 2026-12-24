@@ -26,7 +26,7 @@ public struct AddHostSheet: View {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .foregroundStyle(.green)
-                        Text("보안을 위해 6자리 PIN은 제거되었습니다. 최초 등록은 홈 화면의 [QR 스캔]으로 맥북의 1회용 256비트 QR을 스캔해 진행하세요.")
+                        Text("최초 등록은 홈 화면의 [QR 스캔]으로 맥북의 1회용 256비트 QR을 스캔해 진행하세요.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

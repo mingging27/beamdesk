@@ -226,7 +226,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
             || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
     }
 
-    // MARK: - Touch Down Timestamps & Exact Drag Start Anchor ([B]#1)
+    // MARK: - Touch Down Timestamps & Exact Drag Start Anchor
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
@@ -347,7 +347,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
                 clickResolver.reset()
                 let fallbackTs = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
                 lastSingleTouchDownTimestamp = nil
-                // [B]#1: Start drag at EXACT initial finger touch-down position, NOT post-threshold pan recognition point!
+                // Start drag at initial finger touch-down position so text selection does not shift past pan threshold.
                 let anchor = directDragAnchor.consumeOrFallback(
                     currentX: Double(loc.x),
                     currentY: Double(loc.y),

@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Filters password-manager sensitive/concealed macOS pasteboard items from Mac -> iPad clipboard sync (Spec 8.7).
+/// Filters password-manager sensitive/concealed macOS pasteboard items from Mac -> iPad clipboard sync.
 public enum ClipboardPrivacyFilter {
     /// Standard macOS password manager & transient pasteboard UTIs / markers (nspasteboard.org convention).
     public static let excludedTypeIdentifiers: Set<String> = [

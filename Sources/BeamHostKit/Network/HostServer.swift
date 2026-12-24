@@ -60,7 +60,7 @@ public protocol HostServerDelegate: AnyObject, Sendable {
 }
 
 /// Host session orchestrator cleanly separated from `HostTransportLayer`.
-/// - Step 5 Personal Security: zero 6-digit PIN; 256-bit CSPRNG 2-min single-use QR pairing + Mac approval;
+/// - Personal security: 256-bit CSPRNG 2-min single-use QR pairing + Mac approval;
 ///   single Keychain-backed registered device; strict pre-auth isolation (`HostAuthCoordinator`);
 ///   4 KB / 5 s pre-auth connection ceiling; zero plaintext names before auth; 30-min idle auto-disconnect.
 /// - UDP-only video streaming (starts ONLY after encrypted UDP path probe is verified; never falls back to TCP).
@@ -149,7 +149,7 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - Step 5 Pairing, Device Registration & Idle Policy
+    // MARK: - Pairing, Device Registration & Idle Policy
 
     public func beginPairing(now: Date = Date()) -> PairingSessionManager.ActivePairing {
         authCoordinator.pairingManager.beginPairing(now: now)
@@ -262,7 +262,7 @@ public final class HostServer: @unchecked Sendable {
     }
 
     public func sendLocalClipboard(_ text: String) {
-        // NEVER log clipboard contents (Spec 8.11)
+        // Never log clipboard contents to protect user secrets.
         sendControlMessage(.clipboardUpdate(text: text, originID: hostID))
     }
 
@@ -303,7 +303,7 @@ public final class HostServer: @unchecked Sendable {
             return
         }
 
-        // CRITICAL ([B]#2): NEVER touches activeTCPConnID / activeUDPConnID / e2eeSession before auth completes!
+        // Never mutate activeTCPConnID / activeUDPConnID / e2eeSession before mutual auth completes.
         switch authCoordinator.handleClientHello(hello, pathKind: pathKind, remoteKey: remoteKey, connID: connID) {
         case let .sendServerHello(serverHello):
             if let json = try? JSONEncoder().encode(serverHello) {
@@ -416,7 +416,7 @@ public final class HostServer: @unchecked Sendable {
 
     private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, udpID: ObjectIdentifier) {
         guard packet.type == .encryptedMedia else { return }
-        // CRITICAL (Spec 8.5): Unauthenticated UDP cannot decrypt under `activeE2EESession` and NEVER alters activeUDPConnID!
+        // Unauthenticated UDP packets cannot decrypt under the active E2EE session and never alter activeUDPConnID.
         guard let decrypted = authCoordinator.decryptActiveUDP(packet.payload),
               let typeByte = decrypted.plaintext.first,
               let innerType = InnerPayloadType(rawValue: typeByte) else {

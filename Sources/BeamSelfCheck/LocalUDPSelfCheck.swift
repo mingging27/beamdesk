@@ -14,12 +14,12 @@ import BeamHostKit
 /// Runs WITHOUT Screen Recording permission using the EXACT same `ScreenCaptureEngine` + `VideoEncoder`
 /// + `InFlightFrameController` + `CodingQualityController` + `OrderedVideoSendQueue` + `PipelineRestartCoalescer`
 /// + `StaticScreenSharpener` + `LatestFrameAnnouncer` production pipeline code as the app:
-/// 1. Real `VideoEncoder` zero spontaneous periodic keyframes over 300 frames ([A]#5).
-/// 2. Real `VideoEncoder` sharpening `restoreNormalBitrate` equivalence ([A]#8).
-/// 3. Stress check ([A] 확장 #1 & #2): 200x live bitrate/fps changes + 20x resolution restarts (each < 1.0s to new frame)
-///    + 1s static pause verifying `inFlightCount == 0`!
-/// 4. Impaired 60s real UDP check ([A] 확장 #3): RTT 80ms, 1% packet loss, 8Mbps limit -> display FPS, max stall (<= 500ms), p95 latency.
-/// 5. Clean 60s real UDP check (2360x1534): verifies continuous 60fps encode p50 <= 17ms ([A]#7), display FPS, max stall, p95 latency.
+/// 1. Real `VideoEncoder` emits zero spontaneous periodic keyframes over 300 frames.
+/// 2. Real `VideoEncoder` sharpening pass sizes remain intact even when normal bitrate updates follow immediately.
+/// 3. Stress check: 200x live bitrate/fps changes + 20x resolution restarts (each < 1.0s to new frame)
+///    + 1s static pause verifying `inFlightCount == 0`.
+/// 4. Impaired 60s real UDP check: RTT 80ms, 1% packet loss, 8Mbps limit -> display FPS, max stall (<= 500ms), p95 latency.
+/// 5. Clean 60s real UDP check (2360x1534): continuous 60fps encode p50 <= 17ms, display FPS, max stall, p95 latency.
 public enum LocalUDPSelfCheck {
     private static let widthA = 2360
     private static let heightA = 1534
@@ -80,7 +80,7 @@ public enum LocalUDPSelfCheck {
         return 0
     }
 
-    // MARK: - Check 1: Zero Spontaneous Periodic Keyframes on Real VideoEncoder ([A]#5)
+    // MARK: - Check 1: Zero Spontaneous Periodic Keyframes on Real VideoEncoder
 
     private static func runPeriodicKeyframeCheck(canvas: SyntheticCodeCanvas) -> Bool {
         let lock = NSLock()
@@ -123,7 +123,7 @@ public enum LocalUDPSelfCheck {
         return true
     }
 
-    // MARK: - Check 2: restoreNormalBitrate vs Sharpening Frame on Real VideoEncoder ([A]#8)
+    // MARK: - Check 2: Sharpening Pass Bitrate Budget Integrity on Real VideoEncoder
 
     private static func runSharpeningRestoreCheck(canvas: SyntheticCodeCanvas) -> Bool {
         func measure(mode: String) -> [Int]? {
@@ -183,7 +183,7 @@ public enum LocalUDPSelfCheck {
         return true
     }
 
-    // MARK: - Check 3: 200x Bitrate/FPS Changes + 20x Resolution Restarts + 1s Static Drain to inFlight == 0 ([A] 확장 #1 & #2)
+    // MARK: - Check 3: 200x Bitrate/FPS Changes + 20x Resolution Restarts + 1s Static Drain to inFlight == 0
 
     private static func runDynamicReconfigureAndRestartStressCheck(
         canvasA: SyntheticCodeCanvas,
