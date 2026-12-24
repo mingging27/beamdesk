@@ -722,4 +722,28 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertEqual(spotlight?.disposition, .osReservedFallbackOnBar)
         XCTAssertEqual(spotlight?.systemShortcutFallback, .spotlight)
     }
+
+    // MARK: - Other Bug #9: Small waste reductions (OuterPacket.encodedSize, RTT p10 0.1s cache, zero-copy ingest)
+
+    func testOtherBug9OuterPacketEncodedSizeMatchesEncodeAndBaseRTTCachesFor100ms() {
+        for payloadLen in [0, 1, 32, 1072, 4096] {
+            let pkt = OuterPacket(type: .encryptedMedia, payload: Data(repeating: 0x5A, count: payloadLen))
+            XCTAssertEqual(pkt.encodedSize, pkt.encode().count, "OuterPacket.encodedSize는 encode().count와 정확히 일치해야 합니다.")
+        }
+
+        let flow = InFlightFrameController(targetFPS: 60)
+        // Warm up with initial samples at t=1.0
+        for i in 0..<10 {
+            flow.recordRTTSample(rttMs: 20.0 + Double(i), now: 1.0)
+        }
+        let firstP10 = flow.baseRTTMs(now: 1.0)
+        // Within 0.1s, adding a spike/change reuses cached p10 without re-sorting on every call
+        flow.recordRTTSample(rttMs: 5.0, now: 1.05)
+        let cachedP10 = flow.baseRTTMs(now: 1.05)
+        XCTAssertEqual(cachedP10, firstP10, accuracy: 0.001, "0.1초 이내에는 캐시된 RTT 하위 10% 값을 재사용해야 합니다.")
+
+        // After 0.1s elapses (t=1.12), recomputes fresh p10 incorporating the new samples
+        let refreshedP10 = flow.baseRTTMs(now: 1.12)
+        XCTAssertLessThan(refreshedP10, firstP10, "0.1초가 지나면 최신 RTT 표본으로 하위 10% 값을 다시 계산해야 합니다.")
+    }
 }

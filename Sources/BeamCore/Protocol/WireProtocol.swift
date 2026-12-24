@@ -36,6 +36,8 @@ public enum InnerPayloadType: UInt8, Sendable {
 }
 
 public struct OuterPacket: Sendable, Equatable {
+    public static let headerSize = 4
+
     public let type: OuterPacketType
     public let payload: Data
 
@@ -44,9 +46,14 @@ public struct OuterPacket: Sendable, Equatable {
         self.payload = payload
     }
 
+    /// Exact serialized byte count without allocating a temporary `Data` buffer.
+    public var encodedSize: Int {
+        Self.headerSize + payload.count
+    }
+
     /// Serializes as `[magic0, magic1, version, type, payload...]` (4-byte header).
     public func encode() -> Data {
-        var data = Data(capacity: 4 + payload.count)
+        var data = Data(capacity: encodedSize)
         data.append(BeamWire.magic0)
         data.append(BeamWire.magic1)
         data.append(BeamWire.protocolVersion)

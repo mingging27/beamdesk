@@ -449,7 +449,8 @@ public final class FrameReassembler {
             awaitingKeyframe = true
         }
 
-        var frame = activeFrames[shard.frameID] ?? FrameBuffer(
+        // Remove from dictionary before mutating to avoid Copy-on-Write dictionary copies on every shard.
+        var frame = activeFrames.removeValue(forKey: shard.frameID) ?? FrameBuffer(
             frameID: shard.frameID,
             timestampUs: shard.timestampUs,
             codec: shard.codec,
@@ -464,7 +465,7 @@ public final class FrameReassembler {
         )
         frame.lastShardReceivedAt = now
 
-        var group = frame.groups[shard.groupIndex] ?? GroupBuffer(expectedDataCount: Int(shard.groupDataCount))
+        var group = frame.groups.removeValue(forKey: shard.groupIndex) ?? GroupBuffer(expectedDataCount: Int(shard.groupDataCount))
         if shard.isParity {
             group.parityShard = shard.payload
         } else {
@@ -514,7 +515,6 @@ public final class FrameReassembler {
                 }
             }
 
-            activeFrames.removeValue(forKey: shard.frameID)
             lastCompletedFrameID = completed.frameID
             hasCompletedAnyFrame = true
             totalFramesCompleted += 1

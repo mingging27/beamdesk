@@ -32,6 +32,8 @@ public final class HostViewModel: ObservableObject {
     @Published public var permissions = PermissionManager()
     @Published public var displays: [DisplayInfo] = []
     @Published public var networkAddresses: [NetworkAddressInfo] = []
+    @Published public private(set) var cachedTailscaleIP: String? = nil
+    @Published public private(set) var cachedPreferredLANIP: String = "127.0.0.1"
     @Published public var currentWiFiSignature: WiFiNetworkSignature? = nil
     @Published public var homeWiFiAutoDisabledNotice: String? = nil
 
@@ -107,6 +109,7 @@ public final class HostViewModel: ObservableObject {
     private var approvalTimeoutTask: Task<Void, Never>?
     private var isApplyingServerConfig: Bool = false
     private var permissionsCancellable: AnyCancellable?
+    private var networkRefreshGeneration: UInt64 = 0
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
@@ -187,12 +190,36 @@ public final class HostViewModel: ObservableObject {
     }
 
     public func refreshSystemInfo() {
-        let addresses = NetworkDiscovery.localAddresses()
-        networkAddresses = addresses
-        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: addresses)
-        currentWiFiSignature = detectedWiFi
+        permissions.refresh()
+        Task { @MainActor [weak self] in
+            await self?.refreshSystemInfoAsync()
+        }
+    }
 
-        let wasAutoDisabled = homeWiFiGuard.evaluateNetworkChange(currentWiFi: detectedWiFi)
+    private func refreshSystemInfoAsync() async {
+        networkRefreshGeneration &+= 1
+        let gen = networkRefreshGeneration
+
+        // Run getifaddrs(), /sbin/route, and /usr/sbin/arp off the MainActor so the UI never blocks.
+        let snapshot = await Task.detached(priority: .utility) { () -> (addresses: [NetworkAddressInfo], tsIP: String?, lanIP: String, wifi: WiFiNetworkSignature?) in
+            let addrs = NetworkDiscovery.localAddresses()
+            let ts = addrs.first(where: { $0.kind == .tailscale })?.ipAddress
+            let lan = addrs.first(where: { $0.kind == .lan })?.ipAddress
+                ?? addrs.first(where: { $0.kind == .usb })?.ipAddress
+                ?? ts
+                ?? "127.0.0.1"
+            let wifi = WiFiSignatureReader.currentWiFiSignature(addresses: addrs)
+            return (addrs, ts, lan, wifi)
+        }.value
+
+        guard gen == networkRefreshGeneration else { return }
+
+        if networkAddresses != snapshot.addresses { networkAddresses = snapshot.addresses }
+        if cachedTailscaleIP != snapshot.tsIP { cachedTailscaleIP = snapshot.tsIP }
+        if cachedPreferredLANIP != snapshot.lanIP { cachedPreferredLANIP = snapshot.lanIP }
+        if currentWiFiSignature != snapshot.wifi { currentWiFiSignature = snapshot.wifi }
+
+        let wasAutoDisabled = homeWiFiGuard.evaluateNetworkChange(currentWiFi: snapshot.wifi)
         persistHomeWiFiState()
         if wasAutoDisabled {
             let notice = "다른 Wi-Fi로 이동이 감지되어 '집 Wi-Fi 접속'을 자동으로 껐습니다. (Tailscale 접속만 허용)"
@@ -203,21 +230,16 @@ public final class HostViewModel: ObservableObject {
             }
         }
 
-        permissions.refresh()
-        Task { [weak self] in
-            guard let self else { return }
-            if let list = try? await ScreenCaptureEngine.availableDisplays() {
-                self.displays = list
-                if self.streamConfig.displayID == 0, let main = list.first(where: \.isMain) ?? list.first {
-                    self.streamConfig.displayID = main.id
-                }
+        if let list = try? await ScreenCaptureEngine.availableDisplays() {
+            self.displays = list
+            if self.streamConfig.displayID == 0, let main = list.first(where: \.isMain) ?? list.first {
+                self.streamConfig.displayID = main.id
             }
         }
     }
 
     public func setAllowHomeWiFi(_ enabled: Bool) {
-        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: networkAddresses)
-        currentWiFiSignature = detectedWiFi
+        let detectedWiFi = currentWiFiSignature
         homeWiFiGuard.setAllowHomeWiFi(enabled, currentWiFi: detectedWiFi)
         if enabled {
             homeWiFiAutoDisabledNotice = nil
@@ -227,15 +249,19 @@ public final class HostViewModel: ObservableObject {
         if isServerRunning {
             restartServerWithCurrentPolicy()
         }
+        refreshSystemInfo()
     }
 
     public func registerCurrentWiFiAsHome() {
-        let detectedWiFi = WiFiSignatureReader.currentWiFiSignature(addresses: networkAddresses)
-        currentWiFiSignature = detectedWiFi
-        homeWiFiGuard.registerCurrentAsHome(detectedWiFi)
-        persistHomeWiFiState()
-        if let sig = detectedWiFi {
-            appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: "INFO")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshSystemInfoAsync()
+            let detectedWiFi = self.currentWiFiSignature
+            self.homeWiFiGuard.registerCurrentAsHome(detectedWiFi)
+            self.persistHomeWiFiState()
+            if let sig = detectedWiFi {
+                self.appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: "INFO")
+            }
         }
     }
 
@@ -265,7 +291,7 @@ public final class HostViewModel: ObservableObject {
 
     private func startServerAndWait() async throws {
         lastErrorBanner = nil
-        refreshSystemInfo()
+        await refreshSystemInfoAsync()
         guard let server else {
             throw NSError(domain: "BeamHost.ViewModel", code: -1, userInfo: [NSLocalizedDescriptionKey: "호스트 서버가 초기화되지 않았습니다."])
         }
@@ -375,8 +401,8 @@ public final class HostViewModel: ObservableObject {
                 let payload = PairingPayload(
                     hostName: self.hostName,
                     hostID: self.hostID,
-                    directHost: self.homeWiFiGuard.allowHomeWiFi ? NetworkDiscovery.preferredLANIP() : "",
-                    tailscaleHost: NetworkDiscovery.tailscaleIP(),
+                    directHost: self.homeWiFiGuard.allowHomeWiFi ? self.cachedPreferredLANIP : "",
+                    tailscaleHost: self.cachedTailscaleIP,
                     port: self.listenPort,
                     pairingKey: session.keyBase64URL,
                     expiresAtUnix: Int64(session.expiresAt.timeIntervalSince1970)

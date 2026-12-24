@@ -251,11 +251,11 @@ public struct DashboardView: View {
 
                     Divider()
 
-                    if let tsIP = NetworkDiscovery.tailscaleIP() {
+                    if let tsIP = viewModel.cachedTailscaleIP {
                         addressLine(label: "Tailscale 주소 (외부 핫스팟)", value: "\(tsIP):\(viewModel.listenPort)", tag: "ts", badgeColor: .green)
                     }
                     if viewModel.allowHomeWiFi {
-                        addressLine(label: "집 Wi-Fi 직접 주소", value: "\(NetworkDiscovery.preferredLANIP()):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)
+                        addressLine(label: "집 Wi-Fi 직접 주소", value: "\(viewModel.cachedPreferredLANIP):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)
                     } else {
                         Text("집 Wi-Fi 접속 꺼짐 — Tailscale로만 수신합니다.")
                             .font(.caption2)

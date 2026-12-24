@@ -235,6 +235,9 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var highestSentFrameID: UInt32 = 0
     private var highestAckedFrameID: UInt32 = 0
     private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
+    private var cachedBaseRTTMs: Double? = nil
+    private var cachedBaseRTTAt: TimeInterval = -.infinity
+    private var cachedBaseRTTSampleCount: Int = 0
     private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
     private var captureDecisions1s: [(time: TimeInterval, deferred: Bool)] = []
     private var deliveredBytesTotal: UInt64 = 0
@@ -283,6 +286,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             highestSentFrameID = 0
             highestAckedFrameID = 0
             rttSamples.removeAll()
+            cachedBaseRTTMs = nil
+            cachedBaseRTTAt = -.infinity
+            cachedBaseRTTSampleCount = 0
             throughputWindow10s.removeAll()
             captureDecisions1s.removeAll()
             deliveredBytesTotal = 0
@@ -421,11 +427,11 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT.
+    /// Lower 10% (p10) RTT over the last 10 seconds — isolates queue-free base RTT (cached for 0.1s).
     public func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            return currentBaseRTTLocked()
+            return currentBaseRTTLocked(now: now)
         }
     }
 
@@ -442,7 +448,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     public func currentLimit(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
-            return currentLimitLocked()
+            return currentLimitLocked(now: now)
         }
     }
 
@@ -579,7 +585,7 @@ public final class InFlightFrameController: @unchecked Sendable {
                     shouldDrainPendingSlot: false,
                     inFlightCount: unackedFrames.count,
                     inFlightBytes: currentInFlightBytesLocked(),
-                    inFlightLimit: currentLimitLocked(),
+                    inFlightLimit: currentLimitLocked(now: now),
                     inFlightByteLimit: currentByteLimitLocked(now: now),
                     recoveredFromAckStall: false
                 )
@@ -617,7 +623,7 @@ public final class InFlightFrameController: @unchecked Sendable {
                     // so burst-after-stall never inflates baseRTT or poisons measured bandwidth!
                     let caughtInStall = ackedTarget.sentAt <= stallEndedAt
                     if !caughtInStall {
-                        let baseBeforeSample = currentBaseRTTLocked()
+                        let baseBeforeSample = currentBaseRTTLocked(now: now)
                         rttSamples.append((time: now, rttMs: rttMs))
                         if rttSamples.count > 1024 {
                             rttSamples.removeFirst(rttSamples.count - 1024)
@@ -668,7 +674,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             // Cumulative prune: every frame <= latestProcessedFrameID is now acknowledged
             unackedFrames = unackedFrames.filter { $0.key > ack.latestProcessedFrameID }
 
-            let limit = currentLimitLocked()
+            let limit = currentLimitLocked(now: now)
             let byteLimit = currentByteLimitLocked(now: now)
             let shouldDrain = hasPendingFrame && canSendMoreLocked(now: now)
 
@@ -746,7 +752,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         if totalInFlight < Self.alwaysAllowedMinFrames {
             return true
         }
-        guard totalInFlight < currentLimitLocked() else {
+        guard totalInFlight < currentLimitLocked(now: now) else {
             return false
         }
         if let byteLimit = currentByteLimitLocked(now: now) {
@@ -789,14 +795,28 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    private func currentBaseRTTLocked() -> Double {
-        guard !rttSamples.isEmpty else { return defaultInitialRTTMs }
+    private func currentBaseRTTLocked(now: TimeInterval) -> Double {
+        guard !rttSamples.isEmpty else {
+            cachedBaseRTTMs = nil
+            cachedBaseRTTSampleCount = 0
+            return defaultInitialRTTMs
+        }
+        if let cached = cachedBaseRTTMs,
+           cachedBaseRTTSampleCount > 1,
+           now >= cachedBaseRTTAt,
+           (now - cachedBaseRTTAt) < 0.1 {
+            return cached
+        }
         let sorted = rttSamples.map(\.rttMs).sorted()
-        return LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
+        let value = LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
+        cachedBaseRTTMs = value
+        cachedBaseRTTAt = now
+        cachedBaseRTTSampleCount = rttSamples.count
+        return value
     }
 
-    private func currentLimitLocked() -> Int {
-        Self.computeInFlightLimit(baseRTTMs: currentBaseRTTLocked(), targetFPS: targetFPS)
+    private func currentLimitLocked(now: TimeInterval) -> Int {
+        Self.computeInFlightLimit(baseRTTMs: currentBaseRTTLocked(now: now), targetFPS: targetFPS)
     }
 
     private func currentByteLimitLocked(now: TimeInterval) -> Int? {
@@ -805,7 +825,7 @@ public final class InFlightFrameController: @unchecked Sendable {
         // has been observed recently; when the link is completely unqueued (app-limited small P-frames),
         // enforcing a tiny delivery-rate byte budget would self-strangle an idle high-bandwidth pipe!
         guard (now - lastQueueingObservedAt) <= 1.0 else { return nil }
-        let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, currentBaseRTTLocked())) / 1_000.0
+        let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, currentBaseRTTLocked(now: now))) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))
     }

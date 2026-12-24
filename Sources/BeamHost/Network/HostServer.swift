@@ -755,7 +755,7 @@ public final class HostServer: @unchecked Sendable {
                 let inner = shard.encodeInner()
                 guard let encrypted = try? session.encryptMedia(inner) else { continue }
                 let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
-                let size = outer.encode().count
+                let size = outer.encodedSize
                 bytesSent += size
                 prepared.append((outer, size))
             }
