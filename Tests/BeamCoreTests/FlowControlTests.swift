@@ -44,6 +44,17 @@ final class FlowControlTests: XCTestCase {
 
     // MARK: - 3. Unacked Set & Reconnect Safety (No Frame-ID Subtraction Bug)
 
+    /// While somebody scrolls on a slow line, packets wait almost all the time. Only the first ones after a pause find
+    /// the line free.
+    func testAQueueThatLastsForSecondsDoesNotPassForTheUsualRoundTrip() {
+        let link = LinkEstimator()
+        for frame in 0..<600 {
+            let isJustAfterAPause = frame % 120 < 8
+            link.recordAck(rttMs: isJustAfterAPause ? 50 : 110, bytesPerSec: 500_000, now: Double(frame) / 60)
+        }
+        XCTAssertEqual(link.baseRTTMs(now: 10), 50, accuracy: 5)
+    }
+
     func testInFlightCountUsesUnackedSetAndResetsCleanlyOnReconnect() {
         let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20)) // limit = 4
 

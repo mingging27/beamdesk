@@ -125,7 +125,8 @@ public final class LinkEstimator: @unchecked Sendable {
         lock.withLock { measuredThroughputBps.map { ($0 * 8.0) / 1_000.0 } }
     }
 
-    /// Lower 10% (p10) RTT over the last 10 seconds, falling back to `defaultInitialRTTMs` before any sample arrives.
+    /// The usual round trip while nothing waits: the lower 10% (p10) in the quietest of the last 10 seconds, or
+    /// `defaultInitialRTTMs` before any sample arrives.
     func baseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
         lock.withLock {
             pruneWindowsLocked(now: now)
@@ -133,7 +134,7 @@ public final class LinkEstimator: @unchecked Sendable {
         }
     }
 
-    /// Observed lower 10% (p10) RTT over the last 10 seconds, or `nil` if no samples exist yet.
+    /// Like `baseRTTMs`, or `nil` if no samples exist yet.
     func observedBaseRTTMs(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
         lock.withLock {
             pruneWindowsLocked(now: now)
@@ -251,8 +252,11 @@ public final class LinkEstimator: @unchecked Sendable {
            (now - cachedBaseRTTAt) < Self.baseRTTCacheTTLSeconds {
             return cached
         }
-        let sorted = rttWindow10s.map(\.rttMs).sorted()
-        let value = LatencyMetricsTracker.percentile(sorted: sorted, p: 0.10)
+        // Second by second, because a queue that lasts for seconds would otherwise pass for the usual round trip.
+        let seconds = Dictionary(grouping: rttWindow10s) { Int($0.time) }.values.filter { $0.count >= 5 }
+        let value = (seconds.isEmpty ? [rttWindow10s] : Array(seconds))
+            .map { LatencyMetricsTracker.percentile(sorted: $0.map(\.rttMs).sorted(), p: 0.10) }
+            .min() ?? defaultInitialRTTMs
         cachedBaseRTTMs = value
         cachedBaseRTTAt = now
         cachedBaseRTTSampleCount = rttWindow10s.count

@@ -2,8 +2,8 @@ import Foundation
 
 /// Host-side pre-encode in-flight frame & byte limiter with injectable time for deterministic simulation tests.
 /// - Counts in-flight frames strictly via an explicit unacknowledged frame map (NEVER `sentID - ackedID`).
-/// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)**
-///   of RTT samples in the last 10s, capped at 200ms (preventing self-induced queueing delay from inflating the window).
+/// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)** of the
+///   quietest of the last 10 seconds, capped at 200ms (preventing self-induced queueing delay from inflating the window).
 /// - Additional byte-in-flight cap: what the line can carry in `baseRTT + 60ms`, while ALWAYS allowing at least 2 frames.
 /// - Pre-encode gate: when at/above limit, caller does NOT encode and overwrites a single waiting slot;
 ///   already-encoded frames are never dropped.
