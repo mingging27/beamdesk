@@ -45,6 +45,8 @@ public struct ClientLinkMachine: Sendable {
     public enum Event: Equatable, Sendable {
         case start(ConnectTarget, NetworkSnapshot)
         case stop
+        /// The system cannot send anything to the Mac for now, but keeps trying.
+        case waiting(ClientLinkID, reason: String)
         case tcpReady(ClientLinkID)
         case hostProved(ClientLinkID)
         case sessionAccepted(ClientLinkID)
@@ -96,6 +98,8 @@ public struct ClientLinkMachine: Sendable {
     private var finishedRounds = 0
     private var tryingSince: TimeInterval = 0
     private var failures: [TransportPathKind: String] = [:]
+    /// Why the current link could not send anything yet, when the system knows.
+    private var obstacle: String?
 
     private var lastWorking: (network: NetworkSnapshot, kind: TransportPathKind)?
     private var isPaused = false
@@ -136,6 +140,10 @@ public struct ClientLinkMachine: Sendable {
             let closing = closeLink()
             phase = .idle
             return closing
+
+        case let .waiting(link, reason):
+            if link == currentLink { obstacle = reason }
+            return []
 
         case let .tcpReady(link):
             guard case .connecting(.reaching, _) = phase, link == currentLink else { return [] }
@@ -256,6 +264,7 @@ public struct ClientLinkMachine: Sendable {
         let next = untriedRoutes.removeFirst()
         currentLink += 1
         route = next
+        obstacle = nil
         linkNetwork = network
         phase = .connecting(.reaching, since: now)
         return [.open(currentLink, next)]
@@ -319,7 +328,8 @@ public struct ClientLinkMachine: Sendable {
             phase = .connecting(step, since: started)
             let kind = route?.pathKind ?? .tailscale
             if now - started >= Limits.time(for: step, over: kind, isPairing: target.isPairing) {
-                return leaveRoute(.unreachable(step.timeoutMessage), at: now)
+                let known = step == .reaching ? obstacle : nil
+                return leaveRoute(.unreachable(known ?? step.timeoutMessage), at: now)
             }
             if step == .checkingUDP, now - lastProbeAt >= Limits.probeInterval {
                 lastProbeAt = now
@@ -350,12 +360,15 @@ public struct ClientLinkMachine: Sendable {
 
     private var explanation: String {
         var lines = ["맥에 연결하지 못했습니다."]
-        if let reason = failures[.homeWiFi] { lines.append("• 집 Wi-Fi: \(reason)") }
+        if let reason = failures[.homeWiFi] {
+            let isAway = ConnectRoutePlanner.isAway(network, from: target)
+            lines.append("• 집 Wi-Fi: \(isAway ? "iPad가 지금 다른 네트워크에 있습니다." : reason)")
+        }
         if let reason = failures[.tailscale] { lines.append("• Tailscale: \(reason)") }
         if failures[.tailscale] != nil, !network.hasTailscaleAddress {
             lines.append("iPad에서 Tailscale 앱을 켜고 다시 시도해 주세요.")
         } else {
-            lines.append("맥이 켜져 있고 BeamDesk가 실행 중인지 확인해 주세요.")
+            lines.append("맥의 BeamDesk 창에 [호스트 중지]가 보이는지 확인해 주세요. [호스트 시작]이 보이면 눌러 주세요.")
         }
         return lines.joined(separator: "\n")
     }

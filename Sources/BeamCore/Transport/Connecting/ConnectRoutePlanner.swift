@@ -72,8 +72,12 @@ public enum ConnectRoutePlanner {
         if target.mode != .homeWiFi, !target.tailscaleHost.isEmpty, target.tailscaleHost != direct?.address {
             tailscale = ConnectRoute(address: target.tailscaleHost, port: target.port, pathKind: .tailscale)
         }
-        let isAway = network.isMetered || !couldBeHome(network, directHost: target.directHost)
-        return (isAway ? [tailscale, direct] : [direct, tailscale]).compactMap { $0 }
+        return (isAway(network, from: target) ? [tailscale, direct] : [direct, tailscale]).compactMap { $0 }
+    }
+
+    /// Whether the iPad is somewhere else than on the Mac's home network.
+    static func isAway(_ network: NetworkSnapshot, from target: ConnectTarget) -> Bool {
+        network.isMetered || !couldBeHome(network, directHost: target.directHost)
     }
 
     /// The home router hands out addresses that share the first three numbers, so another range means another place.

@@ -43,9 +43,11 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
                 self.closeTCP(conn, link: link, reason: "연결이 끊어졌습니다. (\(error.localizedDescription))")
             case .waiting(.posix(.ECONNREFUSED)):
                 self.closeTCP(conn, link: link, reason: "맥에서 BeamDesk가 실행 중이 아닙니다.")
-            default:
-                // Any other wait may still succeed, for example while iPadOS asks about local network access.
+            case let .waiting(error):
+                // It may still succeed, for example while iPadOS asks about local network access.
                 // `ClientLinkMachine` decides how long that is worth waiting for.
+                self.onEvent?(link, .tcpWaiting(reason: Self.explanation(of: error, on: conn)))
+            default:
                 break
             }
         }
@@ -131,6 +133,18 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    private static func explanation(of error: NWError, on conn: NWConnection) -> String {
+        if conn.currentPath?.unsatisfiedReason == .localNetworkDenied {
+            return "iPad 설정의 BeamDesk에서 [로컬 네트워크]를 켜 주세요."
+        }
+        switch error {
+        case .posix(.ENETDOWN), .posix(.ENETUNREACH), .posix(.EHOSTDOWN), .posix(.EHOSTUNREACH):
+            return "iPad가 지금 있는 네트워크에서는 맥까지 가는 길이 없습니다."
+        default:
+            return "응답이 없습니다. (\(error.localizedDescription))"
+        }
+    }
 
     private func isCurrentTCP(_ conn: NWConnection) -> Bool {
         lock.withLock { tcpConn === conn }

@@ -351,6 +351,39 @@ final class ClientLinkMachineTests: XCTestCase {
         XCTAssertTrue(text.contains("Tailscale 앱"), text)
     }
 
+    func testTheExplanationSaysWhatHeldTheIPadBack() {
+        var rig = Rig()
+        rig.start(on: Self.home)
+        while case .connecting = rig.machine.status {
+            if rig.opened.last?.pathKind == .homeWiFi { rig.send(.waiting(rig.link, reason: "로컬 네트워크가 꺼져 있습니다.")) }
+            rig.run(0.1)
+        }
+        guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
+        XCTAssertTrue(text.contains("집 Wi-Fi: 로컬 네트워크가 꺼져 있습니다."), text)
+        XCTAssertTrue(text.contains("Tailscale: 응답이 없습니다."), "앞 주소의 이유를 다음 주소에 쓰면 안 됩니다: \(text)")
+    }
+
+    func testTheReasonOfAnOldLinkIsNotUsedForTheNewOne() {
+        var rig = Rig()
+        rig.start(on: Self.home)
+        let old = rig.link
+        rig.run(1.5)
+        XCTAssertNotEqual(rig.link, old)
+        rig.send(.waiting(old, reason: "옛 연결의 이유"))
+        rig.run(20)
+        guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
+        XCTAssertFalse(text.contains("옛 연결의 이유"), text)
+    }
+
+    func testAwayFromHomeTheExplanationSaysWhyTheHomeAddressCannotWork() {
+        var rig = Rig()
+        rig.start(on: Self.hotspot)
+        rig.run(20)
+        guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
+        XCTAssertTrue(text.contains("집 Wi-Fi: iPad가 지금 다른 네트워크에 있습니다."), text)
+        XCTAssertTrue(text.contains("Tailscale: 응답이 없습니다."), text)
+    }
+
     // MARK: - The Mac says no
 
     func testTheMacEndingTheSessionStopsEverything() {
