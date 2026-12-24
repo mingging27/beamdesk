@@ -111,7 +111,10 @@ icns.append(body)
 try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT_EOF
 
-cat > "$CONTENTS_DIR/Info.plist" << 'PLIST_EOF'
+GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo dev)"
+BUILD_DATE="$(date +%Y-%m-%d)"
+
+cat > "$CONTENTS_DIR/Info.plist" << PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -135,7 +138,11 @@ cat > "$CONTENTS_DIR/Info.plist" << 'PLIST_EOF'
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${GIT_COMMIT}</string>
+    <key>BeamGitCommit</key>
+    <string>${GIT_COMMIT}</string>
+    <key>BeamBuildDate</key>
+    <string>${BUILD_DATE}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

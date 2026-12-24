@@ -86,6 +86,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
+    public var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)?
     public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     public init() {}
@@ -329,8 +330,20 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     }
                 }
                 let maxFrameLen = isAuthed ? BeamWire.maxTCPFrameSize : BeamWire.maxPreAuthTCPBytes
-                let result: (packets: [OuterPacket], exceededLimit: Bool) = self.lock.withLock {
-                    self.tcpDeframers[connID]?.appendChecked(data, maxFrameLength: maxFrameLen) ?? ([], false)
+                let result = self.lock.withLock {
+                    self.tcpDeframers[connID]?.appendChecked(data, maxFrameLength: maxFrameLen)
+                        ?? (packets: [], exceededLimit: false, versionMismatch: nil)
+                }
+                if let mismatch = result.versionMismatch {
+                    self.onLog?("\(BeamWire.versionMismatchUserMessage) (수신 v\(mismatch.received) / 호스트 v\(mismatch.expected))", .error)
+                    self.onProtocolVersionMismatch?(mismatch.received, connID)
+                    // Reply using the peer's wire version so older clients can also decode and display the mismatch banner.
+                    let notice = OuterPacket(type: .authError, payload: Data(BeamWire.versionMismatchUserMessage.utf8))
+                        .encodeTCPFramed(protocolVersion: mismatch.received)
+                    conn.send(content: notice, completion: .contentProcessed { [weak self] _ in
+                        self?.disconnectControl(connectionID: connID)
+                    })
+                    return
                 }
                 if result.exceededLimit {
                     self.onLog?(isAuthed ? "비정상 크기 제어 프레임 차단" : "인증 전 프레임 크기(4KB) 초과 연결 차단", .warn)
@@ -394,8 +407,16 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private func receiveUDPLoop(_ conn: NWConnection, udpID: ObjectIdentifier, pathKind: TransportPathKind) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
-            if let data, let pkt = OuterPacket.decode(data) {
-                self.onUDPDatagram?(pkt, pathKind, udpID)
+            if let data {
+                switch OuterPacket.decodeDetailed(data) {
+                case let .packet(pkt):
+                    self.onUDPDatagram?(pkt, pathKind, udpID)
+                case let .versionMismatch(received, expected):
+                    self.onLog?("\(BeamWire.versionMismatchUserMessage) (UDP 수신 v\(received) / 호스트 v\(expected))", .error)
+                    self.onProtocolVersionMismatch?(received, nil)
+                case .invalid:
+                    break
+                }
             }
             if error == nil {
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)

@@ -1,4 +1,5 @@
 import SwiftUI
+import BeamCore
 
 public struct ClientSettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -46,6 +47,13 @@ public struct ClientSettingsView: View {
                         Text("256비트 키 · Touch ID Keychain · AES-256-GCM")
                             .font(.caption.monospaced())
                             .foregroundStyle(.green)
+                    }
+                    HStack {
+                        Text("설치된 빌드")
+                        Spacer()
+                        Text(BeamBuildInfo.displaySummary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

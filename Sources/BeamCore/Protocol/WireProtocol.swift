@@ -9,6 +9,13 @@ public enum BeamWire {
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
     public static let maxPreAuthTCPBytes: Int = 4 * 1024 // 4 KB strict ceiling before auth completes
     public static let preAuthTimeoutSeconds: TimeInterval = 5.0
+    public static let versionMismatchUserMessage: String = "맥과 iPad 앱 버전이 다릅니다. 둘 다 새로 설치하세요"
+}
+
+public enum OuterPacketDecodeResult: Sendable, Equatable {
+    case packet(OuterPacket)
+    case versionMismatch(received: UInt8, expected: UInt8)
+    case invalid
 }
 
 public enum OuterPacketType: UInt8, Sendable {
@@ -51,32 +58,45 @@ public struct OuterPacket: Sendable, Equatable {
     }
 
     /// Serializes as `[magic0, magic1, version, type, payload...]` (4-byte header).
-    public func encode() -> Data {
+    public func encode(protocolVersion: UInt8 = BeamWire.protocolVersion) -> Data {
         var data = Data(capacity: encodedSize)
         data.append(BeamWire.magic0)
         data.append(BeamWire.magic1)
-        data.append(BeamWire.protocolVersion)
+        data.append(protocolVersion)
         data.append(type.rawValue)
         data.append(payload)
         return data
     }
 
-    public static func decode(_ data: Data) -> OuterPacket? {
-        guard data.count >= 4 else { return nil }
+    /// Decodes a packet while distinguishing protocol version mismatches from unrelated/corrupt bytes.
+    public static func decodeDetailed(_ data: Data) -> OuterPacketDecodeResult {
+        guard data.count >= 4 else { return .invalid }
         let start = data.startIndex
         guard data[start] == BeamWire.magic0,
-              data[start + 1] == BeamWire.magic1,
-              data[start + 2] == BeamWire.protocolVersion,
-              let type = OuterPacketType(rawValue: data[start + 3]) else {
-            return nil
+              data[start + 1] == BeamWire.magic1 else {
+            return .invalid
+        }
+        let receivedVersion = data[start + 2]
+        if receivedVersion != BeamWire.protocolVersion {
+            return .versionMismatch(received: receivedVersion, expected: BeamWire.protocolVersion)
+        }
+        guard let type = OuterPacketType(rawValue: data[start + 3]) else {
+            return .invalid
         }
         let payload = data.subdata(in: (start + 4)..<data.endIndex)
-        return OuterPacket(type: type, payload: payload)
+        return .packet(OuterPacket(type: type, payload: payload))
+    }
+
+    public static func decode(_ data: Data) -> OuterPacket? {
+        if case let .packet(pkt) = decodeDetailed(data) {
+            return pkt
+        }
+        return nil
     }
 
     /// Wraps encoded packet with a 4-byte big-endian length prefix for TCP stream framing.
-    public func encodeTCPFramed() -> Data {
-        let raw = encode()
+    public func encodeTCPFramed(protocolVersion: UInt8 = BeamWire.protocolVersion) -> Data {
+        let raw = encode(protocolVersion: protocolVersion)
         var framed = Data(capacity: 4 + raw.count)
         framed.appendBigEndian(UInt32(raw.count))
         framed.append(raw)
@@ -95,31 +115,39 @@ public final class TCPPacketDeframer {
     }
 
     /// Incrementally deframes TCP chunks while enforcing an explicit `maxFrameLength`
-    /// (e.g., `BeamWire.maxPreAuthTCPBytes = 4096` before authentication completes).
-    public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool) {
+    /// and surfacing any protocol version mismatch rather than silently discarding it.
+    public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: (received: UInt8, expected: UInt8)?) {
         buffer.append(chunk)
         var packets: [OuterPacket] = []
+        var mismatch: (received: UInt8, expected: UInt8)? = nil
 
         while buffer.count >= 4 {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }
             let length = Int(lengthValue)
             if length <= 0 || length > maxFrameLength {
                 buffer.removeAll(keepingCapacity: false)
-                return (packets, true)
+                return (packets, true, mismatch)
             }
             guard buffer.count >= 4 + length else { break }
             let start = buffer.startIndex
             let frameData = buffer.subdata(in: (start + 4)..<(start + 4 + length))
             buffer.removeFirst(4 + length)
-            if let packet = OuterPacket.decode(frameData) {
+            switch OuterPacket.decodeDetailed(frameData) {
+            case let .packet(packet):
                 packets.append(packet)
+            case let .versionMismatch(received, expected):
+                if mismatch == nil {
+                    mismatch = (received, expected)
+                }
+            case .invalid:
+                break
             }
         }
         if buffer.count > maxFrameLength + 4 {
             buffer.removeAll(keepingCapacity: false)
-            return (packets, true)
+            return (packets, true, mismatch)
         }
-        return (packets, false)
+        return (packets, false, mismatch)
     }
 
     public func reset() {

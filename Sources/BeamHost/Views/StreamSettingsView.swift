@@ -82,6 +82,14 @@ public struct StreamSettingsView: View {
                         Toggle("양방향 클립보드 동기화", isOn: $viewModel.streamConfig.clipboardSyncEnabled)
                         Toggle("호스트 화면에 마우스 커서 포함", isOn: $viewModel.streamConfig.showCursor)
                     }
+
+                    Section("앱 버전 정보") {
+                        LabeledContent("설치된 빌드") {
+                            Text(BeamBuildInfo.displaySummary)
+                                .font(.callout.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 .formStyle(.grouped)
             }

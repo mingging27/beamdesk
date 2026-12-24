@@ -57,6 +57,11 @@ public protocol HostServerDelegate: AnyObject, Sendable {
     func hostServerPairingSessionConsumed()
     func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String)
+    func hostServerDidEncounterVersionMismatch(_ message: String)
+}
+
+public extension HostServerDelegate {
+    func hostServerDidEncounterVersionMismatch(_ message: String) {}
 }
 
 /// Host session orchestrator cleanly separated from `HostTransportLayer`.
@@ -291,6 +296,9 @@ public final class HostServer: @unchecked Sendable {
         }
         transport.onUDPDatagram = { [weak self] packet, pathKind, udpID in
             self?.handleUDPDatagram(packet, pathKind: pathKind, udpID: udpID)
+        }
+        transport.onProtocolVersionMismatch = { [weak self] _, _ in
+            self?.delegate?.hostServerDidEncounterVersionMismatch(BeamWire.versionMismatchUserMessage)
         }
     }
 

@@ -17,6 +17,7 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
     public var onUDPReady: (@Sendable () -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
     public var onUDPFailed: (@Sendable (String) -> Void)?
+    public var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8) -> Void)?
     public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
 
     public init() {}
@@ -126,8 +127,14 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
 
             if let data, !data.isEmpty {
                 self.onBytesTransferred?(data.count, 0)
-                let packets = self.lock.withLock { self.deframer.append(data) }
-                for pkt in packets {
+                let res = self.lock.withLock {
+                    self.deframer.appendChecked(data, maxFrameLength: BeamWire.maxTCPFrameSize)
+                }
+                if let mismatch = res.versionMismatch {
+                    self.onProtocolVersionMismatch?(mismatch.received)
+                    return
+                }
+                for pkt in res.packets {
                     self.onTCPPacket?(pkt)
                 }
             }
@@ -147,8 +154,13 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
 
             if let data, !data.isEmpty {
                 self.onBytesTransferred?(data.count, 0)
-                if let outer = OuterPacket.decode(data) {
+                switch OuterPacket.decodeDetailed(data) {
+                case let .packet(outer):
                     self.onUDPDatagram?(outer)
+                case let .versionMismatch(received, _):
+                    self.onProtocolVersionMismatch?(received)
+                case .invalid:
+                    break
                 }
             }
             if error == nil {

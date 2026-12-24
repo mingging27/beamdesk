@@ -59,7 +59,26 @@ final class BeamCoreTests: XCTestCase {
     }
 
     func testProtocolVersionBumpedForStep1WireChanges() {
-        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 3)
+        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 5)
+    }
+
+    func testProtocolVersionMismatchIsReportedOnBothPacketAndTCPDeframerAndBuildInfoIncludesProtocolVersion() {
+        let olderPacket = OuterPacket(type: .clientHello, payload: Data("hello".utf8))
+        let v4Raw = olderPacket.encode(protocolVersion: 4)
+        XCTAssertEqual(
+            OuterPacket.decodeDetailed(v4Raw),
+            .versionMismatch(received: 4, expected: BeamWire.protocolVersion)
+        )
+        XCTAssertNil(OuterPacket.decode(v4Raw))
+
+        let deframer = TCPPacketDeframer()
+        let res = deframer.appendChecked(olderPacket.encodeTCPFramed(protocolVersion: 4), maxFrameLength: BeamWire.maxPreAuthTCPBytes)
+        XCTAssertTrue(res.packets.isEmpty)
+        XCTAssertFalse(res.exceededLimit)
+        XCTAssertEqual(res.versionMismatch?.received, 4)
+        XCTAssertEqual(res.versionMismatch?.expected, BeamWire.protocolVersion)
+        XCTAssertEqual(BeamWire.versionMismatchUserMessage, "맥과 iPad 앱 버전이 다릅니다. 둘 다 새로 설치하세요")
+        XCTAssertTrue(BeamBuildInfo.displaySummary.contains("proto v\(BeamWire.protocolVersion)"))
     }
 
     // MARK: - Coding Resolution Calculator (iPad Air 4: 2360x1640)

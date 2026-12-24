@@ -66,6 +66,7 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
+    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)? { get set }
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)? { get set }
 
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws
@@ -80,6 +81,10 @@ public protocol HostTransportLayer: AnyObject, Sendable {
 }
 
 public extension HostTransportLayer {
+    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)? {
+        get { nil }
+        set {}
+    }
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
         sendControl(packet, to: connectionID)
         completion?()
@@ -213,6 +218,7 @@ public protocol ClientTransportLayer: AnyObject, Sendable {
     var onUDPReady: (@Sendable () -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket) -> Void)? { get set }
     var onUDPFailed: (@Sendable (String) -> Void)? { get set }
+    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8) -> Void)? { get set }
     var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)? { get set }
 
     func connect(address: String, port: UInt16, timeoutSeconds: Int)
@@ -220,4 +226,11 @@ public protocol ClientTransportLayer: AnyObject, Sendable {
     func disconnect()
     func sendTCP(_ packet: OuterPacket)
     func sendUDP(_ packet: OuterPacket)
+}
+
+public extension ClientTransportLayer {
+    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8) -> Void)? {
+        get { nil }
+        set {}
+    }
 }

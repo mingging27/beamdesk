@@ -267,6 +267,12 @@ public final class ClientConnection {
                 }
             }
         }
+
+        transport.onProtocolVersionMismatch = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleHostDisconnectMessage(reason: BeamWire.versionMismatchUserMessage)
+            }
+        }
     }
 
     // MARK: - E2EE Handshake & UDP Path Verification

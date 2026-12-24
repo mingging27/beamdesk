@@ -154,6 +154,7 @@
 				FF0000020000000000000001 /* Sources */,
 				CC0000010000000000000001 /* Frameworks */,
 				FF0000040000000000000001 /* Resources */,
+				FF0000100000000000000001 /* Inject Git Build Info */,
 			);
 			buildRules = (
 			);
@@ -215,6 +216,24 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		FF0000100000000000000001 /* Inject Git Build Info */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Inject Git Build Info";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			shellScript = "PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  COMMIT=\"$(git -C \"${SRCROOT}/..\" rev-parse --short=7 HEAD 2>/dev/null || echo dev)\"\n  BDATE=\"$(date +%Y-%m-%d)\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamGitCommit $COMMIT\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamGitCommit string $COMMIT\" \"$PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamBuildDate $BDATE\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamBuildDate string $BDATE\" \"$PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $COMMIT\" \"$PLIST\" 2>/dev/null || true\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		FF0000020000000000000001 /* Sources */ = {
@@ -282,6 +301,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = BeamClient/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -306,6 +326,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = BeamClient/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

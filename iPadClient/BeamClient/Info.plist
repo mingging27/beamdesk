@@ -20,6 +20,10 @@
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>BeamGitCommit</key>
+	<string>dev</string>
+	<key>BeamBuildDate</key>
+	<string>local</string>
 	<key>NSCameraUsageDescription</key>
 	<string>맥북 BeamDesk Host 화면의 QR 코드를 스캔하여 원격 접속 정보를 페어링합니다.</string>
 	<key>NSFaceIDUsageDescription</key>

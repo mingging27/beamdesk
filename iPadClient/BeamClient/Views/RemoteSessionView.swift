@@ -474,6 +474,8 @@ private struct MeasurementHUDOverlayView: View {
                 Text("멈춤(≥0.3s) \(m.stallCount)회")
                     .foregroundStyle(m.stallCount > 0 ? .orange : .white.opacity(0.85))
                 Text(String(format: "데이터 %.2f MB", m.sessionDataMB))
+                Text(BeamBuildInfo.compactBadge)
+                    .foregroundStyle(.white.opacity(0.65))
             }
             .foregroundStyle(.white.opacity(0.85))
         }
@@ -537,6 +539,7 @@ private struct SessionTelemetrySheet: View {
                     row("0.3초 이상 멈춤 횟수", "\(m.stallCount)회")
                     row("이번 접속 데이터 사용량", String(format: "%.2f MB", m.sessionDataMB))
                     row("해상도 / 코덱 / FPS", "\(m.width)×\(m.height) · \(m.codec.rawValue) · \(String(format: "%.1f", m.fps)) fps")
+                    row("앱 빌드 버전", BeamBuildInfo.displaySummary)
                 }
 
                 Section("화질 · 제어") {

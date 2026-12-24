@@ -616,6 +616,10 @@ public final class HostViewModel: ObservableObject {
         cur.resolve(approved: false)
     }
 
+    fileprivate func handleVersionMismatch(_ message: String) {
+        lastErrorBanner = message
+    }
+
     private func appendMetric(_ arr: inout [Double], value: Double) {
         arr.append(value)
         if arr.count > 40 { arr.removeFirst(arr.count - 40) }
@@ -702,6 +706,12 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {
         Task { @MainActor [weak self] in
             self?.viewModel?.cancelPendingApproval(for: connectionID, reason: reason)
+        }
+    }
+
+    func hostServerDidEncounterVersionMismatch(_ message: String) {
+        Task { @MainActor [weak self] in
+            self?.viewModel?.handleVersionMismatch(message)
         }
     }
 }
