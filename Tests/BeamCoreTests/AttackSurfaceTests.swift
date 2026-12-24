@@ -50,7 +50,7 @@ final class AttackSurfaceTests: XCTestCase {
         let elsewhere = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "10.0.0.1")
         var state = HomeWiFiGuard(allowHomeWiFi: true, homeSignature: known)
         XCTAssertFalse(state.acceptsLAN(in: home))
-        state.registerCurrentAsHome(home)
+        state.registerAsHome(home)
         XCTAssertTrue(state.acceptsLAN(in: home))
         XCTAssertFalse(state.evaluateNetworkChange(currentWiFi: home))
         XCTAssertFalse(state.acceptsLAN(in: elsewhere))

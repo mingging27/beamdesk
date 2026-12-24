@@ -86,6 +86,7 @@ struct NetworkSecurityView: View {
                                 viewModel.registerCurrentWiFiAsHome()
                             }
                             .controlSize(.small)
+                            .disabled(viewModel.currentWiFiSignature == nil)
                         }
 
                         if let cur = viewModel.currentWiFiSignature {

@@ -40,11 +40,11 @@ public struct HomeWiFiGuard: Equatable, Sendable {
     /// Whoever turns it on means the Wi-Fi of this moment.
     public mutating func setAllowHomeWiFi(_ enabled: Bool, currentWiFi: WiFiNetworkSignature?) {
         allowHomeWiFi = enabled
-        if enabled, let currentWiFi { registerCurrentAsHome(currentWiFi) }
+        if enabled, let currentWiFi { registerAsHome(currentWiFi) }
     }
 
-    public mutating func registerCurrentAsHome(_ currentWiFi: WiFiNetworkSignature?) {
-        homeSignature = currentWiFi
+    public mutating func registerAsHome(_ wifi: WiFiNetworkSignature) {
+        homeSignature = wifi
     }
 
     /// Call with every change of the network. Returns `true` when it turned `allowHomeWiFi` off.

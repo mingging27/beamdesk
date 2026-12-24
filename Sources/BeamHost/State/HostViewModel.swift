@@ -252,12 +252,11 @@ final class HostViewModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.refreshSystemInfoAsync()
-            let detectedWiFi = self.currentWiFiSignature
-            self.homeWiFiGuard.registerCurrentAsHome(detectedWiFi)
+            // Without a Wi-Fi the old one stays. Otherwise the next one, wherever that is, would become the home one.
+            guard let wifi = self.currentWiFiSignature else { return }
+            self.homeWiFiGuard.registerAsHome(wifi)
             self.persistHomeWiFiState()
-            if let sig = detectedWiFi {
-                self.appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: .info)
-            }
+            self.appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(wifi.displaySummary)", level: .info)
         }
     }
 
