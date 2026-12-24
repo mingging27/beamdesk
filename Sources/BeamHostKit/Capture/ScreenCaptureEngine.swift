@@ -691,7 +691,8 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         )
     }
 
-    public func stream(_ stream: SCStream, didStopWithError error: Error) {
+    public func stream(_ stream: SCStream, didStopWithError reportedError: Error) {
+        let error = CaptureStopError.checked(reportedError)
         let userStopped = (error as? SCStreamError)?.code == .userStopped
         videoQueue.async { [weak self] in
             // A stream that was already replaced or stopped on purpose has nothing left to report.

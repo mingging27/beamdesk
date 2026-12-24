@@ -56,6 +56,17 @@ public struct CaptureHooks: Sendable {
     }
 }
 
+/// Stands in for the error that macOS should have given when the capture stopped.
+struct CaptureStopError: LocalizedError {
+    var errorDescription: String? { "macOS가 이유를 알리지 않고 화면 캡처를 멈췄습니다." }
+
+    /// ScreenCaptureKit sometimes passes a null pointer to `stream(_:didStopWithError:)`, although Swift is told that
+    /// there is always an error. Reading or describing such a value crashes the app.
+    static func checked(_ error: Error) -> Error {
+        unsafeBitCast(error, to: UInt.self) == 0 ? CaptureStopError() : error
+    }
+}
+
 /// The screen source `HostServer` drives. The app uses `ScreenCaptureEngine`; tests plug in a fake one,
 /// so connection and recovery behaviour can be checked without screen recording permission.
 public protocol ScreenCapturing: AnyObject, Sendable {
