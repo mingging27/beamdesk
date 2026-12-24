@@ -223,3 +223,41 @@ final class RecordingHostDelegate: HostServerDelegate, @unchecked Sendable {
     }
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {}
 }
+
+/// The Mac's clipboard, and `copy` is somebody using it.
+@MainActor
+final class FakeClipboard: PasteboardAccess {
+    private(set) var items: [PasteboardItem] = []
+    private(set) var changeCount = 7
+    var isReadable = true
+    var refusesWrites = false
+    var onWrite: (() -> Void)?
+
+    var types: [String] { items.flatMap(\.formats).map(\.type) }
+    var text: String? {
+        items.lazy.flatMap(\.formats).first { $0.type == "public.utf8-plain-text" }.map { String(decoding: $0.data, as: UTF8.self) }
+    }
+
+    func copy(_ items: [PasteboardItem]) {
+        self.items = items
+        changeCount += 1
+    }
+
+    func copy(_ text: String) {
+        copy([PasteboardItem(text: text)])
+    }
+
+    /// Adds the contents after emptying, which does not count as another change.
+    func fill(_ text: String) {
+        items = [PasteboardItem(text: text)]
+    }
+
+    func contents() -> [PasteboardItem]? { isReadable ? items : nil }
+
+    func replaceContents(with items: [PasteboardItem]) -> Int? {
+        guard !refusesWrites else { return nil }
+        copy(items)
+        defer { onWrite?() }
+        return changeCount
+    }
+}

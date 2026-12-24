@@ -166,39 +166,6 @@ private final class ManualClock {
     }
 }
 
-@MainActor
-private final class FakeClipboard: PasteboardAccess {
-    private(set) var items: [PasteboardItem] = []
-    private(set) var changeCount = 7
-    var isReadable = true
-    var refusesWrites = false
-    var onWrite: (() -> Void)?
-
-    var types: [String] { items.flatMap(\.formats).map(\.type) }
-    var text: String? {
-        items.lazy.flatMap(\.formats).first { $0.type == "public.utf8-plain-text" }.map { String(decoding: $0.data, as: UTF8.self) }
-    }
-
-    /// Someone uses this Mac.
-    func copy(_ items: [PasteboardItem]) {
-        self.items = items
-        changeCount += 1
-    }
-
-    func copy(_ text: String) {
-        copy([PasteboardItem(formats: [.init(type: "public.utf8-plain-text", data: Data(text.utf8))])])
-    }
-
-    func contents() -> [PasteboardItem]? { isReadable ? items : nil }
-
-    func replaceContents(with items: [PasteboardItem]) -> Int? {
-        guard !refusesWrites else { return nil }
-        copy(items)
-        defer { onWrite?() }
-        return changeCount
-    }
-}
-
 /// The app in front on the Mac, with one text field that sends its text on Return.
 @MainActor
 private final class FakeApp {
