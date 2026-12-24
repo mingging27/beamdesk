@@ -25,7 +25,7 @@ final class PersonalSecurityTests: XCTestCase {
         connObj: DummyConn,
         hostSession: E2EESession?,
         clientSession: E2EESession?,
-        commit: HostAuthCoordinator.SessionCommitResult?,
+        commit: HostAuthCoordinator.ActivatedSession?,
         hello: ClientHelloPayload,
         serverHello: ServerHelloPayload?,
         confirm: AuthConfirmPayload?,
@@ -51,7 +51,7 @@ final class PersonalSecurityTests: XCTestCase {
             nowUptime: nowUptime
         )
         guard case let .sendServerHello(serverHello) = helloOut else {
-            if case let .reject(reason, _) = helloOut {
+            if case let .reject(reason) = helloOut {
                 return (conn, nil, nil, nil, hello, nil, nil, reason)
             }
             return (conn, nil, nil, nil, hello, nil, nil, "unexpected")
@@ -65,16 +65,20 @@ final class PersonalSecurityTests: XCTestCase {
             return (conn, nil, nil, nil, hello, serverHello, nil, "verify failed")
         }
 
-        let confirmOut = host.verifyAuthConfirm(confirm, connID: connID, nowDate: nowDate)
-        switch confirmOut {
-        case let .reject(reason, _):
-            return (conn, nil, nil, nil, hello, serverHello, confirm, reason)
+        let outcome: HostAuthCoordinator.CommitOutcome
+        switch host.verifyAuthConfirm(confirm, connID: connID, nowDate: nowDate) {
+        case let .reject(reason):
+            outcome = .rejected(reason: reason)
         case let .requiresManualApproval(verified):
-            let commit = host.commitAuthenticatedSession(verified, approved: approveIfPairing, nowDate: nowDate)
-            return (conn, commit.session, commit.activated ? clientSession : nil, commit, hello, serverHello, confirm, commit.rejectionReason)
+            outcome = host.commitAuthenticatedSession(verified, approved: approveIfPairing, nowDate: nowDate)
         case let .readyToCommit(verified):
-            let commit = host.commitAuthenticatedSession(verified, approved: true, nowDate: nowDate)
-            return (conn, commit.session, commit.activated ? clientSession : nil, commit, hello, serverHello, confirm, commit.rejectionReason)
+            outcome = host.commitAuthenticatedSession(verified, approved: true, nowDate: nowDate)
+        }
+        switch outcome {
+        case let .activated(commit):
+            return (conn, commit.session, clientSession, commit, hello, serverHello, confirm, nil)
+        case let .rejected(reason):
+            return (conn, nil, nil, nil, hello, serverHello, confirm, reason)
         }
     }
 
@@ -801,8 +805,9 @@ final class PersonalSecurityTests: XCTestCase {
         guard case let .readyToCommit(verified) = realMac.verifyAuthConfirm(confirm, connID: realConnID) else {
             return XCTFail("Real Mac should verify AuthConfirm")
         }
-        let commit = realMac.commitAuthenticatedSession(verified, approved: true)
-        XCTAssertTrue(commit.activated)
+        guard case .activated = realMac.commitAuthenticatedSession(verified, approved: true) else {
+            return XCTFail("등록된 iPad는 접속되어야 합니다.")
+        }
 
         client.confirmHostInfoAuthenticated(hostID: hostUUID, grantedDeviceKey: nil)
         XCTAssertTrue(client.sendInputPacket(clickInner, overUDP: false))
@@ -924,10 +929,9 @@ final class PersonalSecurityTests: XCTestCase {
                 AuthConfirmPayload(clientAuthTag: forgedClientTag, encryptedDeviceName: nil),
                 connID: macConnID
             )
-            guard case let .reject(_, disconnect) = macConfirmOut else {
+            guard case .reject = macConfirmOut else {
                 return XCTFail("중간자가 공개키를 바꿔치기해 보낸 AuthConfirm을 맥이 반드시 거절해야 합니다.")
             }
-            XCTAssertTrue(disconnect)
             XCTAssertNil(mac.currentSession, "MITM 거절 후 맥에 활성 세션이 생기면 안 됩니다.")
             XCTAssertNil(mac.currentActiveTCPConnID)
         }
@@ -961,7 +965,7 @@ final class PersonalSecurityTests: XCTestCase {
             XCTAssertEqual(keyStore.storedKey(for: hostUUID), shared256Key.base64URL)
 
             // Mac rejects any forged AuthConfirm from MITM -> REJECT!
-            guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
+            guard case .reject = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
                 return XCTFail("맥도 MITM의 AuthConfirm을 거절해야 합니다.")
             }
             XCTAssertNil(mac.currentSession)
@@ -994,7 +998,7 @@ final class PersonalSecurityTests: XCTestCase {
             XCTAssertEqual(transport.disconnectCallCount, 1)
             XCTAssertEqual(keyStore.storedKey(for: hostUUID), shared256Key.base64URL)
 
-            guard case .reject(_, true) = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
+            guard case .reject = mac.verifyAuthConfirm(AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32)), connID: macConnID) else {
                 return XCTFail("맥도 MITM의 AuthConfirm을 거절해야 합니다.")
             }
             XCTAssertNil(mac.currentSession)
@@ -1074,7 +1078,7 @@ final class PersonalSecurityTests: XCTestCase {
         // Wire Packet 4 (Mac -> iPad, pre-auth failure case): AuthError on unknown device
         let strangerConn = DummyConn()
         let strangerHello = ClientAuthCoordinator().beginHandshake(clientDeviceID: "stranger-uuid", authMode: .registered)
-        if case let .reject(reason, _) = host.handleClientHello(
+        if case let .reject(reason) = host.handleClientHello(
             strangerHello,
             pathKind: .homeWiFi,
             remoteKey: "192.168.0.99",
@@ -1094,8 +1098,10 @@ final class PersonalSecurityTests: XCTestCase {
         }
         XCTAssertEqual(verified.clientDeviceName, secretIPadName)
 
-        let commit = host.commitAuthenticatedSession(verified, approved: true, nowDate: t0.addingTimeInterval(8))
-        let hostSession = try XCTUnwrap(commit.session)
+        guard case let .activated(commit) = host.commitAuthenticatedSession(verified, approved: true, nowDate: t0.addingTimeInterval(8)) else {
+            return XCTFail("승인한 iPad는 접속되어야 합니다.")
+        }
+        let hostSession = commit.session
 
         // Post-auth Wire Packet 5 (Mac -> iPad): hostInfo carrying Mac's name ONLY inside AES-256-GCM encryptedControl!
         let hostInfoMsg = ControlMessage.hostInfo(

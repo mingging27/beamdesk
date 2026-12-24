@@ -301,24 +301,25 @@ public final class HostServer: @unchecked Sendable {
 
     internal func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         guard let hello = try? JSONDecoder().decode(ClientHelloPayload.self, from: payload) else {
-            transport.sendControl(OuterPacket(type: .authError, payload: Data("잘못된 핸드셰이크 요청입니다.".utf8)), to: connID)
-            transport.disconnectControl(connectionID: connID)
+            refuse(connID, reason: "잘못된 핸드셰이크 요청입니다.")
             return
         }
 
-        // Never mutate activeTCPConnID / activeUDPConnID / e2eeSession before mutual auth completes.
+        // Nothing about the active session may change before mutual auth completes.
         switch authCoordinator.handleClientHello(hello, pathKind: pathKind, remoteKey: remoteKey, connID: connID) {
         case let .sendServerHello(serverHello):
             if let json = try? JSONEncoder().encode(serverHello) {
                 transport.sendControl(OuterPacket(type: .serverHello, payload: json), to: connID)
             }
-        case let .reject(reason, shouldDisconnect):
+        case let .reject(reason):
             delegate?.hostServerDidLog("인증 요청 거절: \(reason)", level: .warn)
-            transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
-            if shouldDisconnect {
-                transport.disconnectControl(connectionID: connID)
-            }
+            refuse(connID, reason: reason)
         }
+    }
+
+    private func refuse(_ connID: ObjectIdentifier, reason: String) {
+        transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
+        transport.disconnectControl(connectionID: connID)
     }
 
     internal func handleAuthConfirm(_ payload: Data, connID: ObjectIdentifier) {
@@ -327,14 +328,10 @@ public final class HostServer: @unchecked Sendable {
             return
         }
 
-        let outcome = authCoordinator.verifyAuthConfirm(confirm, connID: connID)
-        switch outcome {
-        case let .reject(reason, shouldDisconnect):
+        switch authCoordinator.verifyAuthConfirm(confirm, connID: connID) {
+        case let .reject(reason):
             delegate?.hostServerDidLog("인증 실패: \(reason)", level: .warn)
-            transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
-            if shouldDisconnect {
-                transport.disconnectControl(connectionID: connID)
-            }
+            refuse(connID, reason: reason)
 
         case let .requiresManualApproval(verified):
             // Single-use QR has now been consumed -> immediately hide QR in UI!
@@ -357,16 +354,18 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func finalizeAuthenticatedConnection(_ verified: HostAuthCoordinator.VerifiedPendingSession, approved: Bool) async {
-        let commit = sessionLock.withLock { () -> HostAuthCoordinator.SessionCommitResult in
-            let commit = authCoordinator.commitAuthenticatedSession(verified, approved: approved)
-            if commit.activated { prepareForNewSession(pathKind: verified.pathKind) }
-            return commit
+        let outcome = sessionLock.withLock { () -> HostAuthCoordinator.CommitOutcome in
+            let outcome = authCoordinator.commitAuthenticatedSession(verified, approved: approved)
+            if case .activated = outcome { prepareForNewSession(pathKind: verified.pathKind) }
+            return outcome
         }
-        guard commit.activated, let updatedDevice = commit.updatedRegisteredDevice else {
-            let reason = commit.rejectionReason ?? "연결 요청이 거절되었습니다."
+        let commit: HostAuthCoordinator.ActivatedSession
+        switch outcome {
+        case let .activated(activated):
+            commit = activated
+        case let .rejected(reason):
             delegate?.hostServerDidLog("연결 미승인/거절: \(reason)", level: .warn)
-            transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: verified.connID)
-            transport.disconnectControl(connectionID: verified.connID)
+            refuse(verified.connID, reason: reason)
             return
         }
 
@@ -380,7 +379,7 @@ public final class HostServer: @unchecked Sendable {
         refreshCapture()
 
         // Persist single registered device into macOS Keychain (replacing any prior device)
-        delegate?.hostServerRegisteredDeviceUpdated(updatedDevice)
+        delegate?.hostServerRegisteredDeviceUpdated(commit.registeredDevice)
 
         let displays = try? await captureEngine.availableDisplays()
         let (cfg, knownDisplays) = stateLock.withLock { () -> (StreamConfig, [DisplayInfo]) in
