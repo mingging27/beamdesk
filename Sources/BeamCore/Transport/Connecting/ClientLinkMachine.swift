@@ -394,7 +394,8 @@ private enum Limits {
 
     static func time(for step: ClientLinkMachine.Step, over kind: TransportPathKind, isPairing: Bool) -> TimeInterval {
         switch (step, kind) {
-        case (.reaching, .homeWiFi): return isPairing ? 8 : 1 // the first pairing also waits for iPadOS's local network prompt
+        // TCP repeats a lost first packet after one second. The first pairing also waits for iPadOS's local network prompt.
+        case (.reaching, .homeWiFi): return isPairing ? 8 : 1.5
         case (.reaching, .tailscale): return 5
         case (.authenticating, .homeWiFi): return 3
         case (.checkingUDP, .homeWiFi): return 2

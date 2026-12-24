@@ -64,13 +64,13 @@ final class ClientLinkMachineTests: XCTestCase {
 
     // MARK: - Choosing a route
 
-    func testHomeAddressThatDoesNotAnswerWithinOneSecondFallsBackToTailscale() {
+    func testHomeAddressThatDoesNotAnswerFallsBackToTailscaleAfterOneLostPacketCouldHaveBeenRepeated() {
         var rig = Rig()
         rig.start(on: Self.home)
         XCTAssertEqual(openedKinds(rig), [.homeWiFi])
-        rig.run(0.9)
-        XCTAssertEqual(openedKinds(rig), [.homeWiFi], "1초가 되기 전에 포기하면 안 됩니다.")
-        rig.run(0.2)
+        rig.run(1.3)
+        XCTAssertEqual(openedKinds(rig), [.homeWiFi], "TCP는 첫 패킷을 잃으면 1초 뒤에 다시 보내므로 그 답까지는 기다려야 합니다.")
+        rig.run(0.3)
         XCTAssertEqual(openedKinds(rig), [.homeWiFi, .tailscale])
     }
 
@@ -145,7 +145,7 @@ final class ClientLinkMachineTests: XCTestCase {
         rig.run(10, hearing: true)
         rig.send(.routeFailed(rig.link, .unreachable("끊김")))
         rig.log.removeAll()
-        rig.run(1.2)
+        rig.run(1.7)
         XCTAssertEqual(openedKinds(rig), [.tailscale], "등록이 끝났으면 평소의 짧은 제한 시간을 써야 합니다.")
     }
 
@@ -155,7 +155,7 @@ final class ClientLinkMachineTests: XCTestCase {
         var rig = Rig()
         rig.start(on: Self.home)
         let old = rig.link
-        rig.run(1.1)
+        rig.run(1.6)
         let new = rig.link
         XCTAssertNotEqual(old, new)
         for event: ClientLinkMachine.Event in [
@@ -298,7 +298,7 @@ final class ClientLinkMachineTests: XCTestCase {
     func testALostConnectionStartsWithTheRouteThatWorked() {
         var rig = Rig()
         rig.start(on: Self.home)
-        rig.run(1.1) // the direct address does not answer
+        rig.run(1.6) // the direct address does not answer
         rig.finishConnecting()
         rig.log.removeAll()
         rig.run(10, hearing: true)
