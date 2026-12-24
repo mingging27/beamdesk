@@ -58,16 +58,7 @@ public struct RemoteInputView: UIViewRepresentable {
     }
 }
 
-/// Hidden UITextField proxy that forwards coding `UIKeyCommand`s to `RemoteInputSurfaceView` even while soft keyboard is open.
-private final class BeamIMETextField: UITextField {
-    weak var shortcutDelegateView: RemoteInputSurfaceView?
-
-    override var keyCommands: [UIKeyCommand]? {
-        shortcutDelegateView?.codingPriorityKeyCommands
-    }
-}
-
-public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate {
+public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     weak var session: ClientSession?
     var stickyModifiers: BeamModifiers = []
     var onModifiersConsumed: (() -> Void)?
@@ -79,11 +70,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private var trackpadSensitivity: Double = 1.4
     private var hapticsEnabled: Bool = true
 
-    // Step 4 shared BeamCore interaction controllers
     private let clickResolver = MultiClickResolver(maxIntervalSeconds: 0.32, maxDistancePoints: 32.0, maxClickCount: 3)
     private let directDragAnchor = DragStartAnchor()
     private let indirectDragAnchor = DragStartAnchor()
-    private let imeProcessor = SoftKeyboardIMEProcessor()
+    internal let imeProcessor = SoftKeyboardIMEProcessor()
 
     private var lastPanLocation: CGPoint = .zero
     private var lastScrollLocation: CGPoint = .zero
@@ -96,18 +86,16 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private var lastSingleTouchDownTimestamp: TimeInterval? = nil
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
-    // Hardware external keyboard hold & shortcut deduplication ([A]#8, [A]#9, [B]#5)
-    private let shortcutDeduplicator = KeyboardShortcutDeduplicator()
-    private var keyKeepAliveTimer: Timer?
+    internal let shortcutDeduplicator = KeyboardShortcutDeduplicator()
+    internal var keyKeepAliveTimer: Timer?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
-    // Hidden UITextField proxy for Korean Hangul & Emoji iPadOS soft keyboard IME composition
-    private let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
-    private let imeSentinel = SoftKeyboardIMEProcessor.sentinel
-    private var isResettingIMEField = false
-    private var isApplyingIMEAction = false
+    internal let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+    internal let imeSentinel = SoftKeyboardIMEProcessor.sentinel
+    internal var isResettingIMEField = false
+    internal var isApplyingIMEAction = false
 
-    fileprivate lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
+    internal lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -152,43 +140,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         self.hapticsEnabled = hapticsEnabled
     }
 
-    func setSoftKeyboardVisible(_ visible: Bool) {
-        if visible {
-            if !imeTextField.isFirstResponder {
-                resetIMESentinel()
-                imeTextField.becomeFirstResponder()
-            }
-        } else {
-            if imeTextField.isFirstResponder {
-                flushPendingIMEText()
-                imeTextField.resignFirstResponder()
-                becomeFirstResponder()
-            }
-        }
-    }
-
-    private func setupIMEProxy() {
-        imeTextField.shortcutDelegateView = self
-        imeTextField.alpha = 0.01
-        imeTextField.autocorrectionType = .no
-        imeTextField.autocapitalizationType = .none
-        imeTextField.spellCheckingType = .no
-        imeTextField.smartQuotesType = .no
-        imeTextField.smartDashesType = .no
-        imeTextField.returnKeyType = .default
-        imeTextField.delegate = self
-        imeTextField.addTarget(self, action: #selector(imeEditingChanged), for: .editingChanged)
-        addSubview(imeTextField)
-        resetIMESentinel()
-    }
-
-    private func resetIMESentinel() {
-        isResettingIMEField = true
-        imeTextField.text = imeSentinel
-        imeProcessor.reset()
-        isResettingIMEField = false
-    }
-
     private func setupLifecycleObservers() {
         let resignObs = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
@@ -217,70 +168,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         indirectDragAnchor.clear()
         clickResolver.reset()
         session?.releaseAllRemoteInputs()
-    }
-
-    // MARK: - Coding Shortcut Priority (Spec Section 7)
-
-    private func buildCodingKeyCommands() -> [UIKeyCommand] {
-        var commands: [UIKeyCommand] = []
-        for (idx, spec) in CodingShortcutCatalog.all.enumerated() {
-            let input: String
-            switch spec.uiKeyInput {
-            case "UIKeyInputLeftArrow": input = UIKeyCommand.inputLeftArrow
-            case "UIKeyInputRightArrow": input = UIKeyCommand.inputRightArrow
-            case "UIKeyInputUpArrow": input = UIKeyCommand.inputUpArrow
-            case "UIKeyInputDownArrow": input = UIKeyCommand.inputDownArrow
-            case "UIKeyInputEscape": input = UIKeyCommand.inputEscape
-            default: input = spec.uiKeyInput
-            }
-
-            let cmd = UIKeyCommand(
-                title: spec.label,
-                image: nil,
-                action: #selector(handleCodingKeyCommand(_:)),
-                input: input,
-                modifierFlags: uiModifierFlags(from: spec.modifiers),
-                propertyList: idx
-            )
-            cmd.wantsPriorityOverSystemBehavior = true
-            cmd.discoverabilityTitle = spec.label
-            commands.append(cmd)
-        }
-        return commands
-    }
-
-    @objc private func handleCodingKeyCommand(_ command: UIKeyCommand) {
-        guard let idx = command.propertyList as? Int,
-              idx >= 0 && idx < CodingShortcutCatalog.all.count else {
-            return
-        }
-        let spec = CodingShortcutCatalog.all[idx]
-        let now = ProcessInfo.processInfo.systemUptime
-        let combinedMods = KeyboardShortcutDeduplicator.normalizedModifiers(spec.modifiers.union(stickyModifiers))
-
-        // [A]#8: Deduplicate strictly against currently held keys (no 60ms timer, ignores repeat UIKeyCommands, ignores Caps Lock)
-        guard shortcutDeduplicator.onUIKeyCommand(macKeyCode: spec.macKeyCode, modifiers: combinedMods) else {
-            return
-        }
-
-        if let sysAction = spec.systemShortcutFallback {
-            session?.sendInput(.systemShortcut(sysAction), occurredAt: now)
-            _ = shortcutDeduplicator.finishCommandDispatchTurn()
-        } else {
-            session?.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue), occurredAt: now)
-            // If `pressesBegan` does not claim this press within the current event turn (OS-only UIKeyCommand),
-            // emit matching `.keyUp` on the next runloop turn so subsequent presses work cleanly.
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                for released in self.shortcutDeduplicator.finishCommandDispatchTurn() {
-                    self.session?.sendInput(.keyUp(macKeyCode: released.macKeyCode, modifiers: released.modifiers.rawValue))
-                }
-            }
-        }
-        if !stickyModifiers.isEmpty {
-            stickyModifiers = []
-            onModifiersConsumed?()
-        }
     }
 
     // MARK: - Gesture Setup
@@ -679,22 +566,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         ))
     }
 
-    // MARK: - Hardware External Keyboard (0.1s Keepalive in .common RunLoop + Held-Key Deduplication + pressesCancelled)
+    // MARK: - Hardware External Keyboard Overrides (delegated to RemoteHardwareKeyboard.swift)
 
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            guard let key = press.key else { continue }
-            if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let mods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
-                if shortcutDeduplicator.onPressesBegan(macKeyCode: macCode, modifiers: mods) {
-                    session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: event?.timestamp)
-                }
-                ensureKeyKeepAliveTimerRunning()
-                handled = true
-            }
-        }
-        if !handled {
+        if !handleHardwarePressesBegan(presses, eventTimestamp: event?.timestamp) {
             super.pressesBegan(presses, with: event)
         }
     }
@@ -705,127 +580,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
         }
     }
 
-    /// [B]#4: Treat `pressesCancelled` identically to `pressesEnded` so keys never remain stuck down on Mac.
     public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if !handleHardwarePressRelease(presses) {
             super.pressesCancelled(presses, with: event)
         }
-    }
-
-    private func handleHardwarePressRelease(_ presses: Set<UIPress>) -> Bool {
-        var handled = false
-        for press in presses {
-            guard let key = press.key else { continue }
-            if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: Int(key.keyCode.rawValue)) {
-                let fallbackMods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
-                if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode, fallbackModifiers: fallbackMods) {
-                    session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
-                }
-                if !stickyModifiers.isEmpty {
-                    stickyModifiers = []
-                    onModifiersConsumed?()
-                }
-                handled = true
-            }
-        }
-        if shortcutDeduplicator.heldKeys.isEmpty {
-            keyKeepAliveTimer?.invalidate()
-            keyKeepAliveTimer = nil
-        }
-        return handled
-    }
-
-    /// [B]#5 & [A]#9: Send 0.1s `keyHoldKeepAlive` heartbeats on `.common` RunLoop mode so scrolling/tracking never stalls keepalive.
-    private func ensureKeyKeepAliveTimerRunning() {
-        guard keyKeepAliveTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let held = self.shortcutDeduplicator.heldKeys
-            if held.isEmpty {
-                self.keyKeepAliveTimer?.invalidate()
-                self.keyKeepAliveTimer = nil
-                return
-            }
-            for (code, mods) in held {
-                self.session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        keyKeepAliveTimer = timer
-    }
-
-    // MARK: - Soft Keyboard / Korean Hangul IME Proxy (Diff + Committed Prefix + Pre-Action Commit)
-
-    /// [A]#4: Commits any pending Korean syllable and resets both the hidden field and `SoftKeyboardIMEProcessor`
-    /// BEFORE clicks, drags, arrow keys, shortcuts, or virtual bar buttons so subsequent Hangul input never emits Backspaces.
-    private func commitAndResetSoftKeyboardIME() {
-        guard !isApplyingIMEAction else { return }
-        let currentText = imeTextField.text ?? ""
-        let hasPending = (currentText != imeSentinel) || (imeTextField.markedTextRange != nil) || imeProcessor.hasPendingCommittedBuffer
-        guard hasPending else { return }
-
-        isApplyingIMEAction = true
-        defer { isApplyingIMEAction = false }
-        imeTextField.unmarkText()
-        let action = imeProcessor.commitAndReset(fullText: imeTextField.text ?? currentText)
-        applyIMEAction(action)
-    }
-
-    @objc private func imeEditingChanged() {
-        guard !isResettingIMEField else { return }
-        let fullText = imeTextField.text ?? ""
-        let markedStartOffset: Int? = imeTextField.markedTextRange.map { range in
-            imeTextField.offset(from: imeTextField.beginningOfDocument, to: range.start)
-        }
-
-        isApplyingIMEAction = true
-        defer { isApplyingIMEAction = false }
-        let action = imeProcessor.processUpdate(fullText: fullText, markedStartUTF16Offset: markedStartOffset)
-        applyIMEAction(action)
-    }
-
-    private func flushPendingIMEText() {
-        commitAndResetSoftKeyboardIME()
-    }
-
-    private func applyIMEAction(_ action: SoftKeyboardIMEProcessor.Action) {
-        if action.backspaceCount > 0 {
-            for _ in 0..<action.backspaceCount {
-                session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-                session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-            }
-        }
-
-        if !action.textToCommit.isEmpty {
-            if !stickyModifiers.isEmpty, action.textToCommit.count == 1,
-               let asciiKey = asciiToMacKeyCode(action.textToCommit.lowercased()) {
-                session?.sendInput(.keyDown(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
-                session?.sendInput(.keyUp(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
-                stickyModifiers = []
-                onModifiersConsumed?()
-            } else {
-                session?.sendInput(.unicodeText(action.textToCommit))
-            }
-        }
-
-        if action.shouldResetFieldToSentinel {
-            isResettingIMEField = true
-            imeTextField.text = imeSentinel
-            isResettingIMEField = false
-        }
-    }
-
-    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        // Flush any uncommitted marked Korean syllable BEFORE sending Return so the final syllable isn't lost!
-        flushPendingIMEText()
-        session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
-        session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
-        return false
-    }
-
-    public func textFieldDidEndEditing(_ textField: UITextField) {
-        flushPendingIMEText()
-        onSoftKeyboardDismissed?()
     }
 
     // MARK: - Helpers
@@ -837,38 +595,5 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate, 
     private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
         guard hapticsEnabled else { return }
         UIImpactFeedbackGenerator(style: style).impactOccurred()
-    }
-
-    private func mapModifiers(_ flags: UIKeyModifierFlags) -> BeamModifiers {
-        var mods: BeamModifiers = []
-        if flags.contains(.shift) { mods.insert(.shift) }
-        if flags.contains(.control) { mods.insert(.control) }
-        if flags.contains(.alternate) { mods.insert(.option) }
-        if flags.contains(.command) { mods.insert(.command) }
-        if flags.contains(.alphaShift) { mods.insert(.capsLock) }
-        return mods
-    }
-
-    private func uiModifierFlags(from mods: BeamModifiers) -> UIKeyModifierFlags {
-        var flags: UIKeyModifierFlags = []
-        if mods.contains(.shift) { flags.insert(.shift) }
-        if mods.contains(.control) { flags.insert(.control) }
-        if mods.contains(.option) { flags.insert(.alternate) }
-        if mods.contains(.command) { flags.insert(.command) }
-        if mods.contains(.capsLock) { flags.insert(.alphaShift) }
-        return flags
-    }
-
-    private func asciiToMacKeyCode(_ char: String) -> UInt16? {
-        let map: [String: UInt16] = [
-            "a": 0x00, "s": 0x01, "d": 0x02, "f": 0x03, "h": 0x04, "g": 0x05, "z": 0x06,
-            "x": 0x07, "c": 0x08, "v": 0x09, "b": 0x0B, "q": 0x0C, "w": 0x0D, "e": 0x0E,
-            "r": 0x0F, "y": 0x10, "t": 0x11, "1": 0x12, "2": 0x13, "3": 0x14, "4": 0x15,
-            "6": 0x16, "5": 0x17, "=": 0x18, "9": 0x19, "7": 0x1A, "-": 0x1B, "8": 0x1C,
-            "0": 0x1D, "]": 0x1E, "o": 0x1F, "u": 0x20, "[": 0x21, "i": 0x22, "p": 0x23,
-            "l": 0x25, "j": 0x26, "'": 0x27, "k": 0x28, ";": 0x29, ",": 0x2B, "/": 0x2C,
-            "n": 0x2D, "m": 0x2E, ".": 0x2F, "`": 0x32, " ": 0x31
-        ]
-        return map[char]
     }
 }
