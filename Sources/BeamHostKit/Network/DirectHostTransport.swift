@@ -175,20 +175,16 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     public func stop() {
-        let (tList, uList, tConns, uConns) = lock.withLock {
-            let res = (tcpListeners, udpListeners, Array(tcpConnections.values), Array(udpConnections.values))
+        let (listeners, uConns) = lock.withLock {
+            let res = (tcpListeners + udpListeners, Array(udpConnections.values))
             tcpListeners.removeAll()
             udpListeners.removeAll()
-            tcpConnections.removeAll()
-            tcpDeframers.removeAll()
-            authenticatedTCPConnIDs.removeAll()
             udpConnections.removeAll()
             allowedByLocalIP.removeAll()
             return res
         }
-        tList.forEach { $0.cancel() }
-        uList.forEach { $0.cancel() }
-        tConns.forEach { $0.cancel() }
+        listeners.forEach { $0.cancel() }
+        disconnectControl(connectionID: nil)
         uConns.forEach { $0.cancel() }
         udpReaper.reset()
     }
@@ -243,21 +239,18 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     public func disconnectControl(connectionID: ObjectIdentifier?) {
-        let toCancel: [NWConnection] = lock.withLock {
-            if let id = connectionID {
+        let closed: [(id: ObjectIdentifier, conn: NWConnection)] = lock.withLock {
+            let ids = connectionID.map { [$0] } ?? Array(tcpConnections.keys)
+            return ids.compactMap { id in
                 tcpDeframers.removeValue(forKey: id)
                 authenticatedTCPConnIDs.remove(id)
-                if let c = tcpConnections.removeValue(forKey: id) { return [c] }
-                return []
-            } else {
-                let all = Array(tcpConnections.values)
-                tcpConnections.removeAll()
-                tcpDeframers.removeAll()
-                authenticatedTCPConnIDs.removeAll()
-                return all
+                return tcpConnections.removeValue(forKey: id).map { (id, $0) }
             }
         }
-        toCancel.forEach { $0.cancel() }
+        for entry in closed {
+            entry.conn.cancel()
+            onControlDisconnected?(entry.id, "맥에서 연결을 닫았습니다.")
+        }
     }
 
     public func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {

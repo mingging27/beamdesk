@@ -64,6 +64,8 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)? { get set }
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)? { get set }
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
+    /// Called exactly once per control connection, whichever side closed it, so the receiver has a single place
+    /// to release everything tied to that connection.
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
     var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)? { get set }
