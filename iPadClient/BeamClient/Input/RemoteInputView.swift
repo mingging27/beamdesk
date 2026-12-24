@@ -363,9 +363,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
             case .began:
                 lastPanLocation = loc
                 directDragAnchor.clear()
-                // A tap followed at once by a moving finger holds the button down, as on a MacBook trackpad.
+                // A tap followed at once by a moving finger holds the button down. A longer pause would turn many
+                // ordinary pointer movements after a click into drags.
                 let touchDownAt = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
-                if touchDownAt - lastTrackpadTapAt < 0.35 {
+                if touchDownAt - lastTrackpadTapAt < 0.25 {
                     isTrackpadDragging = true
                     session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
                     triggerHaptic(.light)
