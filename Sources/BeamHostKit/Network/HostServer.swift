@@ -66,26 +66,26 @@ public protocol HostServerDelegate: AnyObject, Sendable {
 /// - UDP-only video streaming (starts ONLY after encrypted UDP path probe is verified; never falls back to TCP).
 /// - Strict single ordered UDP video shard queue (`OrderedVideoSendQueue`) so P-frames never overtake paced keyframes.
 public final class HostServer: @unchecked Sendable {
-    private let controlSender = SerializedControlSender(label: "com.beamdesk.host.control.tx")
+    internal let controlSender = SerializedControlSender(label: "com.beamdesk.host.control.tx")
     private let sweepQueue = DispatchQueue(label: "com.beamdesk.host.capture.sweep", qos: .utility)
 
-    private let transport: HostTransportLayer
-    private let authCoordinator: HostAuthCoordinator
-    private let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
+    internal let transport: HostTransportLayer
+    internal let authCoordinator: HostAuthCoordinator
+    internal let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
     private let streamGate = HostStreamGate()
-    private let mediaPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.host.media.tx")
+    internal let mediaPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.host.media.tx")
     private let restartCoalescer = PipelineRestartCoalescer()
-    private let captureEngine = ScreenCaptureEngine()
-    private let inputInjector = InputInjector()
-    private let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
+    internal let captureEngine = ScreenCaptureEngine()
+    internal let inputInjector = InputInjector()
+    internal let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
 
-    private let stateLock = NSLock()
+    internal let stateLock = NSLock()
     private var noChangeSweepTimer: DispatchSourceTimer?
 
     private var hostID: String
     private var hostName: String
-    private var streamConfig: StreamConfig = StreamConfig.codingDefault()
-    private var clientPixelSize: (width: Int, height: Int) = (
+    internal var streamConfig: StreamConfig = StreamConfig.codingDefault()
+    internal var clientPixelSize: (width: Int, height: Int) = (
         CodingResolutionCalculator.defaultClientWidthPx,
         CodingResolutionCalculator.defaultClientHeightPx
     )
@@ -98,8 +98,8 @@ public final class HostServer: @unchecked Sendable {
     private var currentFramesSentAccum: Int = 0
     private var lastEncodeMs: Double = 0
     private var lastStatsTick = Date()
-    private var telemetry = StreamTelemetry()
-    private var isStreaming = false
+    internal var telemetry = StreamTelemetry()
+    internal var isStreaming = false
 
     public weak var delegate: HostServerDelegate?
 
@@ -302,22 +302,9 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - E2EE Mutual Handshake & Control Dispatch (Strict Pre-Auth Isolation)
+    // MARK: - E2EE Mutual Handshake (Strict Pre-Auth Isolation)
 
-    private func handleControlPacket(_ packet: OuterPacket, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
-        switch packet.type {
-        case .clientHello:
-            handleClientHello(packet.payload, pathKind: pathKind, remoteKey: remoteKey, connID: connID)
-        case .authConfirm:
-            handleAuthConfirm(packet.payload, connID: connID)
-        case .encryptedControl:
-            handleEncryptedControl(packet.payload, connID: connID)
-        default:
-            break
-        }
-    }
-
-    private func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
+    internal func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         guard let hello = try? JSONDecoder().decode(ClientHelloPayload.self, from: payload) else {
             transport.sendControl(OuterPacket(type: .authError, payload: Data("잘못된 핸드셰이크 요청입니다.".utf8)), to: connID)
             transport.disconnectControl(connectionID: connID)
@@ -339,7 +326,7 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func handleAuthConfirm(_ payload: Data, connID: ObjectIdentifier) {
+    internal func handleAuthConfirm(_ payload: Data, connID: ObjectIdentifier) {
         guard let confirm = try? JSONDecoder().decode(AuthConfirmPayload.self, from: payload) else {
             transport.disconnectControl(connectionID: connID)
             return
@@ -435,28 +422,6 @@ public final class HostServer: @unchecked Sendable {
         sendControlMessage(infoMsg)
     }
 
-    private func handleEncryptedControl(_ ciphertext: Data, connID: ObjectIdentifier) {
-        guard let plaintext = authCoordinator.decryptActiveControl(ciphertext, from: connID),
-              let typeByte = plaintext.first,
-              let innerType = InnerPayloadType(rawValue: typeByte) else {
-            return
-        }
-        let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
-
-        switch innerType {
-        case .inputBinary:
-            if let tracked = TrackedInputPacket.decodeBody(body) {
-                injectAndTrack(tracked)
-            }
-        case .controlJSON:
-            if let msg = try? ControlMessage.decodeJSON(body) {
-                handleControlMessage(msg)
-            }
-        default:
-            break
-        }
-    }
-
     private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, udpID: ObjectIdentifier) {
         guard packet.type == .encryptedMedia else { return }
         // CRITICAL (Spec 8.5): Unauthenticated UDP cannot decrypt under `activeE2EESession` and NEVER alters activeUDPConnID!
@@ -519,83 +484,6 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func injectAndTrack(_ tracked: TrackedInputPacket) {
-        let now = ProcessInfo.processInfo.systemUptime
-        // NEVER log input keystrokes or unicode text (Spec 8.11)
-        idleDisconnectTracker.onUserInput(at: now)
-        mediaPipeline.sharpener.onUserInput(now: now)
-        inputInjector.handle(tracked.event)
-        if tracked.inputID != 0 && tracked.event.isMeasurableClickOrKey {
-            inputCaptureTracker.recordInjectedInput(inputID: tracked.inputID)
-        }
-    }
-
-    private func handleControlMessage(_ msg: ControlMessage) {
-        switch msg {
-        case let .clientDisplayMetrics(widthPx, heightPx):
-            guard widthPx >= 320, heightPx >= 320 else { return }
-            let shouldRestart = stateLock.withLock { () -> Bool in
-                let changed = (clientPixelSize.width != widthPx || clientPixelSize.height != heightPx)
-                clientPixelSize = (widthPx, heightPx)
-                return changed && isStreaming && streamConfig.resolutionPreset == .codingFit
-            }
-            if shouldRestart {
-                scheduleCapturePipelineRestart()
-            }
-
-        case let .ping(clientTs):
-            let nowNs = DispatchTime.now().uptimeNanoseconds
-            let inFlight = mediaPipeline.inFlightCount
-            sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, hostInFlightFrames: inFlight))
-
-        case .requestKeyframe:
-            captureEngine.requestKeyframe()
-
-        case let .updateConfigPatch(patch):
-            let merged = stateLock.withLock { patch.applied(to: self.streamConfig) }
-            updateStreamConfig(merged)
-            delegate?.hostServerDidUpdateConfig(merged)
-
-        case let .updateConfig(newConfig):
-            updateStreamConfig(newConfig)
-            delegate?.hostServerDidUpdateConfig(newConfig)
-
-        case let .abrFeedback(_, lossRate, receivedFPS, decodeMs, fecRecovered, _, lossSampleCount1s):
-            let inFlight = mediaPipeline.inFlightCount
-            let adaptiveEnabled = stateLock.withLock { () -> Bool in
-                self.telemetry.packetLossPercent = lossRate * 100.0
-                self.telemetry.decodeMs = decodeMs
-                self.telemetry.fecRecovered = fecRecovered
-                self.telemetry.inFlightFrames = inFlight
-                if receivedFPS > 0 { self.telemetry.fps = receivedFPS }
-                return self.streamConfig.adaptiveBitrate
-            }
-            mediaPipeline.updateClientLossReport(
-                lossRate1s: lossRate,
-                sampleCount1s: lossSampleCount1s,
-                adaptiveEnabled: adaptiveEnabled
-            )
-
-        case let .clipboardUpdate(text, originID):
-            // NEVER log clipboard text (Spec 8.11)
-            let enabled = stateLock.withLock { self.streamConfig.clipboardSyncEnabled }
-            if enabled {
-                delegate?.hostServerDidReceiveRemoteClipboard(text, originID: originID)
-            }
-
-        case .releaseAllInputs:
-            inputInjector.releaseAllAndReset()
-
-        case let .disconnect(reason):
-            Task { [weak self] in
-                await self?.disconnectClient(reason: reason)
-            }
-
-        default:
-            break
-        }
-    }
-
     private func applyQualityDecision(_ decision: CodingQualityDecision) {
         let shouldRestartResolution = stateLock.withLock { () -> Bool in
             decision.resolutionChanged && self.isStreaming
@@ -613,7 +501,7 @@ public final class HostServer: @unchecked Sendable {
 
     // MARK: - Single-Flight Capture Pipeline & Ordered UDP Transmission
 
-    private func scheduleCapturePipelineRestart() {
+    internal func scheduleCapturePipelineRestart() {
         guard restartCoalescer.requestRestart() else { return }
         Task { [weak self] in
             guard let self else { return }
@@ -784,55 +672,7 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func sendControlMessageAndWait(_ msg: ControlMessage, timeoutSeconds: Double = 0.3) async {
-        guard let inner = try? msg.encodeInner() else { return }
-        final class OnceResume: @unchecked Sendable {
-            private let lock = NSLock()
-            private var resumed = false
-            func tryResume() -> Bool {
-                lock.withLock {
-                    guard !resumed else { return false }
-                    resumed = true
-                    return true
-                }
-            }
-        }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let once = OnceResume()
-            let finish: @Sendable () -> Void = {
-                if once.tryResume() {
-                    continuation.resume()
-                }
-            }
-            controlSender.encryptAndSend(
-                sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
-                innerData: inner,
-                send: { [weak self] packet in
-                    guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else {
-                        finish()
-                        return
-                    }
-                    self.transport.sendControl(packet, to: connID, completion: finish)
-                },
-                onSkipped: finish
-            )
-            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + max(0.05, timeoutSeconds), execute: finish)
-        }
-    }
-
-    private func sendControlMessage(_ msg: ControlMessage) {
-        guard let inner = try? msg.encodeInner() else { return }
-        controlSender.encryptAndSend(
-            sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
-            innerData: inner,
-            send: { [weak self] packet in
-                guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else { return }
-                self.transport.sendControl(packet, to: connID)
-            }
-        )
-    }
-
-    private func disconnectClient(reason: String) async {
+    internal func disconnectClient(reason: String) async {
         mediaPipeline.resetOnDisconnect()
         let prevTCP = authCoordinator.clearActiveSession()
         let hadSession = stateLock.withLock { () -> Bool in
