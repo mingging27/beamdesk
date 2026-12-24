@@ -20,8 +20,7 @@ enum LocalUDPSelfCheck {
     static let heightB = 1248
 
     static func run(durationSeconds: Double = 60.0) -> Int32 {
-        setbuf(stdout, nil)
-        setbuf(stderr, nil)
+        setbuf(stdout, nil) // Show every line at once, also in a pipe.
         print("============================================================")
         print("BeamDesk Mac-Local End-to-End Self-Check (Shared App Pipeline)")
         print("Resolution: \(widthA)x\(heightA) / \(widthB)x\(heightB) | Loop Duration: \(String(format: "%.1f", durationSeconds))s")
@@ -29,7 +28,7 @@ enum LocalUDPSelfCheck {
 
         guard let canvasA = SyntheticCodeCanvas(width: widthA, visibleHeight: heightA, scrollSpan: heightA),
               let canvasB = SyntheticCodeCanvas(width: widthB, visibleHeight: heightB, scrollSpan: heightB) else {
-            fputs("[FAIL] 합성 코드 캔버스 생성 실패\n", stderr)
+            reportFailure("합성 코드 캔버스 생성 실패")
             return 1
         }
 
@@ -72,4 +71,9 @@ enum LocalUDPSelfCheck {
         print("============================================================")
         return 0
     }
+}
+
+/// Failures go to the error output, so that they are still seen when the numbers are written to a file.
+func reportFailure(_ text: String) {
+    FileHandle.standardError.write(Data("[FAIL] \(text)\n".utf8))
 }

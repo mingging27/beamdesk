@@ -24,12 +24,12 @@ extension LocalUDPSelfCheck {
                 }
             }
         } catch {
-            fputs("[FAIL] [Check 1] VideoEncoder.configure 실패: \(error)\n", stderr)
+            reportFailure("[Check 1] VideoEncoder.configure 실패: \(error)")
             return false
         }
 
         guard let pb = canvas.makePixelBuffer() else {
-            fputs("[FAIL] [Check 1] CVPixelBuffer 생성 실패\n", stderr)
+            reportFailure("[Check 1] CVPixelBuffer 생성 실패")
             return false
         }
 
@@ -43,7 +43,7 @@ extension LocalUDPSelfCheck {
         let (enc, keys) = lock.withLock { (pState.totalEncoded, pState.keyframeIDs) }
         print("[Check 1: No Periodic Keyframes] encoded=\(enc)/300, keyframes=\(keys)")
         if enc < 295 || keys.count != 1 {
-            fputs("[FAIL] [Check 1] 주기적 키프레임 억제 실패 (encoded=\(enc), keyframes=\(keys))\n", stderr)
+            reportFailure("[Check 1] 주기적 키프레임 억제 실패 (encoded=\(enc), keyframes=\(keys))")
             return false
         }
         return true
@@ -62,7 +62,7 @@ extension LocalUDPSelfCheck {
                     lock.withLock { box.sizes.append(output.frame.payload.count) }
                 }
             } catch {
-                fputs("[FAIL] [Check 2] VideoEncoder.configure(\(mode)) 실패: \(error)\n", stderr)
+                reportFailure("[Check 2] VideoEncoder.configure(\(mode)) 실패: \(error)")
                 return nil
             }
             guard let pb = canvas.makePixelBuffer() else { return nil }
@@ -91,7 +91,7 @@ extension LocalUDPSelfCheck {
               let budgetedSizes = measure(mode: "budgeted"),
               immediateSizes.count == 3,
               budgetedSizes.count == 3 else {
-            fputs("[FAIL] [Check 2] 선명화 비교 측정 실패\n", stderr)
+            reportFailure("[Check 2] 선명화 비교 측정 실패")
             return false
         }
         let immSum = immediateSizes.reduce(0, +)
@@ -99,7 +99,7 @@ extension LocalUDPSelfCheck {
         let ratio = budSum > 0 ? Double(immSum) / Double(budSum) : 0
         print("[Check 2: Sharpening Restore] immediateRestore=\(immediateSizes) (\(immSum)B) vs budgeted=\(budgetedSizes) (\(budSum)B, ratio=\(String(format: "%.3f", ratio)))")
         if ratio < 0.85 {
-            fputs("[FAIL] [Check 2] 즉시 restoreNormalBitrate가 선명화 프레임 크기를 저하시킴 (ratio=\(ratio))\n", stderr)
+            reportFailure("[Check 2] 즉시 restoreNormalBitrate가 선명화 프레임 크기를 저하시킴 (ratio=\(ratio))")
             return false
         }
         return true

@@ -16,7 +16,7 @@ extension LocalUDPSelfCheck {
         print("[Check 3] Starting 200x bitrate/fps + 20x resolution restart stress + 1s static drain check...")
 
         guard let pair = LoopbackPair.make() else {
-            fputs("[FAIL] [Check 3] E2EE/UDP 초기화 실패\n", stderr)
+            reportFailure("[Check 3] E2EE/UDP 초기화 실패")
             return false
         }
         defer {
@@ -53,7 +53,7 @@ extension LocalUDPSelfCheck {
             if let b = canvasB.makePixelBuffer() { st.poolB.append(b) }
         }
         guard st.poolA.count == 4 && st.poolB.count == 4 else {
-            fputs("[FAIL] [Check 3] CVPixelBuffer 풀 생성 실패\n", stderr)
+            reportFailure("[Check 3] CVPixelBuffer 풀 생성 실패")
             return false
         }
 
@@ -126,7 +126,7 @@ extension LocalUDPSelfCheck {
                     )
                     ok = true
                 } catch {
-                    fputs("[FAIL] [Check 3] startSynthetic(\(w)x\(h)) 실패: \(error)\n", stderr)
+                    reportFailure("[Check 3] startSynthetic(\(w)x\(h)) 실패: \(error)")
                 }
                 sem.signal()
             }
@@ -210,7 +210,7 @@ extension LocalUDPSelfCheck {
             if let ms = recoveredMs {
                 maxRestartRecoveryMs = max(maxRestartRecoveryMs, ms)
             } else {
-                fputs("[FAIL] [Check 3] 재시작 #\(r) (\(targetW)x\(targetH)) 후 1초 안에 새 화면이 나오지 않음!\n", stderr)
+                reportFailure("[Check 3] 재시작 #\(r) (\(targetW)x\(targetH)) 후 1초 안에 새 화면이 나오지 않음!")
                 restartFailures += 1
                 break
             }
@@ -238,7 +238,7 @@ extension LocalUDPSelfCheck {
 
         let passed = (decodedAfter200 > 0) && (restartFailures == 0) && (maxRestartRecoveryMs < 1_000.0) && (inFlightAfter1sStatic == 0)
         if !passed {
-            fputs("[FAIL] [Check 3] 동적 변경/재시작/정지 후 전송 중 0 기준 미달!\n", stderr)
+            reportFailure("[Check 3] 동적 변경/재시작/정지 후 전송 중 0 기준 미달!")
         }
         return passed
     }

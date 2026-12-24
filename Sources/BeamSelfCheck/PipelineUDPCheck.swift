@@ -27,7 +27,7 @@ extension LocalUDPSelfCheck {
         maxAllowedP95Ms: Double
     ) -> Bool {
         guard let pair = LoopbackPair.make() else {
-            fputs("[FAIL] [\(label)] E2EE/UDP 초기화 실패\n", stderr)
+            reportFailure("[\(label)] E2EE/UDP 초기화 실패")
             return false
         }
         defer {
@@ -160,7 +160,7 @@ extension LocalUDPSelfCheck {
                 )
                 initOK = true
             } catch {
-                fputs("[FAIL] [\(label)] startSynthetic 실패: \(error)\n", stderr)
+                reportFailure("[\(label)] startSynthetic 실패: \(error)")
             }
             initSem.signal()
         }
@@ -330,7 +330,7 @@ extension LocalUDPSelfCheck {
             passed = passed && (keys == 1)
         }
         if !passed {
-            fputs("[FAIL] [\(label)] 기준 미달! (maxStall=\(String(format: "%.2f", maxStallMs))ms / limit=\(maxAllowedStallMs)ms, encP50=\(String(format: "%.2f", encP50))ms / limit=\(maxAllowedEncodeP50Ms)ms, fps=\(String(format: "%.2f", displayFPS)), latP95=\(String(format: "%.2f", latP95))ms)\n", stderr)
+            reportFailure("[\(label)] 기준 미달! (maxStall=\(String(format: "%.2f", maxStallMs))ms / limit=\(maxAllowedStallMs)ms, encP50=\(String(format: "%.2f", encP50))ms / limit=\(maxAllowedEncodeP50Ms)ms, fps=\(String(format: "%.2f", displayFPS)), latP95=\(String(format: "%.2f", latP95))ms)")
         }
         return passed
     }
