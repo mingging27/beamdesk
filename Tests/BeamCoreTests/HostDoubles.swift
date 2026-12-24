@@ -187,6 +187,8 @@ final class FakeInput: RemoteInputInjecting, @unchecked Sendable {
         let pressReturn: Bool
     }
 
+    var onProblem: (@Sendable (String) -> Void)?
+
     private let lock = NSLock()
     private var _events: [InputEvent] = []
     private var _isMouseDown = false

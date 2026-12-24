@@ -5,95 +5,111 @@ import BeamCore
 
 /// Where `HostServer` sends the iPad's input. Tests plug in a recorder so they never move the real pointer or type.
 public protocol RemoteInputInjecting: AnyObject, Sendable {
+    /// Called with a text for the person when the Mac's settings keep something from working.
+    var onProblem: (@Sendable (String) -> Void)? { get set }
+
     func updateDisplay(displayID: UInt32)
     func handle(_ event: InputEvent)
     /// Inserts `text` in one piece at the cursor and then presses Return if asked to. Returns what went wrong, or `nil`.
     /// A repeated `id` is the same request again, whose answer got lost.
     @MainActor
     func paste(id: UUID, text: String, pressReturn: Bool) async -> String?
-    /// Releases every held mouse button and key.
+    /// Releases every held mouse button and key. They are up when this returns.
     func releaseAllAndReset()
 }
 
-/// Low-latency macOS CGEvent input injector supporting:
-/// - Multi-monitor coordinate mapping & ordered drag/scroll/modifiers
-/// - Mac-side hardware key repeat with 0.3s keepalive dead-man cutoff (`MacKeyRepeatController`)
-/// - Complete pressed button/key tracking (`PressedInputTracker`) releasing all real mouse/key states on disconnect or backgrounding
-/// - Korean Hangul Unicode text input and macOS Space/Mission Control shortcuts
+/// Moves the Mac's pointer, clicks, scrolls and types for the iPad.
+///
+/// Everything happens on one queue. So macOS gets the events in the order in which the iPad sent them, and whatever
+/// follows a shortcut waits until the shortcut has been pressed.
 public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
-    private let lock = NSLock()
-    private let repeatQueue = DispatchQueue(label: "com.beamdesk.host.input.repeat", qos: .userInteractive)
-    private let pressedTracker = PressedInputTracker()
-    private let repeatController = MacKeyRepeatController(
+    public var onProblem: (@Sendable (String) -> Void)?
+
+    private let queue = DispatchQueue(label: "com.beamdesk.host.input", qos: .userInteractive)
+    private let eventSource = CGEventSource(stateID: .hidSystemState)
+    private let hotKeySettings: () -> [String: Any]
+    private let post: (CGEvent) -> Void
+    @MainActor private lazy var textPaster = TextPaster(pasteboard: SystemPasteboard()) { [weak self] macKeyCode, modifiers in
+        guard let self else { return }
+        self.queue.async { self.press(SystemHotKey(macKeyCode: macKeyCode, modifiers: modifiers)) }
+    }
+
+    // Only touched on `queue` from here on.
+    private let heldInputs = PressedInputTracker()
+    private let keyRepeat = MacKeyRepeatController(
         initialDelaySeconds: 0.40,
         repeatIntervalSeconds: 0.035,
         keepAliveTimeoutSeconds: 0.30
     )
-
-    private var activeDisplayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
-    private var lastMouseSeq: UInt32 = 0
-    private var lastCursorPosition: CGPoint = .zero
     private var repeatTimer: DispatchSourceTimer?
+    private var displayBounds = CGDisplayBounds(CGMainDisplayID())
+    private var lastPointerPosition = CGEvent(source: nil)?.location ?? .zero
+    private var lastMouseSeq: UInt32 = 0
     private var scrollRemainder = PixelRemainder()
     private var momentum: ScrollMomentum?
     private var momentumTimer: DispatchSourceTimer?
-    private let eventSource: CGEventSource?
-    @MainActor private lazy var textPaster = TextPaster(pasteboard: SystemPasteboard()) { [weak self] macKeyCode, modifiers in
-        self?.postKeyCombo(keyCode: CGKeyCode(macKeyCode), flags: self?.cgEventFlags(from: modifiers) ?? [])
+
+    public convenience init() {
+        self.init(
+            hotKeySettings: { UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:] },
+            post: { $0.post(tap: .cghidEventTap) }
+        )
     }
 
-    public init() {
-        self.eventSource = CGEventSource(stateID: .hidSystemState)
-        if let loc = CGEvent(source: nil)?.location {
-            self.lastCursorPosition = loc
-        }
+    init(hotKeySettings: @escaping () -> [String: Any], post: @escaping (CGEvent) -> Void) {
+        self.hotKeySettings = hotKeySettings
+        self.post = post
     }
 
     deinit {
-        releaseAllAndReset()
+        releaseEverything()
     }
 
     public func updateDisplay(displayID: UInt32) {
-        let bounds = CGDisplayBounds(CGDirectDisplayID(displayID))
-        guard bounds.width > 0 && bounds.height > 0 else { return }
-        lock.withLock {
-            activeDisplayBounds = bounds
-        }
-    }
-
-    /// Releases EVERY currently held mouse button and keyboard key via real `CGEvent`s, stops key repeat immediately,
-    /// and resets sequence state. Call on client disconnect, app backgrounding, or session reset.
-    public func releaseAllAndReset() {
-        stopRepeatTimer()
-        stopMomentum()
-        let repeatReleases = repeatController.releaseAll()
-        let trackerReleases = pressedTracker.drainReleaseEvents()
-        let currentPos = lock.withLock { () -> CGPoint in
-            lastMouseSeq = 0
-            return CGEvent(source: nil)?.location ?? lastCursorPosition
-        }
-
-        var releasedKeyCodes: Set<UInt16> = []
-        for event in trackerReleases {
-            switch event {
-            case let .mouseUp(button, _, _):
-                postMouseUpEvent(button: button, at: currentPos)
-            case let .keyUp(code, mods):
-                if releasedKeyCodes.insert(code).inserted {
-                    postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
-                }
-            default:
-                break
-            }
-        }
-        for action in repeatReleases {
-            if case let .releaseKey(code, mods) = action, releasedKeyCodes.insert(code).inserted {
-                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
-            }
+        queue.async {
+            let bounds = CGDisplayBounds(CGDirectDisplayID(displayID))
+            if bounds.width > 0, bounds.height > 0 { self.displayBounds = bounds }
         }
     }
 
     public func handle(_ event: InputEvent) {
+        queue.async { self.inject(event) }
+    }
+
+    @MainActor
+    public func paste(id: UUID, text: String, pressReturn: Bool) async -> String? {
+        guard AXIsProcessTrusted() else { return "맥에서 BeamDesk의 '손쉬운 사용' 권한이 꺼져 있어 글을 넣을 수 없습니다." }
+        queue.async { self.stopMomentum() }
+        return await textPaster.paste(id: id, text: text, pressReturn: pressReturn)
+    }
+
+    public func releaseAllAndReset() {
+        queue.sync { releaseEverything() }
+    }
+
+    private func releaseEverything() {
+        stopRepeatTimer()
+        stopMomentum()
+        lastMouseSeq = 0
+
+        var releasedKeys: Set<UInt16> = []
+        func release(_ macKeyCode: UInt16, _ modifiers: UInt32) {
+            guard releasedKeys.insert(macKeyCode).inserted else { return }
+            postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
+        }
+        for event in heldInputs.drainReleaseEvents() {
+            switch event {
+            case let .mouseUp(button, _, _): postMouseUp(button, at: pointerPosition)
+            case let .keyUp(macKeyCode, modifiers): release(macKeyCode, modifiers)
+            default: break
+            }
+        }
+        for case let .releaseKey(macKeyCode, modifiers) in keyRepeat.releaseAll() {
+            release(macKeyCode, modifiers)
+        }
+    }
+
+    private func inject(_ event: InputEvent) {
         switch event {
         case .scroll, .scrollEnd, .mouseDown, .keyDown, .unicodeText, .systemShortcut:
             stopMomentum()
@@ -102,332 +118,250 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         }
         switch event {
         case let .mouseMove(x, y, seq):
-            handleMouseMove(normX: x, normY: y, seq: seq)
+            movePointer(to: position(x, y), seq: seq)
         case let .mouseMoveDelta(dx, dy, seq):
-            handleMouseMoveDelta(dx: dx, dy: dy, seq: seq)
+            movePointer(byX: dx, y: dy, seq: seq)
         case let .mouseDown(button, x, y, clickCount):
-            handleMouseDown(button: button, normX: x, normY: y, clickCount: Int64(max(1, clickCount)))
+            mouseDown(button, at: position(x, y), clickCount: Int64(max(1, clickCount)))
         case let .mouseUp(button, x, y):
-            handleMouseUp(button: button, normX: x, normY: y)
+            mouseUp(button, at: position(x, y))
         case let .scroll(dx, dy, isPrecise, x, y):
-            if x >= 0, y >= 0 { movePointerForScroll(to: mapNormalizedPoint(normX: x, normY: y)) }
+            if x >= 0, y >= 0 { movePointerForScroll(to: position(x, y)) }
             postScroll(dx: Double(dx), dy: Double(dy), units: isPrecise ? .pixel : .line)
         case let .scrollEnd(vx, vy):
             startMomentum(vx: Double(vx), vy: Double(vy))
         case let .keyDown(macKeyCode, modifiers):
-            handleKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
+            keyDown(macKeyCode, modifiers: modifiers)
         case let .keyUp(macKeyCode, modifiers):
-            handleKeyUp(macKeyCode: macKeyCode, modifiers: modifiers)
+            keyUp(macKeyCode, modifiers: modifiers)
         case let .keyHoldKeepAlive(macKeyCode, modifiers):
-            repeatController.onKeepAlive(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
+            keyRepeat.onKeepAlive(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
         case let .unicodeText(text):
-            handleUnicodeText(text)
+            type(text)
         case let .systemShortcut(action):
-            handleSystemShortcut(action)
+            press(action)
         }
     }
 
-    @MainActor
-    public func paste(id: UUID, text: String, pressReturn: Bool) async -> String? {
-        guard AXIsProcessTrusted() else { return "맥에서 BeamDesk의 '손쉬운 사용' 권한이 꺼져 있어 글을 넣을 수 없습니다." }
-        stopMomentum()
-        return await textPaster.paste(id: id, text: text, pressReturn: pressReturn)
+    // MARK: - Pointer
+
+    private var pointerPosition: CGPoint {
+        CGEvent(source: nil)?.location ?? lastPointerPosition
     }
 
-    private func mapNormalizedPoint(normX: Float, normY: Float) -> CGPoint {
-        let bounds = lock.withLock { activeDisplayBounds }
-        let clampedX = CGFloat(max(0, min(1, normX)))
-        let clampedY = CGFloat(max(0, min(1, normY)))
+    /// `x` and `y` go from 0 to 1 across the display. Negative ones mean wherever the pointer is.
+    private func position(_ x: Float, _ y: Float) -> CGPoint {
+        guard x >= 0, y >= 0 else { return pointerPosition }
         return CGPoint(
-            x: bounds.origin.x + clampedX * bounds.width,
-            y: bounds.origin.y + clampedY * bounds.height
+            x: displayBounds.minX + CGFloat(min(1, x)) * displayBounds.width,
+            y: displayBounds.minY + CGFloat(min(1, y)) * displayBounds.height
         )
     }
 
-    private func acceptSeq(_ seq: UInt32) -> Bool {
-        lock.withLock {
-            if seq != 0 && lastMouseSeq != 0 && seq <= lastMouseSeq && (lastMouseSeq - seq) < 10_000 {
-                return false
-            }
-            lastMouseSeq = seq
-            return true
-        }
+    /// Movements travel over UDP, so an old one may arrive after a newer one.
+    private func isNewest(_ seq: UInt32) -> Bool {
+        if seq != 0 && lastMouseSeq != 0 && seq <= lastMouseSeq && (lastMouseSeq - seq) < 10_000 { return false }
+        lastMouseSeq = seq
+        return true
     }
 
-    private func handleMouseMove(normX: Float, normY: Float, seq: UInt32) {
-        guard acceptSeq(seq) else { return }
-        let point = mapNormalizedPoint(normX: normX, normY: normY)
-        lock.withLock {
-            lastCursorPosition = point
-        }
-        let leftDrag = pressedTracker.isMouseButtonHeld(0)
-        let rightDrag = pressedTracker.isMouseButtonHeld(1)
-
-        let eventType: CGEventType
-        let mouseButton: CGMouseButton
-        if leftDrag {
-            eventType = .leftMouseDragged
-            mouseButton = .left
-        } else if rightDrag {
-            eventType = .rightMouseDragged
-            mouseButton = .right
-        } else {
-            eventType = .mouseMoved
-            mouseButton = .left
-        }
-
-        if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) {
-            cgEvent.post(tap: .cghidEventTap)
-        }
+    private func movePointer(to point: CGPoint, seq: UInt32) {
+        guard isNewest(seq) else { return }
+        makeMovement(to: point).map(post)
     }
 
-    private func handleMouseMoveDelta(dx: Float, dy: Float, seq: UInt32) {
-        guard acceptSeq(seq) else { return }
-        let point = lock.withLock { () -> CGPoint in
-            let current = CGEvent(source: nil)?.location ?? lastCursorPosition
-            let bounds = activeDisplayBounds
-            let nextX = max(bounds.minX, min(bounds.maxX - 1, current.x + CGFloat(dx)))
-            let nextY = max(bounds.minY, min(bounds.maxY - 1, current.y + CGFloat(dy)))
-            let next = CGPoint(x: nextX, y: nextY)
-            lastCursorPosition = next
-            return next
-        }
-        let leftDrag = pressedTracker.isMouseButtonHeld(0)
-        let rightDrag = pressedTracker.isMouseButtonHeld(1)
-
-        let eventType: CGEventType = leftDrag ? .leftMouseDragged : (rightDrag ? .rightMouseDragged : .mouseMoved)
-        let mouseButton: CGMouseButton = rightDrag ? .right : .left
-        if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) {
-            cgEvent.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
-            cgEvent.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
-            cgEvent.post(tap: .cghidEventTap)
-        }
+    private func movePointer(byX dx: Float, y dy: Float, seq: UInt32) {
+        guard isNewest(seq) else { return }
+        let current = pointerPosition
+        let movement = makeMovement(to: CGPoint(
+            x: max(displayBounds.minX, min(displayBounds.maxX - 1, current.x + CGFloat(dx))),
+            y: max(displayBounds.minY, min(displayBounds.maxY - 1, current.y + CGFloat(dy)))
+        ))
+        guard let movement else { return }
+        movement.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
+        movement.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
+        post(movement)
     }
 
-    private func handleMouseDown(button: UInt8, normX: Float, normY: Float, clickCount: Int64) {
-        let point: CGPoint
-        if normX < 0 || normY < 0 {
-            point = lock.withLock { CGEvent(source: nil)?.location ?? lastCursorPosition }
-        } else {
-            point = mapNormalizedPoint(normX: normX, normY: normY)
-        }
-
-        let (eventType, cgButton): (CGEventType, CGMouseButton) = {
-            switch button {
-            case 1: return (.rightMouseDown, .right)
-            case 2: return (.otherMouseDown, .center)
-            default: return (.leftMouseDown, .left)
-            }
-        }()
-
-        pressedTracker.recordMouseDown(button: button)
-        lock.withLock {
-            lastCursorPosition = point
-        }
-
-        if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: cgButton) {
-            cgEvent.setIntegerValueField(.mouseEventClickState, value: clickCount)
-            cgEvent.post(tap: .cghidEventTap)
-        }
+    /// macOS calls it a drag when a button is down.
+    private func makeMovement(to point: CGPoint) -> CGEvent? {
+        lastPointerPosition = point
+        let (type, button): (CGEventType, CGMouseButton) = heldInputs.isMouseButtonHeld(0) ? (.leftMouseDragged, .left)
+            : heldInputs.isMouseButtonHeld(1) ? (.rightMouseDragged, .right)
+            : (.mouseMoved, .left)
+        return CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: button)
     }
 
-    private func handleMouseUp(button: UInt8, normX: Float, normY: Float) {
-        let point: CGPoint
-        if normX < 0 || normY < 0 {
-            point = lock.withLock { CGEvent(source: nil)?.location ?? lastCursorPosition }
-        } else {
-            point = mapNormalizedPoint(normX: normX, normY: normY)
+    private func mouseDown(_ button: UInt8, at point: CGPoint, clickCount: Int64) {
+        heldInputs.recordMouseDown(button: button)
+        lastPointerPosition = point
+        let (type, cgButton): (CGEventType, CGMouseButton) = switch button {
+        case 1: (.rightMouseDown, .right)
+        case 2: (.otherMouseDown, .center)
+        default: (.leftMouseDown, .left)
         }
-
-        pressedTracker.recordMouseUp(button: button)
-        lock.withLock {
-            lastCursorPosition = point
-        }
-
-        postMouseUpEvent(button: button, at: point)
+        guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: clickCount)
+        post(event)
     }
 
-    private func postMouseUpEvent(button: UInt8, at point: CGPoint) {
-        let (eventType, cgButton): (CGEventType, CGMouseButton) = {
-            switch button {
-            case 1: return (.rightMouseUp, .right)
-            case 2: return (.otherMouseUp, .center)
-            default: return (.leftMouseUp, .left)
-            }
-        }()
-        if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: cgButton) {
-            cgEvent.post(tap: .cghidEventTap)
+    private func mouseUp(_ button: UInt8, at point: CGPoint) {
+        heldInputs.recordMouseUp(button: button)
+        lastPointerPosition = point
+        postMouseUp(button, at: point)
+    }
+
+    private func postMouseUp(_ button: UInt8, at point: CGPoint) {
+        let (type, cgButton): (CGEventType, CGMouseButton) = switch button {
+        case 1: (.rightMouseUp, .right)
+        case 2: (.otherMouseUp, .center)
+        default: (.leftMouseUp, .left)
         }
+        CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton).map(post)
     }
 
     // MARK: - Scrolling
 
     /// macOS scrolls whatever is under the pointer, so with direct touch the pointer has to be under the fingers.
     private func movePointerForScroll(to point: CGPoint) {
-        guard !pressedTracker.isMouseButtonHeld(0), !pressedTracker.isMouseButtonHeld(1) else { return }
-        let isThere = lock.withLock { () -> Bool in
-            let current = CGEvent(source: nil)?.location ?? lastCursorPosition
-            lastCursorPosition = point
-            return hypot(current.x - point.x, current.y - point.y) < 2
-        }
-        guard !isThere else { return }
-        CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
-            .post(tap: .cghidEventTap)
+        guard !heldInputs.isMouseButtonHeld(0), !heldInputs.isMouseButtonHeld(1) else { return }
+        let current = pointerPosition
+        lastPointerPosition = point
+        guard hypot(current.x - point.x, current.y - point.y) >= 2 else { return }
+        CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left).map(post)
     }
 
     private func postScroll(dx: Double, dy: Double, units: CGScrollEventUnit) {
-        let whole = lock.withLock { scrollRemainder.take(dx: dx, dy: dy) }
+        let whole = scrollRemainder.take(dx: dx, dy: dy)
         guard whole.dx != 0 || whole.dy != 0 else { return }
-        CGEvent(scrollWheelEvent2Source: eventSource, units: units, wheelCount: 2, wheel1: whole.dy, wheel2: whole.dx, wheel3: 0)?
-            .post(tap: .cghidEventTap)
+        CGEvent(scrollWheelEvent2Source: eventSource, units: units, wheelCount: 2, wheel1: whole.dy, wheel2: whole.dx, wheel3: 0).map(post)
     }
 
     private func startMomentum(vx: Double, vy: Double) {
         guard let started = ScrollMomentum(vx: vx, vy: vy) else { return }
+        momentum = started
         let interval = 0.008
-        let timer = DispatchSource.makeTimerSource(queue: repeatQueue)
-        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(1))
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            if let step = self.lock.withLock({ self.momentum?.advance(by: interval) }) {
-                self.postScroll(dx: step.dx, dy: step.dy, units: .pixel)
+        momentumTimer = makeTimer(every: interval, leeway: .milliseconds(1)) { injector in
+            if let step = injector.momentum?.advance(by: interval) {
+                injector.postScroll(dx: step.dx, dy: step.dy, units: .pixel)
             } else {
-                self.stopMomentum()
+                injector.stopMomentum()
             }
         }
-        lock.withLock {
-            momentum = started
-            momentumTimer = timer
-        }
-        timer.resume()
     }
 
     private func stopMomentum() {
-        let timer = lock.withLock { () -> DispatchSourceTimer? in
-            defer {
-                momentum = nil
-                momentumTimer = nil
+        momentum = nil
+        momentumTimer?.cancel()
+        momentumTimer = nil
+    }
+
+    // MARK: - Keyboard
+
+    private func keyDown(_ macKeyCode: UInt16, modifiers: UInt32) {
+        heldInputs.recordKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
+        keyRepeat.onKeyDown(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
+        if repeatTimer == nil {
+            repeatTimer = makeTimer(every: 0.015, leeway: .milliseconds(2)) { $0.repeatHeldKeys() }
+        }
+        postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: true)
+    }
+
+    private func keyUp(_ macKeyCode: UInt16, modifiers: UInt32) {
+        heldInputs.recordKeyUp(macKeyCode: macKeyCode)
+        keyRepeat.onKeyUp(macKeyCode: macKeyCode)
+        if !keyRepeat.hasHeldKeys { stopRepeatTimer() }
+        postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
+    }
+
+    private func repeatHeldKeys() {
+        for action in keyRepeat.tick(now: ProcessInfo.processInfo.systemUptime) {
+            switch action {
+            case let .repeatKeyDown(macKeyCode, modifiers):
+                postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: true, isRepeat: true)
+            case let .releaseKey(macKeyCode, modifiers):
+                heldInputs.recordKeyUp(macKeyCode: macKeyCode)
+                postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
             }
-            return momentumTimer
         }
-        timer?.cancel()
-    }
-
-    private func handleKeyDown(macKeyCode: UInt16, modifiers: UInt32) {
-        let now = ProcessInfo.processInfo.systemUptime
-        pressedTracker.recordKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
-        repeatController.onKeyDown(macKeyCode: macKeyCode, modifiers: modifiers, now: now)
-        ensureRepeatTimerRunning()
-        postKeyEvent(macKeyCode: macKeyCode, modifiers: modifiers, isDown: true, isAutoRepeat: false)
-    }
-
-    private func handleKeyUp(macKeyCode: UInt16, modifiers: UInt32) {
-        pressedTracker.recordKeyUp(macKeyCode: macKeyCode)
-        repeatController.onKeyUp(macKeyCode: macKeyCode)
-        if !repeatController.hasHeldKeys {
-            stopRepeatTimer()
-        }
-        postKeyEvent(macKeyCode: macKeyCode, modifiers: modifiers, isDown: false, isAutoRepeat: false)
-    }
-
-    private func postKeyEvent(macKeyCode: UInt16, modifiers: UInt32, isDown: Bool, isAutoRepeat: Bool) {
-        guard let cgEvent = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(macKeyCode), keyDown: isDown) else {
-            return
-        }
-        cgEvent.flags = cgEventFlags(from: BeamModifiers(rawValue: modifiers))
-        if isDown && isAutoRepeat {
-            cgEvent.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
-        }
-        cgEvent.post(tap: .cghidEventTap)
-    }
-
-    private func ensureRepeatTimerRunning() {
-        lock.withLock {
-            guard repeatTimer == nil else { return }
-            let timer = DispatchSource.makeTimerSource(queue: repeatQueue)
-            timer.schedule(deadline: .now() + 0.015, repeating: 0.015, leeway: .milliseconds(2))
-            timer.setEventHandler { [weak self] in
-                self?.processRepeatTick()
-            }
-            repeatTimer = timer
-            timer.resume()
-        }
+        if !keyRepeat.hasHeldKeys { stopRepeatTimer() }
     }
 
     private func stopRepeatTimer() {
-        let timer = lock.withLock { () -> DispatchSourceTimer? in
-            let prev = repeatTimer
-            repeatTimer = nil
-            return prev
-        }
-        timer?.cancel()
+        repeatTimer?.cancel()
+        repeatTimer = nil
     }
 
-    private func processRepeatTick() {
-        let actions = repeatController.tick(now: ProcessInfo.processInfo.systemUptime)
-        for action in actions {
-            switch action {
-            case let .repeatKeyDown(code, mods):
-                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: true, isAutoRepeat: true)
-            case let .releaseKey(code, mods):
-                pressedTracker.recordKeyUp(macKeyCode: code)
-                postKeyEvent(macKeyCode: code, modifiers: mods, isDown: false, isAutoRepeat: false)
-            }
-        }
-        if !repeatController.hasHeldKeys {
-            stopRepeatTimer()
-        }
+    private func postKey(_ macKeyCode: UInt16, modifiers: BeamModifiers, isDown: Bool, isRepeat: Bool = false) {
+        guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(macKeyCode), keyDown: isDown) else { return }
+        var flags = Self.flags(for: modifiers)
+        // Not when the key comes up, because macOS keeps the flags of the latest event.
+        if isDown, KeyCodeMap.isFunctionKey(macKeyCode) { flags.insert(.maskSecondaryFn) }
+        if isDown, KeyCodeMap.isArrowKey(macKeyCode) { flags.insert(.maskNumericPad) }
+        event.flags = flags
+        if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        post(event)
     }
 
-    /// Injects arbitrary composed Unicode strings (e.g., Korean Hangul / Emoji typed from iPad on-screen keyboard).
-    private func handleUnicodeText(_ text: String) {
-        // macOS keyboardSetUnicodeString handles up to ~20 UTF-16 code units cleanly per event.
+    /// Types text that the iPad has already put together, such as Hangul or emoji from its on-screen keyboard.
+    private func type(_ text: String) {
+        // macOS takes about 20 UTF-16 units in one event.
         for chunk in TypedTextChunks.split(text, maxUTF16Units: 16) {
             let units = Array(chunk.utf16)
-            if let down = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: false) {
-                down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
+            for isDown in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: isDown) else { continue }
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                post(event)
             }
         }
     }
 
-    private func handleSystemShortcut(_ action: SystemShortcutAction) {
-        switch action {
-        case .missionControl:
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeyUpArrow), flags: .maskControl)
-        case .spaceLeft:
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeyLeftArrow), flags: .maskControl)
-        case .spaceRight:
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeyRightArrow), flags: .maskControl)
-        case .spotlight:
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeySpace), flags: .maskCommand)
-        case .switchInputSource:
-            // macOS standard Input Source switch (Ctrl + Space)
-            postKeyCombo(keyCode: CGKeyCode(KeyCodeMap.macKeySpace), flags: .maskControl)
+    private func press(_ action: SystemShortcutAction) {
+        if let hotKey = SystemHotKey.find(for: action, in: hotKeySettings()) {
+            press(hotKey)
+        } else {
+            onProblem?(action.turnedOffMessage)
         }
     }
 
-    private func postKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
-        if let down = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: true),
-           let up = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: false) {
-            down.flags = flags
-            up.flags = flags
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+    /// Presses a shortcut like a person does. macOS 26 takes a switched input source back when the key and its modifier
+    /// come up at the same moment, so the key is held for a moment and the modifiers a little longer.
+    private func press(_ hotKey: SystemHotKey) {
+        for stroke in hotKey.strokes {
+            postKey(stroke.macKeyCode, modifiers: stroke.modifiers, isDown: stroke.isDown)
+            if stroke.macKeyCode == hotKey.macKeyCode { Thread.sleep(forTimeInterval: 0.02) }
         }
     }
 
-    private func cgEventFlags(from mods: BeamModifiers) -> CGEventFlags {
+    private static func flags(for modifiers: BeamModifiers) -> CGEventFlags {
         var flags: CGEventFlags = []
-        if mods.contains(.shift) { flags.insert(.maskShift) }
-        if mods.contains(.control) { flags.insert(.maskControl) }
-        if mods.contains(.option) { flags.insert(.maskAlternate) }
-        if mods.contains(.command) { flags.insert(.maskCommand) }
-        if mods.contains(.capsLock) { flags.insert(.maskAlphaShift) }
-        if mods.contains(.function) { flags.insert(.maskSecondaryFn) }
+        if modifiers.contains(.shift) { flags.insert(.maskShift) }
+        if modifiers.contains(.control) { flags.insert(.maskControl) }
+        if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+        if modifiers.contains(.command) { flags.insert(.maskCommand) }
+        if modifiers.contains(.capsLock) { flags.insert(.maskAlphaShift) }
+        if modifiers.contains(.function) { flags.insert(.maskSecondaryFn) }
         return flags
+    }
+
+    private func makeTimer(every interval: TimeInterval, leeway: DispatchTimeInterval, _ handler: @escaping (InputInjector) -> Void) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+        timer.setEventHandler { [weak self] in
+            if let self { handler(self) }
+        }
+        timer.resume()
+        return timer
+    }
+}
+
+private extension SystemShortcutAction {
+    var turnedOffMessage: String {
+        let place = "맥의 시스템 설정 → 키보드 → 키보드 단축키"
+        switch self {
+        case .switchInputSource: return "맥의 한영 전환 단축키가 꺼져 있습니다. \(place) → 입력 소스에서 '이전 입력 소스 선택'을 켜 주세요."
+        case .missionControl, .spaceLeft, .spaceRight: return "맥에서 이 단축키가 꺼져 있습니다. \(place) → Mission Control에서 켜 주세요."
+        case .spotlight: return "맥에서 이 단축키가 꺼져 있습니다. \(place) → Spotlight에서 켜 주세요."
+        }
     }
 }

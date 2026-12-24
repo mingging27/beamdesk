@@ -51,6 +51,22 @@ public enum KeyCodeMap {
         0x3E  // Right Control
     ]
 
+    public static func isArrowKey(_ macKeyCode: UInt16) -> Bool {
+        (macKeyLeftArrow...macKeyUpArrow).contains(macKeyCode)
+    }
+
+    /// The arrows, F1 to F20 and the keys around them, such as Home. A Mac keyboard reports them as if fn were held, and
+    /// macOS only recognises its own shortcuts, such as ⌃← for the desktop on the left, with that.
+    public static func isFunctionKey(_ macKeyCode: UInt16) -> Bool {
+        isArrowKey(macKeyCode) || functionKeyCodes.contains(macKeyCode)
+    }
+
+    private static let functionKeyCodes: Set<UInt16> = [
+        0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, // F1 to F10
+        0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A, // F11 to F20
+        0x72, 0x73, 0x74, macKeyForwardDelete, 0x77, 0x79 // Help, Home, Page Up, Forward Delete, End, Page Down
+    ]
+
     /// Converts USB HID usage code (`UIKeyboardHIDUsage.rawValue`) -> macOS `CGKeyCode`.
     public static func macKeyCode(fromHIDUsage hid: Int) -> UInt16? {
         hidToMac[hid]
