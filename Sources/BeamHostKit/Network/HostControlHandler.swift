@@ -59,7 +59,7 @@ extension HostServer {
                 return changed && isStreaming && streamConfig.resolutionPreset == .codingFit
             }
             if shouldRestart {
-                scheduleCapturePipelineRestart()
+                refreshCapture()
             }
 
         case let .ping(clientTs):
@@ -106,9 +106,7 @@ extension HostServer {
             inputInjector.releaseAllAndReset()
 
         case let .disconnect(reason):
-            Task { [weak self] in
-                await self?.disconnectClient(reason: reason)
-            }
+            endSession(reason: reason) { authCoordinator.clearActiveSession() }
 
         default:
             break

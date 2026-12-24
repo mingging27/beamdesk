@@ -179,13 +179,12 @@ final class BeamCoreTests: XCTestCase {
         gate.markAuthenticatedAwaitingUDP()
         XCTAssertFalse(gate.canSendVideoOverUDP, "UDP 경로 확인 전에는 영상 전송이 차단되어야 합니다.")
 
-        let dummyObj = NSObject()
-        let firstTransition = gate.markUDPVerified(path: .homeWiFi, connectionID: ObjectIdentifier(dummyObj))
+        let firstTransition = gate.markUDPVerified(path: .homeWiFi)
         XCTAssertTrue(firstTransition)
         XCTAssertTrue(gate.canSendVideoOverUDP)
 
         // Second probe does not re-trigger start transition
-        XCTAssertFalse(gate.markUDPVerified(path: .homeWiFi, connectionID: ObjectIdentifier(dummyObj)))
+        XCTAssertFalse(gate.markUDPVerified(path: .homeWiFi))
 
         gate.reset()
         XCTAssertFalse(gate.canSendVideoOverUDP)

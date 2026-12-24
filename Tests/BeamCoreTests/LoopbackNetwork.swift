@@ -1,0 +1,249 @@
+import Foundation
+@testable import BeamCore
+@testable import BeamHostKit
+
+/// Connects a real `ClientConnection` to a real `HostServer` in memory: packets take `delay` seconds each way, and the
+/// network can stall, disappear, or have addresses where nobody answers.
+final class LoopbackNetwork: @unchecked Sendable {
+    /// Something on the way. Every direction keeps its order, like TCP and, almost always, UDP do.
+    private struct InFlight {
+        let dueAt: TimeInterval
+        let deliver: () -> Void
+    }
+
+    final class Socket {}
+
+    let client = LoopbackClientTransport()
+    let host = LoopbackHostTransport()
+
+    private let queue = DispatchQueue(label: "test.loopback")
+    private let lock = NSLock()
+    private let pump: DispatchSourceTimer
+    private var lanes: [[InFlight]] = [[], [], [], []]
+    private var delay: TimeInterval = 0.005
+    private var stalledUntil: TimeInterval = 0
+    private var isCut = false
+    private var reachable: [String: TransportPathKind] = [:]
+    private var refusing: Set<String> = []
+
+    enum Lane: Int { case tcpUp, tcpDown, udpUp, udpDown }
+
+    init(reachable: [String: TransportPathKind]) {
+        self.reachable = reachable
+        pump = DispatchSource.makeTimerSource(queue: queue)
+        client.network = self
+        host.network = self
+        pump.schedule(deadline: .now(), repeating: 0.001, leeway: .microseconds(100))
+        pump.setEventHandler { [weak self] in self?.deliverDue() }
+        pump.resume()
+    }
+
+    deinit { pump.cancel() }
+
+    // MARK: - Controls
+
+    func setDelay(_ seconds: TimeInterval) { lock.withLock { delay = seconds } }
+
+    /// Holds everything back, then delivers it at once, as measured on a phone hotspot.
+    func stall(for seconds: TimeInterval) { lock.withLock { stalledUntil = Self.now + seconds } }
+
+    /// `true`: every packet disappears and neither side is told.
+    func setCut(_ cut: Bool) {
+        lock.withLock {
+            isCut = cut
+            if cut { lanes = [[], [], [], []] }
+        }
+    }
+
+    func setReachable(_ addresses: [String: TransportPathKind]) { lock.withLock { reachable = addresses } }
+    func setRefusing(_ addresses: Set<String>) { lock.withLock { refusing = addresses } }
+
+    func pathKind(of address: String) -> TransportPathKind? { lock.withLock { reachable[address] } }
+    func isRefusing(_ address: String) -> Bool { lock.withLock { refusing.contains(address) } }
+
+    static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    // MARK: - Transport
+
+    func send(_ lane: Lane, _ deliver: @escaping () -> Void) {
+        lock.withLock {
+            guard !isCut else { return }
+            lanes[lane.rawValue].append(InFlight(dueAt: Self.now + delay, deliver: deliver))
+        }
+    }
+
+    private func deliverDue() {
+        let due: [InFlight] = lock.withLock {
+            let now = Self.now
+            guard now >= stalledUntil else { return [] }
+            var out: [InFlight] = []
+            for index in lanes.indices {
+                let count = lanes[index].prefix { $0.dueAt <= now }.count
+                out += lanes[index].prefix(count)
+                lanes[index].removeFirst(count)
+            }
+            return out
+        }
+        due.forEach { $0.deliver() }
+    }
+}
+
+final class LoopbackClientTransport: ClientTransportLayer, @unchecked Sendable {
+    weak var network: LoopbackNetwork?
+    var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
+    var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+    var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
+
+    private let lock = NSLock()
+    private var link: ClientLinkID = 0
+    private var tcp: LoopbackNetwork.Socket?
+    private var udp: (socket: LoopbackNetwork.Socket, kind: TransportPathKind)?
+    private var _opened: [String] = []
+
+    /// Every address the iPad tried, in order.
+    var openedAddresses: [String] { lock.withLock { _opened } }
+
+    func connect(link: ClientLinkID, address: String, port: UInt16) {
+        disconnect()
+        let socket = LoopbackNetwork.Socket()
+        lock.withLock {
+            self.link = link
+            tcp = socket
+            _opened.append(address)
+        }
+        guard let network else { return }
+        if network.isRefusing(address) {
+            onEvent?(link, .tcpClosed(reason: "거절"))
+            return
+        }
+        guard let kind = network.pathKind(of: address) else { return }
+        network.send(.tcpUp) { [weak self, weak network] in
+            network?.host.accept(socket, from: address, kind: kind)
+            network?.send(.tcpDown) {
+                guard let self, self.isCurrent(socket) else { return }
+                self.onEvent?(link, .tcpReady)
+            }
+        }
+    }
+
+    func startUDP(address: String, port: UInt16) {
+        guard let kind = network?.pathKind(of: address) else { return }
+        lock.withLock { udp = (LoopbackNetwork.Socket(), kind) }
+    }
+
+    func disconnect() {
+        let socket = lock.withLock { () -> LoopbackNetwork.Socket? in
+            defer { tcp = nil; udp = nil }
+            return tcp
+        }
+        guard let socket, let network else { return }
+        network.send(.tcpUp) { [weak network] in network?.host.peerClosed(socket) }
+    }
+
+    func sendTCP(_ packet: OuterPacket) {
+        guard let network, let socket = lock.withLock({ tcp }) else { return }
+        network.send(.tcpUp) { [weak network] in network?.host.receivedTCP(packet, on: socket) }
+    }
+
+    func sendUDP(_ packet: OuterPacket) {
+        guard let network, let udp = lock.withLock({ udp }) else { return }
+        network.send(.udpUp) { [weak network] in network?.host.receivedUDP(packet, on: udp.socket, kind: udp.kind) }
+    }
+
+    fileprivate func isCurrent(_ socket: LoopbackNetwork.Socket) -> Bool { lock.withLock { tcp === socket } }
+
+    fileprivate func receivedTCP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
+        guard isCurrent(socket) else { return }
+        onEvent?(lock.withLock { link }, .tcpPacket(packet))
+    }
+
+    fileprivate func receivedUDP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
+        guard lock.withLock({ udp?.socket === socket }) else { return }
+        onUDPDatagram?(packet)
+    }
+
+    fileprivate func hostClosed(_ socket: LoopbackNetwork.Socket) {
+        let link: ClientLinkID? = lock.withLock {
+            guard tcp === socket else { return nil }
+            tcp = nil
+            udp = nil
+            return self.link
+        }
+        if let link { onEvent?(link, .tcpClosed(reason: "맥이 연결을 닫음")) }
+    }
+}
+
+final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
+    weak var network: LoopbackNetwork?
+    var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)?
+    var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
+    var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
+    var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
+    var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
+    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)?
+    var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
+
+    private let lock = NSLock()
+    private var tcp: [ObjectIdentifier: (socket: LoopbackNetwork.Socket, kind: TransportPathKind)] = [:]
+    /// Keeps every UDP socket alive so an `ObjectIdentifier` is never reused.
+    private var udp: [ObjectIdentifier: LoopbackNetwork.Socket] = [:]
+
+    var openConnections: Int { lock.withLock { tcp.count } }
+
+    func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws {
+        network?.setReachable(Dictionary(uniqueKeysWithValues: bindAddresses.map { ($0.ip, $0.pathKind) }))
+    }
+
+    func stop() {
+        network?.setReachable([:])
+        disconnectControl(connectionID: nil)
+    }
+
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
+        guard let connectionID, let network, let socket = lock.withLock({ tcp[connectionID]?.socket }) else { return }
+        network.send(.tcpDown) { [weak network] in network?.client.receivedTCP(packet, on: socket) }
+    }
+
+    func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?) {
+        guard let udpConnectionID, let network, let socket = lock.withLock({ udp[udpConnectionID] }) else { return }
+        network.send(.udpDown) { [weak network] in network?.client.receivedUDP(packet, on: socket) }
+    }
+
+    func markControlAuthenticated(connectionID: ObjectIdentifier) {}
+
+    func disconnectControl(connectionID: ObjectIdentifier?) {
+        let closed = lock.withLock { () -> [LoopbackNetwork.Socket] in
+            let ids = connectionID.map { [$0] } ?? Array(tcp.keys)
+            return ids.compactMap { tcp.removeValue(forKey: $0)?.socket }
+        }
+        for socket in closed {
+            network?.send(.tcpDown) { [weak network] in network?.client.hostClosed(socket) }
+            onControlDisconnected?(ObjectIdentifier(socket), "맥에서 연결을 닫았습니다.")
+        }
+    }
+
+    fileprivate func accept(_ socket: LoopbackNetwork.Socket, from address: String, kind: TransportPathKind) {
+        lock.withLock { tcp[ObjectIdentifier(socket)] = (socket, kind) }
+        onControlConnected?(ObjectIdentifier(socket), kind, "192.168.35.40")
+    }
+
+    fileprivate func receivedTCP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
+        let id = ObjectIdentifier(socket)
+        guard let kind = lock.withLock({ tcp[id]?.kind }) else { return }
+        guard onPreAuthBytesReceived?(id, packet.encodedSize) ?? true else {
+            disconnectControl(connectionID: id)
+            return
+        }
+        onControlPacket?(packet, kind, "192.168.35.40", id)
+    }
+
+    fileprivate func receivedUDP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket, kind: TransportPathKind) {
+        lock.withLock { udp[ObjectIdentifier(socket)] = socket }
+        onUDPDatagram?(packet, kind, ObjectIdentifier(socket))
+    }
+
+    fileprivate func peerClosed(_ socket: LoopbackNetwork.Socket) {
+        guard lock.withLock({ tcp.removeValue(forKey: ObjectIdentifier(socket)) }) != nil else { return }
+        onControlDisconnected?(ObjectIdentifier(socket), "클라이언트 TCP 연결이 종료되었습니다.")
+    }
+}

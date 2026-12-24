@@ -79,12 +79,16 @@ public final class HostServer: @unchecked Sendable {
     internal let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
     private let streamGate = HostStreamGate()
     internal let mediaPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.host.media.tx")
-    private let restartCoalescer = PipelineRestartCoalescer()
+    private let captureCoalescer = PipelineRestartCoalescer()
     internal let captureEngine: any ScreenCapturing
     internal let inputInjector: any RemoteInputInjecting
     internal let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
 
+    /// Every change of session happens under this lock, so cleaning up after one can never undo the start of the
+    /// next. `stateLock` may be taken inside it, never the other way round.
+    private let sessionLock = NSLock()
     internal let stateLock = NSLock()
+    private var captureTask: Task<Void, Never>?
     private var noChangeSweepTimer: DispatchSourceTimer?
 
     private var hostID: String
@@ -97,7 +101,6 @@ public final class HostServer: @unchecked Sendable {
     private var availableDisplays: [DisplayInfo] = []
     private var listenPort: UInt16 = BeamWire.defaultDirectPort
 
-    private var sessionGeneration: UInt64 = 0
     private var sweepTickCount: Int = 0
     private var currentBitrateBytesAccum: Int = 0
     private var currentFramesSentAccum: Int = 0
@@ -169,15 +172,10 @@ public final class HostServer: @unchecked Sendable {
     }
 
     public func revokeRegisteredDevice() {
-        let activeTCP = authCoordinator.revokeRegisteredDevice()
-        delegate?.hostServerRegisteredDeviceUpdated(nil)
-        Task { [weak self] in
-            guard let self else { return }
-            if let activeTCP {
-                self.transport.disconnectControl(connectionID: activeTCP)
-            }
-            await self.disconnectClient(reason: "호스트에서 iPad 등록을 해제했습니다.")
+        endSession(reason: "호스트에서 iPad 등록을 해제했습니다.") {
+            authCoordinator.revokeRegisteredDevice()
         }
+        delegate?.hostServerRegisteredDeviceUpdated(nil)
     }
 
     public func updateIdleDisconnectPolicy(enabled: Bool, timeoutMinutes: Int) {
@@ -210,7 +208,7 @@ public final class HostServer: @unchecked Sendable {
         }
 
         if needsRestart {
-            scheduleCapturePipelineRestart()
+            refreshCapture()
         }
     }
 
@@ -248,8 +246,9 @@ public final class HostServer: @unchecked Sendable {
         inputInjector.releaseAllAndReset()
         stopNoChangeSweepTimer()
         cancelPairing()
-        await disconnectClient(reason: "호스트가 서버를 중지했습니다.")
+        endSession(reason: "호스트가 서버를 중지했습니다.") { authCoordinator.clearActiveSession() }
         transport.stop()
+        await refreshCapture()?.value
         delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: .info)
     }
 
@@ -267,7 +266,7 @@ public final class HostServer: @unchecked Sendable {
             authCoordinator.recordManualHostDisconnect(deviceID: deviceID)
         }
         await sendControlMessageAndWait(.disconnect(reason: reason), timeoutSeconds: 0.3)
-        await disconnectClient(reason: reason)
+        endSession(reason: reason) { authCoordinator.clearActiveSession() }
     }
 
     public func sendLocalClipboard(_ text: String) {
@@ -294,8 +293,8 @@ public final class HostServer: @unchecked Sendable {
             guard let self else { return }
             self.delegate?.hostServerCancelPendingApproval(for: connID, reason: "승인 전에 iPad 연결이 끊어졌습니다.")
             // Unauthenticated connection closing MUST NOT disconnect the active session!
-            if self.authCoordinator.onTCPDisconnected(connID: connID) {
-                Task { await self.disconnectClient(reason: reason) }
+            self.endSession(reason: reason) {
+                self.authCoordinator.onTCPDisconnected(connID: connID) ? connID : nil
             }
         }
         transport.onUDPDatagram = { [weak self] packet, pathKind, udpID in
@@ -367,7 +366,11 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func finalizeAuthenticatedConnection(_ verified: HostAuthCoordinator.VerifiedPendingSession, approved: Bool) async {
-        let commit = authCoordinator.commitAuthenticatedSession(verified, approved: approved)
+        let commit = sessionLock.withLock { () -> HostAuthCoordinator.SessionCommitResult in
+            let commit = authCoordinator.commitAuthenticatedSession(verified, approved: approved)
+            if commit.activated { prepareForNewSession(pathKind: verified.pathKind) }
+            return commit
+        }
         guard commit.activated, let updatedDevice = commit.updatedRegisteredDevice else {
             let reason = commit.rejectionReason ?? "연결 요청이 거절되었습니다."
             delegate?.hostServerDidLog("연결 미승인/거절: \(reason)", level: .warn)
@@ -379,33 +382,21 @@ public final class HostServer: @unchecked Sendable {
         // Lift pre-auth 4KB/5s ceiling for the newly verified socket
         transport.markControlAuthenticated(connectionID: verified.connID)
 
-        // Close any previously active TCP session cleanly AFTER the new session has been verified
-        if let prevTCP = commit.previousTCPConnIDToClose {
-            transport.disconnectControl(connectionID: prevTCP)
-            await captureEngine.stop()
+        // The connection that this one replaces, and its stream
+        if let previous = commit.previousTCPConnIDToClose {
+            transport.disconnectControl(connectionID: previous)
         }
+        refreshCapture()
 
         // Persist single registered device into macOS Keychain (replacing any prior device)
         delegate?.hostServerRegisteredDeviceUpdated(updatedDevice)
 
-        let displays = (try? await captureEngine.availableDisplays()) ?? stateLock.withLock { self.availableDisplays }
-
-        let (cfg, port) = stateLock.withLock { () -> (StreamConfig, UInt16) in
-            self.availableDisplays = displays
-            self.sessionGeneration &+= 1
-            self.inputInjector.releaseAllAndReset()
-            self.inputCaptureTracker.reset()
-            self.idleDisconnectTracker.onSessionConnected()
-            self.telemetry = StreamTelemetry()
-            self.telemetry.pathKind = verified.pathKind
-            self.telemetry.transportMode = "\(verified.pathKind.rawValue) · UDP 확인 대기"
-            self.streamGate.markAuthenticatedAwaitingUDP()
-            return (self.streamConfig, self.listenPort)
+        let displays = try? await captureEngine.availableDisplays()
+        let (cfg, port, knownDisplays) = stateLock.withLock { () -> (StreamConfig, UInt16, [DisplayInfo]) in
+            if let displays { availableDisplays = displays }
+            return (streamConfig, listenPort, availableDisplays)
         }
-        mediaPipeline.resetForNewSession(
-            config: cfg,
-            nativeLongEdge: cfg.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
-        )
+        guard authCoordinator.currentSession === commit.session else { return }
 
         delegate?.hostServerDidLog(
             "E2EE 상호 인증 완료 (\(verified.pathKind.rawValue)): \(verified.clientDeviceName) — UDP 경로 확인 대기 중",
@@ -413,17 +404,55 @@ public final class HostServer: @unchecked Sendable {
         )
 
         // Host name & newly issued 256-bit persistent key are transmitted ONLY inside AES-256-GCM encrypted control channel!
-        let infoMsg = ControlMessage.hostInfo(
+        sendControlMessage(.hostInfo(
             hostName: self.hostName,
-            displays: displays,
+            displays: knownDisplays,
             activeConfig: cfg,
             audioSampleRate: 48_000,
             audioChannels: 2,
             directUDPPort: port,
             pathKind: verified.pathKind,
             grantedDeviceKey: commit.grantedDeviceKeyBase64URL
+        ))
+    }
+
+    /// Call with `sessionLock` held.
+    private func prepareForNewSession(pathKind: TransportPathKind) {
+        let cfg = stateLock.withLock { () -> StreamConfig in
+            telemetry = StreamTelemetry()
+            telemetry.pathKind = pathKind
+            telemetry.transportMode = "\(pathKind.rawValue) · UDP 확인 대기"
+            return streamConfig
+        }
+        inputInjector.releaseAllAndReset()
+        inputCaptureTracker.reset()
+        idleDisconnectTracker.onSessionConnected()
+        streamGate.markAuthenticatedAwaitingUDP()
+        mediaPipeline.resetForNewSession(
+            config: cfg,
+            nativeLongEdge: cfg.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
         )
-        sendControlMessage(infoMsg)
+    }
+
+    /// Ends the active session. `clear` removes it from the coordinator and returns its TCP connection, or nil when
+    /// there was nothing to end.
+    internal func endSession(reason: String, clear: () -> ObjectIdentifier?) {
+        let ended = sessionLock.withLock { () -> (tcp: ObjectIdentifier, wasStreaming: Bool)? in
+            guard let tcp = clear() else { return nil }
+            let wasStreaming = streamGate.canSendVideoOverUDP
+            streamGate.reset()
+            mediaPipeline.resetOnDisconnect()
+            inputCaptureTracker.reset()
+            idleDisconnectTracker.onSessionDisconnected()
+            inputInjector.releaseAllAndReset()
+            return (tcp, wasStreaming)
+        }
+        guard let ended else { return }
+        transport.disconnectControl(connectionID: ended.tcp)
+        refreshCapture()
+        if ended.wasStreaming {
+            delegate?.hostServerClientDisconnected(reason: reason)
+        }
     }
 
     private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, udpID: ObjectIdentifier) {
@@ -446,22 +475,22 @@ public final class HostServer: @unchecked Sendable {
                 transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: ackEnc), to: udpID)
             }
 
-            guard authCoordinator.bindVerifiedUDP(connectionID: udpID, pathKind: pathKind, expectedSession: session) else {
-                return
+            let becameVerified = sessionLock.withLock {
+                authCoordinator.bindVerifiedUDP(connectionID: udpID, pathKind: pathKind, expectedSession: session)
+                    && streamGate.markUDPVerified(path: pathKind)
             }
-            let becameVerified = streamGate.markUDPVerified(path: pathKind, connectionID: udpID)
-            let clientName = authCoordinator.currentActiveClientName ?? "iPad"
-            let devID = authCoordinator.currentActiveClientID ?? ""
+            guard becameVerified else { return }
             stateLock.withLock {
                 self.telemetry.pathKind = pathKind
                 self.telemetry.transportMode = "\(pathKind.rawValue) · UDP E2EE"
             }
-
-            if becameVerified {
-                delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: .success)
-                delegate?.hostServerClientConnected(deviceID: devID, deviceName: clientName, pathKind: pathKind)
-                scheduleCapturePipelineRestart()
-            }
+            delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: .success)
+            delegate?.hostServerClientConnected(
+                deviceID: authCoordinator.currentActiveClientID ?? "",
+                deviceName: authCoordinator.currentActiveClientName ?? "iPad",
+                pathKind: pathKind
+            )
+            refreshCapture()
 
         case .inputBinary:
             guard streamGate.canSendVideoOverUDP else { return }
@@ -499,30 +528,37 @@ public final class HostServer: @unchecked Sendable {
             captureEngine.updateBitrate(kbps: decision.targetBitrateKbps)
         }
         if shouldRestartResolution {
-            scheduleCapturePipelineRestart()
+            refreshCapture()
         }
     }
 
-    // MARK: - Single-Flight Capture Pipeline & Ordered UDP Transmission
+    // MARK: - Capture
 
-    internal func scheduleCapturePipelineRestart() {
-        guard restartCoalescer.requestRestart() else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            while true {
-                await self.performCapturePipelineStart()
-                if !self.restartCoalescer.finishPassAndShouldRepeat() {
-                    break
+    /// Makes the screen capture match the session: running while one is streaming, stopped otherwise.
+    /// One pass runs at a time and always looks at the newest state, so a stop that belongs to the last session can
+    /// never switch off the next one. The returned task ends when the capture matches.
+    @discardableResult
+    internal func refreshCapture() -> Task<Void, Never>? {
+        stateLock.withLock {
+            guard captureCoalescer.requestRestart() else { return captureTask }
+            let task = Task { [weak self] in
+                while let self {
+                    await self.matchCaptureToSession()
+                    guard self.captureCoalescer.finishPassAndShouldRepeat() else { return }
                 }
             }
+            captureTask = task
+            return task
         }
     }
 
-    private func performCapturePipelineStart() async {
-        guard streamGate.canSendVideoOverUDP else { return }
-        let (baseCfg, clientPx, startSessionGen) = stateLock.withLock {
-            (self.streamConfig, self.clientPixelSize, self.sessionGeneration)
+    private func matchCaptureToSession() async {
+        guard streamGate.canSendVideoOverUDP else {
+            await captureEngine.stop()
+            stateLock.withLock { isStreaming = false }
+            return
         }
+        let (baseCfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
         let (effectiveCfg, longEdgeOverride) = mediaPipeline.qualityController.effectiveConfig(from: baseCfg)
 
         do {
@@ -533,15 +569,6 @@ public final class HostServer: @unchecked Sendable {
                 maxLongEdge: longEdgeOverride
             )
             let started = try await captureEngine.start(request, hooks: makeCaptureHooks())
-
-            let stillActiveSession = stateLock.withLock {
-                self.sessionGeneration == startSessionGen && self.streamGate.canSendVideoOverUDP
-            }
-            guard stillActiveSession else {
-                await captureEngine.stop()
-                return
-            }
-
             inputInjector.updateDisplay(displayID: started.displayID)
             stateLock.withLock {
                 self.isStreaming = true
@@ -680,29 +707,6 @@ public final class HostServer: @unchecked Sendable {
 
         if let snapshot {
             delegate?.hostServerTelemetryUpdated(snapshot)
-        }
-    }
-
-    internal func disconnectClient(reason: String) async {
-        mediaPipeline.resetOnDisconnect()
-        let prevTCP = authCoordinator.clearActiveSession()
-        let hadSession = stateLock.withLock { () -> Bool in
-            let was = (prevTCP != nil || isStreaming)
-            isStreaming = false
-            sessionGeneration &+= 1
-            restartCoalescer.cancelPending()
-            streamGate.reset()
-            inputCaptureTracker.reset()
-            idleDisconnectTracker.onSessionDisconnected()
-            return was
-        }
-        if let prevTCP {
-            transport.disconnectControl(connectionID: prevTCP)
-        }
-        inputInjector.releaseAllAndReset()
-        await captureEngine.stop()
-        if hadSession {
-            delegate?.hostServerClientDisconnected(reason: reason)
         }
     }
 }

@@ -1,0 +1,114 @@
+import XCTest
+@testable import BeamCore
+@testable import BeamHostKit
+
+/// The real iPad connection code against the real Mac server, over an in-memory network.
+@MainActor
+final class ReconnectTests: XCTestCase {
+
+    func testConnectingAtHomeShowsThePictureOverTheDirectRoute() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        XCTAssertEqual(rig.connection.status, .connected(.homeWiFi))
+        XCTAssertEqual(rig.network.client.openedAddresses, [LoopbackRig.homeAddress])
+        await rig.tearDown()
+    }
+
+    func testMovingFromHomeToAHotspotShowsAFreshPictureWithinThreeSeconds() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+
+        // The Mac stays at home; the iPad now reaches it through a Tailscale relay with 300 ms per round trip.
+        rig.network.setCut(true)
+        rig.network.setReachable([LoopbackRig.tailscaleAddress: .tailscale])
+        rig.network.setDelay(0.15)
+        rig.network.setCut(false)
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+
+        await rig.waitForPicture("전환 뒤 화면", atMost: 3)
+        XCTAssertEqual(rig.connection.status, .connected(.tailscale))
+        await rig.tearDown()
+    }
+
+    func testReconnectingAgainAndAgainAlwaysEndsWithALivePicture() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        for round in 1...6 {
+            rig.connection.networkChanged(round.isMultiple(of: 2) ? LoopbackRig.home : LoopbackRig.hotspot)
+            await rig.waitForPicture("\(round)번째 재연결", atMost: 3)
+            if round.isMultiple(of: 3) {
+                await rig.pause(0.3)
+                await rig.waitForPicture("\(round)번째 재연결 뒤에도 계속 나오는 화면", atMost: 1)
+            } // otherwise reconnect again while the Mac is still stopping the last stream
+        }
+        XCTAssertEqual(rig.screen.overlappingOperations, 0, "화면 캡처의 시작과 중지가 겹치면 옛 중지가 새 화면을 꺼 버립니다.")
+        XCTAssertEqual(rig.network.host.openConnections, 1)
+        await rig.tearDown()
+        XCTAssertFalse(rig.screen.isRunning)
+    }
+
+    func testTheMacNoticesNothingLeftOverWhenTheOldConnectionClosesLate() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        // The old connection's goodbye is lost, so the Mac learns about the new login first.
+        rig.network.setCut(true)
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        rig.network.setCut(false)
+        await rig.waitForPicture("옛 연결이 남은 채 재연결", atMost: 8)
+        await rig.pause(0.3)
+        XCTAssertEqual(rig.network.host.openConnections, 1, "새 로그인이 확인되면 옛 연결은 닫혀야 합니다.")
+        await rig.waitForPicture("계속 나오는 화면", atMost: 1)
+        await rig.tearDown()
+    }
+
+    func testStallsMeasuredOnTheHotspotNeverReconnect() async throws {
+        let rig = LoopbackRig()
+        rig.network.setDelay(0.03)
+        try await rig.startStreaming(on: LoopbackRig.hotspot)
+        await rig.pause(5) // silence is only judged after the first five seconds
+        for stall in [0.4, 0.8, 1.4, 0.7] {
+            rig.network.stall(for: stall)
+            await rig.pause(stall)
+            await rig.waitForPicture("\(stall)초 멈춤 뒤 화면", atMost: 0.35)
+            await rig.pause(0.4)
+        }
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1, "잠깐 멈춘 것은 끊긴 것이 아닙니다.")
+        await rig.tearDown()
+    }
+
+    func testTheIPadStopsTryingAfterTheMacSaysGoodbye() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.server.disconnectActiveClient()
+        await rig.wait("맥의 종료 안내") { rig.connection.status == .failed("맥에서 연결을 끊었습니다") }
+        await rig.pause(1)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1, "맥에서 끊으면 iPad가 스스로 다시 접속하면 안 됩니다.")
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        await rig.pause(0.3)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1)
+        await rig.tearDown()
+    }
+
+    func testAfterTenMinutesAwayTheConnectionIsClosedUntilTouchID() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.connection.enteredBackground()
+        rig.clock.advance(by: 500)
+        XCTAssertFalse(rig.connection.returnedToForeground(), "10분 미만에서는 재인증이 필요 없어야 합니다.")
+        await rig.waitForPicture("짧게 다녀온 뒤 화면", atMost: 2)
+
+        rig.connection.enteredBackground()
+        rig.clock.advance(by: 700)
+        XCTAssertTrue(rig.connection.secureSession.isAuthenticated)
+        XCTAssertTrue(rig.connection.returnedToForeground(), "10분 이상(잠자기 포함) 뒤에는 Touch ID가 먼저입니다.")
+        XCTAssertEqual(rig.connection.status, .idle)
+        XCTAssertFalse(rig.connection.secureSession.isAuthenticated)
+        await rig.wait("맥 쪽 정리") { rig.network.host.openConnections == 0 }
+
+        let attempts = rig.network.client.openedAddresses.count
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        await rig.pause(0.5)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, attempts, "재인증 전에 자동 재연결로 우회하면 안 됩니다.")
+        await rig.tearDown()
+    }
+}

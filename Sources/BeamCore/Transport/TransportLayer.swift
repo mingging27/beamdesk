@@ -35,7 +35,7 @@ public final class HostStreamGate: @unchecked Sendable {
     /// Marks UDP path verified after decrypting a valid `.udpPathProbe` with the active E2EE session.
     /// Returns `true` on the transition from awaiting -> verified (triggering capture start once).
     @discardableResult
-    public func markUDPVerified(path: TransportPathKind, connectionID _: ObjectIdentifier) -> Bool {
+    public func markUDPVerified(path: TransportPathKind) -> Bool {
         lock.withLock {
             let wasAlreadyVerified: Bool
             if case .udpVerifiedStreaming = _state {
