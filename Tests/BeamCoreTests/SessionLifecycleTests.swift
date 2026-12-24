@@ -313,6 +313,16 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.5, "지정한 타임아웃 내에 종료 응답을 반환해야 합니다.")
     }
 
+    /// The deadline also cancels the cleanup, which then ends at once. That must not count as finished in time.
+    func testACleanupThatWasCutShortIsNeverReportedAsFinished() async {
+        for _ in 0..<300 {
+            let finished = await GracefulShutdownCoordinator.run(timeoutSeconds: 0.001) {
+                try? await Task.sleep(for: .seconds(2))
+            }
+            XCTAssertFalse(finished)
+        }
+    }
+
     // MARK: - S6: Keychain save uses SecItemUpdate first, adds only on errSecItemNotFound, reports status without leaking key
 
     func testS6KeychainUpsertUpdatesFirstAndSurfacesErrorCodeWithoutLeakingKey() {
