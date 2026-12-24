@@ -20,8 +20,6 @@ public final class InputInjector: @unchecked Sendable {
 
     private var activeDisplayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
     private var lastMouseSeq: UInt32 = 0
-    private var isLeftDragging: Bool = false
-    private var isRightDragging: Bool = false
     private var lastCursorPosition: CGPoint = .zero
     private var repeatTimer: DispatchSourceTimer?
     private let eventSource: CGEventSource?
@@ -53,8 +51,6 @@ public final class InputInjector: @unchecked Sendable {
         let trackerReleases = pressedTracker.drainReleaseEvents()
         let currentPos = lock.withLock { () -> CGPoint in
             lastMouseSeq = 0
-            isLeftDragging = false
-            isRightDragging = false
             return CGEvent(source: nil)?.location ?? lastCursorPosition
         }
 
@@ -133,10 +129,11 @@ public final class InputInjector: @unchecked Sendable {
     private func handleMouseMove(normX: Float, normY: Float, seq: UInt32) {
         guard acceptSeq(seq) else { return }
         let point = mapNormalizedPoint(normX: normX, normY: normY)
-        let (leftDrag, rightDrag) = lock.withLock {
+        lock.withLock {
             lastCursorPosition = point
-            return (isLeftDragging, isRightDragging)
         }
+        let leftDrag = pressedTracker.isMouseButtonHeld(0)
+        let rightDrag = pressedTracker.isMouseButtonHeld(1)
 
         let eventType: CGEventType
         let mouseButton: CGMouseButton
@@ -158,15 +155,17 @@ public final class InputInjector: @unchecked Sendable {
 
     private func handleMouseMoveDelta(dx: Float, dy: Float, seq: UInt32) {
         guard acceptSeq(seq) else { return }
-        let (point, leftDrag, rightDrag) = lock.withLock { () -> (CGPoint, Bool, Bool) in
+        let point = lock.withLock { () -> CGPoint in
             let current = CGEvent(source: nil)?.location ?? lastCursorPosition
             let bounds = activeDisplayBounds
             let nextX = max(bounds.minX, min(bounds.maxX - 1, current.x + CGFloat(dx)))
             let nextY = max(bounds.minY, min(bounds.maxY - 1, current.y + CGFloat(dy)))
             let next = CGPoint(x: nextX, y: nextY)
             lastCursorPosition = next
-            return (next, isLeftDragging, isRightDragging)
+            return next
         }
+        let leftDrag = pressedTracker.isMouseButtonHeld(0)
+        let rightDrag = pressedTracker.isMouseButtonHeld(1)
 
         let eventType: CGEventType = leftDrag ? .leftMouseDragged : (rightDrag ? .rightMouseDragged : .mouseMoved)
         let mouseButton: CGMouseButton = rightDrag ? .right : .left
@@ -196,8 +195,6 @@ public final class InputInjector: @unchecked Sendable {
         pressedTracker.recordMouseDown(button: button)
         lock.withLock {
             lastCursorPosition = point
-            if button == 0 { isLeftDragging = true }
-            if button == 1 { isRightDragging = true }
         }
 
         if let cgEvent = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: cgButton) {
@@ -217,8 +214,6 @@ public final class InputInjector: @unchecked Sendable {
         pressedTracker.recordMouseUp(button: button)
         lock.withLock {
             lastCursorPosition = point
-            if button == 0 { isLeftDragging = false }
-            if button == 1 { isRightDragging = false }
         }
 
         postMouseUpEvent(button: button, at: point)

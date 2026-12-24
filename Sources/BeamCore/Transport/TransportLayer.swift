@@ -70,7 +70,7 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
-    var onLog: (@Sendable (String, String) -> Void)? { get set }
+    var onLog: (@Sendable (String, BeamLogLevel) -> Void)? { get set }
 
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws
     func stop()

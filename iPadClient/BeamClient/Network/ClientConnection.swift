@@ -9,7 +9,6 @@ import BeamCore
 public final class ClientConnection {
     private final class ProbeHotState: @unchecked Sendable {
         let lock = NSLock()
-        var e2eeSession: E2EESession?
         var expectedUDPProbeNonce: UInt64 = 0
         var udpPathVerified: Bool = false
         var onEncryptedMedia: (@Sendable (Data) -> Void)?
@@ -28,8 +27,6 @@ public final class ClientConnection {
     public private(set) var activePathKind: TransportPathKind = .homeWiFi
     public private(set) var currentState: ClientConnectionState = .idle
 
-    internal var activeAuthKeyData: Data? = nil
-    internal var activeAuthMode: HandshakeAuthMode = .registered
     private var clientDeviceID: String = ""
     private var autoReconnectEnabled: Bool = true
     private var userRequestedDisconnect: Bool = false
@@ -69,7 +66,7 @@ public final class ClientConnection {
     }
 
     public nonisolated var currentE2EESession: E2EESession? {
-        probeState.lock.withLock { probeState.e2eeSession }
+        secureSession.currentSession
     }
 
     public nonisolated var isUDPPathVerified: Bool {
@@ -89,8 +86,7 @@ public final class ClientConnection {
         self.clientDeviceID = clientDeviceID
         self.autoReconnectEnabled = autoReconnect
         self.reconnectAttempt = 0
-        self.activeAuthMode = authMode
-        self.activeAuthKeyData = authKeyData
+        self.secureSession.configureCredentials(authMode: authMode, authKeyData: authKeyData)
         startConnectionAttempt(host: host)
     }
 
@@ -102,13 +98,8 @@ public final class ClientConnection {
         activePathKind = kind
     }
 
-    public func updateRegisteredAuthKey(_ keyData: Data) {
-        activeAuthKeyData = keyData
-        activeAuthMode = .registered
-    }
-
     public func clearCachedAuthKey() {
-        activeAuthKeyData = nil
+        secureSession.clearCachedAuthKey()
     }
 
     public func markAuthAborted() {
@@ -133,7 +124,6 @@ public final class ClientConnection {
         transport.disconnect()
         secureSession.reset()
         probeState.lock.withLock {
-            probeState.e2eeSession = nil
             probeState.udpPathVerified = false
             probeState.expectedUDPProbeNonce = 0
         }
@@ -170,25 +160,17 @@ public final class ClientConnection {
 
     public func sendControlMessage(_ msg: ControlMessage) {
         guard let inner = try? msg.encodeInner() else { return }
-        sendEncryptedControl(inner)
-    }
-
-    public func sendEncryptedControl(_ inner: Data) {
-        let session = probeState.lock.withLock { probeState.e2eeSession }
-        guard let session, let encrypted = try? session.encryptControl(inner) else { return }
-        transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
+        secureSession.sendEncryptedControl(inner)
     }
 
     public func sendEncryptedUDP(_ inner: Data) {
-        let session = probeState.lock.withLock { probeState.e2eeSession }
-        guard let session, let encrypted = try? session.encryptMedia(inner) else { return }
-        transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
+        secureSession.sendEncryptedUDP(inner)
     }
 
     // MARK: - Direct Routing (Home Wi-Fi / Tailscale)
 
     private func startConnectionAttempt(host: SavedHost) {
-        if activeAuthMode == .registered && (activeAuthKeyData == nil || (requiresReauthentication?() ?? false)) {
+        if secureSession.currentAuthMode == .registered && (!secureSession.hasActiveAuthKey || (requiresReauthentication?() ?? false)) {
             onRequestReauthentication?(host)
             return
         }
@@ -290,7 +272,7 @@ public final class ClientConnection {
     // MARK: - E2EE Handshake & UDP Path Verification
 
     private func beginE2EEHandshake() {
-        guard let keyData = activeAuthKeyData else {
+        guard secureSession.hasActiveAuthKey else {
             authAborted = true
             updateState(.failed("등록된 256비트 접속 키가 없습니다."))
             disconnect(userInitiated: false)
@@ -298,23 +280,17 @@ public final class ClientConnection {
         }
         updateState(.authenticating)
         probeState.lock.withLock {
-            probeState.e2eeSession = nil
             probeState.udpPathVerified = false
             probeState.expectedUDPProbeNonce = 0
         }
         onResetMediaPipeline?()
-        _ = secureSession.beginHandshake(
-            clientDeviceID: clientDeviceID,
-            authMode: activeAuthMode,
-            authKeyData: keyData
-        )
+        _ = secureSession.beginHandshake(clientDeviceID: clientDeviceID)
     }
 
     private func handleServerHello(_ payload: Data) {
         switch secureSession.handleServerHello(payload, clientDeviceName: UIDevice.current.name) {
         case let .abortedKeepStoredKey(reason):
             // Never delete stored Keychain key on authentication failure; move to next path or abort safely.
-            probeState.lock.withLock { probeState.e2eeSession = nil }
             if let host = activeHost,
                host.connectionMode == .auto,
                activePathKind == .homeWiFi,
@@ -326,13 +302,12 @@ public final class ClientConnection {
             updateState(.failed("\(reason) (저장된 키는 안전하게 유지됩니다)"))
             disconnect(userInitiated: false)
 
-        case let .sentAuthConfirm(session):
+        case .sentAuthConfirm:
             probeState.lock.withLock {
                 probeState.udpPathVerified = false
                 probeState.expectedUDPProbeNonce = 0
             }
             onResetMediaPipeline?()
-            probeState.lock.withLock { probeState.e2eeSession = session }
         }
     }
 
@@ -384,9 +359,7 @@ public final class ClientConnection {
     }
 
     nonisolated private func handleEncryptedControl(_ ciphertext: Data) {
-        let session = probeState.lock.withLock { probeState.e2eeSession }
-        guard let session,
-              let plaintext = try? session.decryptControl(ciphertext),
+        guard let plaintext = secureSession.decryptControl(ciphertext),
               let first = plaintext.first,
               InnerPayloadType(rawValue: first) == .controlJSON else {
             return

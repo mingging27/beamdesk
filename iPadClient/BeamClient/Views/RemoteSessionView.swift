@@ -241,16 +241,14 @@ public struct RemoteSessionView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Virtual Modifier & Coding Shortcut Bar (Spec Section 7)
+    // MARK: - Virtual Modifier & Coding Shortcut Bar (Driven by CodingShortcutCatalog)
 
     private var virtualModifierBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                keyTapButton("Esc", code: KeyCodeMap.macKeyEscape)
-                keyTapButton("Tab", code: KeyCodeMap.macKeyTab)
-                shortcutButton("⇧Tab") { sendCombo(KeyCodeMap.macKeyTab, mods: .shift) }
-                shortcutButton("한/영") { session.sendInput(.systemShortcut(.switchInputSource)) }
-                shortcutButton("Spotlight") { session.sendInput(.systemShortcut(.spotlight)) }
+                ForEach(CodingShortcutCatalog.virtualBarLeading) { spec in
+                    catalogShortcutButton(spec)
+                }
 
                 Divider().frame(height: 22)
 
@@ -261,28 +259,15 @@ public struct RemoteSessionView: View {
 
                 Divider().frame(height: 22)
 
-                // OS-intercepted & essential VS Code coding shortcuts (Spec Section 7)
-                shortcutButton("⌘W") { sendCombo(KeyCodeMap.macKeyW, mods: .command) }
-                shortcutButton("⌘P") { sendCombo(KeyCodeMap.macKeyP, mods: .command) }
-                shortcutButton("⌘⇧P") { sendCombo(KeyCodeMap.macKeyP, mods: [.command, .shift]) }
-                shortcutButton("⌘S") { sendCombo(KeyCodeMap.macKeyS, mods: .command) }
-                shortcutButton("⌘F") { sendCombo(KeyCodeMap.macKeyF, mods: .command) }
-                shortcutButton("⌘⇧F") { sendCombo(KeyCodeMap.macKeyF, mods: [.command, .shift]) }
-                shortcutButton("⌘/") { sendCombo(KeyCodeMap.macKeySlash, mods: .command) }
-                shortcutButton("⌘D") { sendCombo(KeyCodeMap.macKeyD, mods: .command) }
-                shortcutButton("⌘B") { sendCombo(KeyCodeMap.macKeyB, mods: .command) }
-                shortcutButton("⌘Z") { sendCombo(KeyCodeMap.macKeyZ, mods: .command) }
-                shortcutButton("⌘⇧Z") { sendCombo(KeyCodeMap.macKeyZ, mods: [.command, .shift]) }
-                shortcutButton("⌃`") { sendCombo(KeyCodeMap.macKeyGrave, mods: .control) }
+                ForEach(CodingShortcutCatalog.virtualBarCoding) { spec in
+                    catalogShortcutButton(spec)
+                }
 
                 Divider().frame(height: 22)
 
-                shortcutButton("⌥←") { sendCombo(KeyCodeMap.macKeyLeftArrow, mods: .option) }
-                shortcutButton("⌥→") { sendCombo(KeyCodeMap.macKeyRightArrow, mods: .option) }
-                shortcutButton("⌘←") { sendCombo(KeyCodeMap.macKeyLeftArrow, mods: .command) }
-                shortcutButton("⌘→") { sendCombo(KeyCodeMap.macKeyRightArrow, mods: .command) }
-                shortcutButton("⌘C") { sendCombo(KeyCodeMap.macKeyC, mods: .command) }
-                shortcutButton("⌘V") { sendCombo(KeyCodeMap.macKeyV, mods: .command) }
+                ForEach(CodingShortcutCatalog.virtualBarNavigationAndEdit) { spec in
+                    catalogShortcutButton(spec)
+                }
 
                 Divider().frame(height: 22)
 
@@ -297,6 +282,21 @@ public struct RemoteSessionView: View {
         }
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+    }
+
+    private func catalogShortcutButton(_ spec: CodingShortcutSpec) -> some View {
+        shortcutButton(spec.label) {
+            if let sysAction = spec.systemShortcutFallback {
+                session.sendInput(.systemShortcut(sysAction))
+            } else if spec.modifiers.isEmpty {
+                let mods = activeModifiers
+                session.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: mods.rawValue))
+                session.sendInput(.keyUp(macKeyCode: spec.macKeyCode, modifiers: mods.rawValue))
+                activeModifiers = []
+            } else {
+                sendCombo(spec.macKeyCode, mods: spec.modifiers)
+            }
+        }
     }
 
     private func modifierToggle(_ title: String, flag: BeamModifiers) -> some View {

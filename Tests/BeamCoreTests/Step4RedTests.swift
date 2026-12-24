@@ -281,8 +281,8 @@ final class Step4RedTests: XCTestCase {
         apply(ime.processUpdate(fullText: "\(s)안녀", markedStartUTF16Offset: 2))
         apply(ime.processUpdate(fullText: "\(s)안녕", markedStartUTF16Offset: 2))
 
-        // 6. User presses Return while "녕" is still marked -> flushAllPending commits "녕" BEFORE Return!
-        let flush = ime.flushAllPending(fullText: "\(s)안녕")
+        // 6. User presses Return while "녕" is still marked -> commitAndReset commits "녕" BEFORE Return!
+        let flush = ime.commitAndReset(fullText: "\(s)안녕")
         XCTAssertEqual(flush.textToCommit, "녕")
         XCTAssertTrue(flush.shouldResetFieldToSentinel)
         apply(flush)

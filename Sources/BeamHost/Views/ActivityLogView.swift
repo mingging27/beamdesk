@@ -1,4 +1,5 @@
 import SwiftUI
+import BeamCore
 
 public struct ActivityLogView: View {
     @ObservedObject var viewModel: HostViewModel
@@ -8,7 +9,7 @@ public struct ActivityLogView: View {
         guard !searchText.isEmpty else { return viewModel.logs }
         return viewModel.logs.filter {
             $0.message.localizedCaseInsensitiveContains(searchText) ||
-            $0.level.localizedCaseInsensitiveContains(searchText)
+            $0.level.rawValue.localizedCaseInsensitiveContains(searchText)
         }
     }
 
@@ -23,7 +24,7 @@ public struct ActivityLogView: View {
                     .frame(width: 220)
                 Button("전체 복사") {
                     let dump = filteredLogs.map {
-                        "[\($0.timestamp.formatted(date: .omitted, time: .standard))] [\($0.level)] \($0.message)"
+                        "[\($0.timestamp.formatted(date: .omitted, time: .standard))] [\($0.level.rawValue)] \($0.message)"
                     }.joined(separator: "\n")
                     viewModel.copyToClipboard(dump)
                 }
@@ -41,7 +42,7 @@ public struct ActivityLogView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .frame(width: 68, alignment: .leading)
-                    Text(entry.level)
+                    Text(entry.level.rawValue)
                         .font(.caption2.monospaced().weight(.bold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -58,12 +59,12 @@ public struct ActivityLogView: View {
         }
     }
 
-    private func levelColor(_ level: String) -> Color {
+    private func levelColor(_ level: BeamLogLevel) -> Color {
         switch level {
-        case "SUCCESS": return .green
-        case "WARN": return .orange
-        case "ERROR": return .red
-        default: return .blue
+        case .success: return .green
+        case .warn: return .orange
+        case .error: return .red
+        case .info: return .blue
         }
     }
 }

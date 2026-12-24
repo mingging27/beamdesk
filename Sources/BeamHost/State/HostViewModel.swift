@@ -11,7 +11,7 @@ import BeamHostKit
 public struct ActivityLogEntry: Identifiable, Equatable {
     public let id = UUID()
     public let timestamp: Date
-    public let level: String
+    public let level: BeamLogLevel
     public let message: String
 }
 
@@ -181,7 +181,7 @@ public final class HostViewModel: ObservableObject {
         permissions.startMonitoring()
         refreshSystemInfo()
         startNetworkMonitor()
-        appendLog("BeamDesk Host 준비 완료 (256비트 QR 키 · Keychain · UDP 전용 영상)", level: "INFO")
+        appendLog("BeamDesk Host 준비 완료 (256비트 QR 키 · Keychain · UDP 전용 영상)", level: .info)
     }
 
     deinit {
@@ -225,7 +225,7 @@ public final class HostViewModel: ObservableObject {
         if wasAutoDisabled {
             let notice = "다른 Wi-Fi로 이동이 감지되어 '집 Wi-Fi 접속'을 자동으로 껐습니다. (Tailscale 접속만 허용)"
             homeWiFiAutoDisabledNotice = notice
-            appendLog(notice, level: "WARN")
+            appendLog(notice, level: .warn)
             if isServerRunning {
                 restartServerWithCurrentPolicy()
             }
@@ -246,7 +246,7 @@ public final class HostViewModel: ObservableObject {
             homeWiFiAutoDisabledNotice = nil
         }
         persistHomeWiFiState()
-        appendLog(enabled ? "집 Wi-Fi 접속 허용됨" : "집 Wi-Fi 접속 꺼짐 (Tailscale만 허용)", level: "INFO")
+        appendLog(enabled ? "집 Wi-Fi 접속 허용됨" : "집 Wi-Fi 접속 꺼짐 (Tailscale만 허용)", level: .info)
         if isServerRunning {
             restartServerWithCurrentPolicy()
         }
@@ -261,7 +261,7 @@ public final class HostViewModel: ObservableObject {
             self.homeWiFiGuard.registerCurrentAsHome(detectedWiFi)
             self.persistHomeWiFiState()
             if let sig = detectedWiFi {
-                self.appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: "INFO")
+                self.appendLog("현재 Wi-Fi를 집 Wi-Fi로 등록함: \(sig.displaySummary)", level: .info)
             }
         }
     }
@@ -285,7 +285,7 @@ public final class HostViewModel: ObservableObject {
                 try await self.startServerAndWait()
             } catch {
                 self.lastErrorBanner = error.localizedDescription
-                self.appendLog("서버 시작 실패: \(error.localizedDescription)", level: "ERROR")
+                self.appendLog("서버 시작 실패: \(error.localizedDescription)", level: .error)
             }
         }
     }
@@ -369,7 +369,7 @@ public final class HostViewModel: ObservableObject {
             cancelPairing: { [weak self] in self?.cancelQRPairing(silent: true) }
         ) {
             pairingNotice = notice
-            appendLog(notice, level: "WARN")
+            appendLog(notice, level: .warn)
         }
         startServer()
     }
@@ -396,7 +396,7 @@ public final class HostViewModel: ObservableObject {
                 self.cancelQRPairing(silent: true)
                 self.pairingNotice = "페어링을 시작할 수 없습니다: \(reason)"
                 self.lastErrorBanner = reason
-                self.appendLog("페어링 시작 실패 (서버 미시작): \(reason)", level: "ERROR")
+                self.appendLog("페어링 시작 실패 (서버 미시작): \(reason)", level: .error)
 
             case let .started(session):
                 let payload = PairingPayload(
@@ -413,7 +413,7 @@ public final class HostViewModel: ObservableObject {
                 self.activePairing = session
                 self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
                 self.qrCodeImage = self.renderQRCode(from: payload.toURI())
-                self.appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: "INFO")
+                self.appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: .info)
 
                 self.pairingCountdownTimer?.invalidate()
                 self.pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -434,7 +434,7 @@ public final class HostViewModel: ObservableObject {
         pairingRemainingSeconds = 0
         qrCodeImage = nil
         if wasActive && !silent {
-            appendLog("페어링 QR이 무효화되었습니다.", level: "INFO")
+            appendLog("페어링 QR이 무효화되었습니다.", level: .info)
         }
     }
 
@@ -451,7 +451,7 @@ public final class HostViewModel: ObservableObject {
             activePairing = nil
             pairingRemainingSeconds = 0
             qrCodeImage = nil
-            appendLog("페어링 QR 유효 시간(2분)이 만료되어 자동 숨김 처리되었습니다.", level: "INFO")
+            appendLog("페어링 QR 유효 시간(2분)이 만료되어 자동 숨김 처리되었습니다.", level: .info)
         } else {
             pairingRemainingSeconds = rem
         }
@@ -461,12 +461,12 @@ public final class HostViewModel: ObservableObject {
         HostKeychainStore.delete()
         registeredDevice = nil
         server?.revokeRegisteredDevice()
-        appendLog("등록된 iPad 기기 및 키가 폐기되었습니다.", level: "WARN")
+        appendLog("등록된 iPad 기기 및 키가 폐기되었습니다.", level: .warn)
     }
 
     public func applyQualityPreset(_ preset: QualityPreset) {
         streamConfig = preset.apply(to: streamConfig)
-        appendLog("화질 프로필 적용: \(preset.displayName)", level: "INFO")
+        appendLog("화질 프로필 적용: \(preset.displayName)", level: .info)
     }
 
     public func resolvePendingApproval(approved: Bool) {
@@ -511,7 +511,7 @@ public final class HostViewModel: ObservableObject {
 
     // MARK: - Internal Delegate Handlers
 
-    fileprivate func appendLog(_ message: String, level: String) {
+    fileprivate func appendLog(_ message: String, level: BeamLogLevel) {
         logs.insert(ActivityLogEntry(timestamp: Date(), level: level, message: message), at: 0)
         if logs.count > 300 {
             logs.removeLast(logs.count - 300)
@@ -532,7 +532,7 @@ public final class HostViewModel: ObservableObject {
         connectedClientName = nil
         connectedPathKind = nil
         telemetry = StreamTelemetry()
-        appendLog("클라이언트 연결 종료: \(reason)", level: "INFO")
+        appendLog("클라이언트 연결 종료: \(reason)", level: .info)
     }
 
     fileprivate func handleTelemetry(_ t: StreamTelemetry) {
@@ -562,7 +562,7 @@ public final class HostViewModel: ObservableObject {
                 // Record error code ONLY; never log key contents.
                 let message = KeychainUpsertPolicy.userFacingSaveError(statusCode: statusCode)
                 self.lastErrorBanner = message
-                self.appendLog("등록 기기 키 저장 실패 (OSStatus=\(statusCode))", level: "ERROR")
+                self.appendLog("등록 기기 키 저장 실패 (OSStatus=\(statusCode))", level: .error)
             }
         } else {
             HostKeychainStore.delete()
@@ -601,7 +601,7 @@ public final class HostViewModel: ObservableObject {
                 guard let self, let cur = self.pendingApproval, cur.id == reqID else { return }
                 self.pendingApproval = nil
                 self.approvalTimeoutTask = nil
-                self.appendLog("페어링 승인 대기 시간(\(Int(timeoutSec))초)이 초과되어 요청을 취소했습니다.", level: "WARN")
+                self.appendLog("페어링 승인 대기 시간(\(Int(timeoutSec))초)이 초과되어 요청을 취소했습니다.", level: .warn)
                 cur.resolve(approved: false)
             }
         }
@@ -612,7 +612,7 @@ public final class HostViewModel: ObservableObject {
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
         pendingApproval = nil
-        appendLog(reason, level: "WARN")
+        appendLog(reason, level: .warn)
         cur.resolve(approved: false)
     }
 
@@ -645,7 +645,7 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         self.viewModel = viewModel
     }
 
-    func hostServerDidLog(_ message: String, level: String) {
+    func hostServerDidLog(_ message: String, level: BeamLogLevel) {
         Task { @MainActor [weak self] in
             self?.viewModel?.appendLog(message, level: level)
         }

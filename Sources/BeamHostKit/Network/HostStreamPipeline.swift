@@ -32,7 +32,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
     public var onRequestRecoveryKeyframe: (@Sendable () -> Void)?
     public var onEmitSharpeningPass: (@Sendable (StaticScreenSharpener.SharpenPass) -> Void)?
     public var onTelemetrySample: (@Sendable (_ bytesSent: Int, _ encodeMs: Double, _ width: Int, _ height: Int) -> Void)?
-    public var onLog: (@Sendable (String, String) -> Void)?
+    public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     public init(
         queueLabel: String = "com.beamdesk.host.media.tx",
@@ -207,7 +207,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         let result = flowController.onFrameAck(ack, now: now)
         if result.accepted {
             if result.recoveredFromAckStall {
-                onLog?("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", "INFO")
+                onLog?("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", .info)
             }
             evaluateAndApplyQuality(
                 adaptiveEnabled: adaptiveEnabled,
@@ -293,7 +293,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         // 2. ACK blackout detection & low-frequency recovery keyframe
         let sendingKey = orderedSendQueue.isSendingKeyframe(at: now)
         if flowController.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendingKey) {
-            onLog?("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", "WARN")
+            onLog?("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", .warn)
             evaluateAndApplyQuality(
                 adaptiveEnabled: adaptiveEnabled,
                 now: now,

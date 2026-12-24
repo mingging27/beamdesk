@@ -204,6 +204,10 @@ public final class PressedInputTracker: @unchecked Sendable {
         lock.withLock { Set(pressedKeys.keys) }
     }
 
+    public func isMouseButtonHeld(_ button: UInt8) -> Bool {
+        lock.withLock { pressedButtons.contains(button) }
+    }
+
     public func recordMouseDown(button: UInt8) {
         lock.withLock { _ = pressedButtons.insert(button) }
     }
@@ -455,13 +459,8 @@ public final class SoftKeyboardIMEProcessor: @unchecked Sendable {
     }
 
     /// Commits any remaining unmarked/marked text and resets internal diff state before a cursor click,
-    /// drag, arrow key, shortcut, or virtual bar button so subsequent Hangul input NEVER emits spurious Backspaces.
+    /// drag, arrow key, shortcut, Return, keyboard dismissal, or virtual bar button.
     public func commitAndReset(fullText: String) -> Action {
-        flushAllPending(fullText: fullText)
-    }
-
-    /// Flushes any remaining unmarked or marked text right before Return or keyboard dismissal so the final syllable isn't lost.
-    public func flushAllPending(fullText: String) -> Action {
         lock.withLock {
             let committed = fullText.replacingOccurrences(of: Self.sentinel, with: "")
             let (bs, ins) = diff(from: lastSentCommitted, to: committed)
@@ -559,6 +558,30 @@ public enum CodingShortcutCatalog {
         CodingShortcutSpec(id: "input-switch", label: "한/영", uiKeyInput: " ", macKeyCode: KeyCodeMap.macKeySpace, modifiers: .control, disposition: .osReservedFallbackOnBar, systemShortcutFallback: .switchInputSource),
         CodingShortcutSpec(id: "spotlight", label: "Spotlight", uiKeyInput: " ", macKeyCode: KeyCodeMap.macKeySpace, modifiers: .command, disposition: .osReservedFallbackOnBar, systemShortcutFallback: .spotlight)
     ]
+
+    /// Shortcuts displayed in the leading section of the virtual special-key bar (derived from `all`).
+    public static let virtualBarLeading: [CodingShortcutSpec] = selectByIDs([
+        "esc", "tab", "shift-tab", "input-switch", "spotlight"
+    ])
+
+    /// Core VS Code / coding shortcuts displayed in the middle section of the virtual bar (derived from `all`).
+    public static let virtualBarCoding: [CodingShortcutSpec] = selectByIDs([
+        "cmd-w", "cmd-p", "cmd-shift-p", "cmd-s", "cmd-f", "cmd-shift-f",
+        "cmd-slash", "cmd-d", "cmd-b", "cmd-z", "cmd-shift-z", "ctrl-backtick"
+    ])
+
+    /// Word/line navigation and clipboard shortcuts displayed in the trailing section of the virtual bar.
+    public static let virtualBarNavigationAndEdit: [CodingShortcutSpec] = selectByIDs([
+        "opt-left", "opt-right", "cmd-left", "cmd-right"
+    ]) + [
+        CodingShortcutSpec(id: "cmd-c", label: "⌘C", uiKeyInput: "c", macKeyCode: KeyCodeMap.macKeyC, modifiers: .command, disposition: .priorityOverSystem),
+        CodingShortcutSpec(id: "cmd-v", label: "⌘V", uiKeyInput: "v", macKeyCode: KeyCodeMap.macKeyV, modifiers: .command, disposition: .priorityOverSystem)
+    ]
+
+    private static func selectByIDs(_ ids: [String]) -> [CodingShortcutSpec] {
+        let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
 }
 
 // MARK: - 8. Hardware Keyboard Shortcut Deduplicator (No 60ms Heuristic, Caps-Lock Agnostic) ([A]#8)

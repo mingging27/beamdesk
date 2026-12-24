@@ -53,6 +53,8 @@ public final class ClientSession: ObservableObject {
     /// Synchronous hook invoked before non-text input (click, drag, arrow, shortcut, virtual bar)
     /// so `RemoteInputSurfaceView` commits and resets any active Korean soft-keyboard IME buffer first.
     public var onBeforeNonTextInput: (() -> Void)?
+    /// Hook invoked when the app resigns active so `RemoteInputSurfaceView` clears local drag/key timers alongside a single remote release.
+    public var onResetLocalInputState: (() -> Void)?
 
     private let connection: ClientConnection
     private let clipboardSync = ClientClipboardSync()
@@ -390,7 +392,6 @@ public final class ClientSession: ObservableObject {
                let decodedKey = connection.secureSession.confirmHostInfoAuthenticated(hostID: host.id, grantedDeviceKey: grantedKey) {
                 self.unlockPolicy.markUnlocked()
                 self.unlockedKeyCache[host.id] = decodedKey
-                self.connection.updateRegisteredAuthKey(decodedKey)
                 self.securityAlertBanner = connection.secureSession.lastKeySaveError
                 if let err = connection.secureSession.lastKeySaveError {
                     NSLog("[BeamClient] Keychain key save failed: %@", err)
@@ -608,15 +609,17 @@ public final class ClientSession: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.releaseAllRemoteInputs() }
+            Task { @MainActor [weak self] in
+                self?.onResetLocalInputState?()
+                self?.releaseAllRemoteInputs()
+            }
         }
         let o2 = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.releaseAllRemoteInputs()
+            Task { @MainActor [weak self] in
                 self?.unlockPolicy.didEnterBackground()
             }
         }

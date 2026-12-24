@@ -47,7 +47,7 @@ public struct PendingPairingRequest: Identifiable, Sendable {
 }
 
 public protocol HostServerDelegate: AnyObject, Sendable {
-    func hostServerDidLog(_ message: String, level: String)
+    func hostServerDidLog(_ message: String, level: BeamLogLevel)
     func hostServerClientConnected(deviceID: String, deviceName: String, pathKind: TransportPathKind)
     func hostServerClientDisconnected(reason: String)
     func hostServerTelemetryUpdated(_ telemetry: StreamTelemetry)
@@ -236,7 +236,7 @@ public final class HostServer: @unchecked Sendable {
 
         try transport.start(port: port, bindAddresses: bindAddresses)
         startNoChangeSweepTimer()
-        delegate?.hostServerDidLog("BeamDesk 호스트 시작 (256비트 키 E2EE · UDP 전용 영상 · 포트 \(port))", level: "INFO")
+        delegate?.hostServerDidLog("BeamDesk 호스트 시작 (256비트 키 E2EE · UDP 전용 영상 · 포트 \(port))", level: .info)
     }
 
     public func releaseAllInputsImmediately() {
@@ -249,7 +249,7 @@ public final class HostServer: @unchecked Sendable {
         cancelPairing()
         await disconnectClient(reason: "호스트가 서버를 중지했습니다.")
         transport.stop()
-        delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: "INFO")
+        delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: .info)
     }
 
     public func disconnectActiveClient(reason: String = "맥에서 연결을 끊었습니다") {
@@ -318,7 +318,7 @@ public final class HostServer: @unchecked Sendable {
                 transport.sendControl(OuterPacket(type: .serverHello, payload: json), to: connID)
             }
         case let .reject(reason, shouldDisconnect):
-            delegate?.hostServerDidLog("인증 요청 거절: \(reason)", level: "WARN")
+            delegate?.hostServerDidLog("인증 요청 거절: \(reason)", level: .warn)
             transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
             if shouldDisconnect {
                 transport.disconnectControl(connectionID: connID)
@@ -335,7 +335,7 @@ public final class HostServer: @unchecked Sendable {
         let outcome = authCoordinator.verifyAuthConfirm(confirm, connID: connID)
         switch outcome {
         case let .reject(reason, shouldDisconnect):
-            delegate?.hostServerDidLog("인증 실패: \(reason)", level: "WARN")
+            delegate?.hostServerDidLog("인증 실패: \(reason)", level: .warn)
             transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: connID)
             if shouldDisconnect {
                 transport.disconnectControl(connectionID: connID)
@@ -366,7 +366,7 @@ public final class HostServer: @unchecked Sendable {
         let commit = authCoordinator.commitAuthenticatedSession(verified, approved: approved)
         guard commit.activated, let updatedDevice = commit.updatedRegisteredDevice else {
             let reason = commit.rejectionReason ?? "연결 요청이 거절되었습니다."
-            delegate?.hostServerDidLog("연결 미승인/거절: \(reason)", level: "WARN")
+            delegate?.hostServerDidLog("연결 미승인/거절: \(reason)", level: .warn)
             transport.sendControl(OuterPacket(type: .authError, payload: Data(reason.utf8)), to: verified.connID)
             transport.disconnectControl(connectionID: verified.connID)
             return
@@ -405,7 +405,7 @@ public final class HostServer: @unchecked Sendable {
 
         delegate?.hostServerDidLog(
             "E2EE 상호 인증 완료 (\(verified.pathKind.rawValue)): \(verified.clientDeviceName) — UDP 경로 확인 대기 중",
-            level: "INFO"
+            level: .info
         )
 
         // Host name & newly issued 256-bit persistent key are transmitted ONLY inside AES-256-GCM encrypted control channel!
@@ -454,7 +454,7 @@ public final class HostServer: @unchecked Sendable {
             }
 
             if becameVerified {
-                delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: "SUCCESS")
+                delegate?.hostServerDidLog("UDP 경로 확인 완료 [\(pathKind.rawValue)] → 영상 스트리밍 시작", level: .success)
                 delegate?.hostServerClientConnected(deviceID: devID, deviceName: clientName, pathKind: pathKind)
                 scheduleCapturePipelineRestart()
             }
@@ -553,7 +553,7 @@ public final class HostServer: @unchecked Sendable {
                     }
                 },
                 onError: { [weak self] err in
-                    self?.delegate?.hostServerDidLog("화면 캡처 오류: \(err.localizedDescription)", level: "ERROR")
+                    self?.delegate?.hostServerDidLog("화면 캡처 오류: \(err.localizedDescription)", level: .error)
                 }
             )
 
@@ -574,10 +574,10 @@ public final class HostServer: @unchecked Sendable {
             }
             delegate?.hostServerDidLog(
                 "UDP 스트리밍 시작: \(started.width)×\(started.height) @ \(effectiveCfg.fps)fps / \(effectiveCfg.targetBitrateKbps)kbps (\(effectiveCfg.codec.rawValue))",
-                level: "SUCCESS"
+                level: .success
             )
         } catch {
-            delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: "ERROR")
+            delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: .error)
         }
     }
 
@@ -600,7 +600,7 @@ public final class HostServer: @unchecked Sendable {
                 let expiredPreAuth = self.authCoordinator.drainExpiredPreAuthConnections(now: now)
                 for staleConnID in expiredPreAuth {
                     self.delegate?.hostServerCancelPendingApproval(for: staleConnID, reason: "승인 대기 시간(60초)이 초과되었습니다.")
-                    self.delegate?.hostServerDidLog("인증/승인 제한 시간 초과 연결 종료", level: "WARN")
+                    self.delegate?.hostServerDidLog("인증/승인 제한 시간 초과 연결 종료", level: .warn)
                     self.transport.disconnectControl(connectionID: staleConnID)
                 }
 
@@ -608,7 +608,7 @@ public final class HostServer: @unchecked Sendable {
                 if self.idleDisconnectTracker.shouldDisconnect(now: now) {
                     let mins = self.idleDisconnectTracker.currentPolicy.timeoutMinutes
                     self.idleDisconnectTracker.onSessionDisconnected()
-                    self.delegate?.hostServerDidLog("\(mins)분간 입력이 없어 보안을 위해 연결을 자동 종료합니다.", level: "INFO")
+                    self.delegate?.hostServerDidLog("\(mins)분간 입력이 없어 보안을 위해 연결을 자동 종료합니다.", level: .info)
                     self.disconnectActiveClient(reason: "\(mins)분간 입력이 없어 맥북 호스트가 연결을 종료했습니다.")
                     return
                 }

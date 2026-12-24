@@ -88,7 +88,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     internal let shortcutDeduplicator = KeyboardShortcutDeduplicator()
     internal var keyKeepAliveTimer: Timer?
-    private var lifecycleObservers: [NSObjectProtocol] = []
 
     internal let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
     internal let imeSentinel = SoftKeyboardIMEProcessor.sentinel
@@ -103,7 +102,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         isMultipleTouchEnabled = true
         setupIMEProxy()
         setupGestureRecognizers()
-        setupLifecycleObservers()
     }
 
     required init?(coder: NSCoder) {
@@ -112,9 +110,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     deinit {
         keyKeepAliveTimer?.invalidate()
-        for obs in lifecycleObservers {
-            NotificationCenter.default.removeObserver(obs)
-        }
     }
 
     public override var canBecomeFirstResponder: Bool { true }
@@ -126,7 +121,10 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     func attach(to session: ClientSession) {
         self.session = session
         session.onBeforeNonTextInput = { [weak self] in
-            self?.commitAndResetSoftKeyboardIME()
+            self?.commitAndResetIME()
+        }
+        session.onResetLocalInputState = { [weak self] in
+            self?.resetLocalInputState()
         }
     }
 
@@ -140,25 +138,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         self.hapticsEnabled = hapticsEnabled
     }
 
-    private func setupLifecycleObservers() {
-        let resignObs = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.releaseAllLocalAndRemoteInputs()
-        }
-        let bgObs = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.releaseAllLocalAndRemoteInputs()
-        }
-        lifecycleObservers = [resignObs, bgObs]
-    }
-
-    private func releaseAllLocalAndRemoteInputs() {
+    private func resetLocalInputState() {
         keyKeepAliveTimer?.invalidate()
         keyKeepAliveTimer = nil
         shortcutDeduplicator.reset()
@@ -167,7 +147,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         directDragAnchor.clear()
         indirectDragAnchor.clear()
         clickResolver.reset()
-        session?.releaseAllRemoteInputs()
     }
 
     // MARK: - Gesture Setup

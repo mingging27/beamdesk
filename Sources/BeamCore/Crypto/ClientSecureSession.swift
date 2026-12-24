@@ -159,9 +159,25 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     public var currentPhase: Phase { lock.withLock { phase } }
     public var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
+    public var hasActiveAuthKey: Bool { lock.withLock { activeAuthKeyData != nil } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
     public var isAutoReconnectSuppressed: Bool { lock.withLock { autoReconnectSuppressed } }
     public var lastKeySaveError: String? { lock.withLock { keySaveErrorMessage } }
+
+    /// Stores the active auth mode and 256-bit key in this single controller before initiating TCP connection.
+    public func configureCredentials(authMode: HandshakeAuthMode, authKeyData: Data) {
+        lock.withLock {
+            self.authMode = authMode
+            self.activeAuthKeyData = authKeyData
+            self.autoReconnectSuppressed = false
+        }
+    }
+
+    public func clearCachedAuthKey() {
+        lock.withLock {
+            self.activeAuthKeyData = nil
+        }
+    }
 
     /// Called when the host explicitly sends `.disconnect(reason:)` or `.authError` (e.g. "맥에서 연결을 끊었습니다").
     /// Suppresses automatic reconnects until the user initiates a new connection manually.
@@ -199,6 +215,17 @@ public final class ClientSecureSessionController: @unchecked Sendable {
             transport.disconnect()
         }
         return true
+    }
+
+    /// Starts a fresh mutual-auth handshake over TCP using credentials previously stored via `configureCredentials`.
+    @discardableResult
+    public func beginHandshake(clientDeviceID: String) -> ClientHelloPayload? {
+        let creds: (HandshakeAuthMode, Data)? = lock.withLock {
+            guard let key = self.activeAuthKeyData else { return nil }
+            return (self.authMode, key)
+        }
+        guard let (mode, keyData) = creds else { return nil }
+        return beginHandshake(clientDeviceID: clientDeviceID, authMode: mode, authKeyData: keyData)
     }
 
     /// Starts a fresh v4 mutual-auth handshake over TCP without exposing any plaintext device name.
@@ -309,6 +336,26 @@ public final class ClientSecureSessionController: @unchecked Sendable {
         }
         transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
         return true
+    }
+
+    /// Encrypts and transmits an inner control payload over TCP using the active E2EE session.
+    public func sendEncryptedControl(_ inner: Data) {
+        let session = lock.withLock { e2eeSession }
+        guard let session, let encrypted = try? session.encryptControl(inner) else { return }
+        transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
+    }
+
+    /// Encrypts and transmits an inner media/probe payload over UDP using the active E2EE session.
+    public func sendEncryptedUDP(_ inner: Data) {
+        let session = lock.withLock { e2eeSession }
+        guard let session, let encrypted = try? session.encryptMedia(inner) else { return }
+        transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
+    }
+
+    /// Decrypts a received `.encryptedControl` payload with the active E2EE session.
+    public func decryptControl(_ ciphertext: Data) -> Data? {
+        let session = lock.withLock { e2eeSession }
+        return try? session?.decryptControl(ciphertext)
     }
 
     /// Resets transient handshake/session state WITHOUT touching `keyStore`.

@@ -86,7 +86,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
-    public var onLog: (@Sendable (String, String) -> Void)?
+    public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     public init() {}
 
@@ -126,7 +126,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     }
                     tListener.stateUpdateHandler = { [weak self] state in
                         if case let .failed(err) = state {
-                            self?.onLog?("TCP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
+                            self?.onLog?("TCP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", .error)
                         }
                     }
 
@@ -146,7 +146,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     }
                     uListener.stateUpdateHandler = { [weak self] state in
                         if case let .failed(err) = state {
-                            self?.onLog?("UDP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
+                            self?.onLog?("UDP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", .error)
                         }
                     }
 
@@ -170,7 +170,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         }
 
         let summary = bindAddresses.map { "\($0.pathKind.rawValue)(\($0.ip))" }.joined(separator: ", ")
-        onLog?("허용된 수신 주소 바인딩 완료 (포트 \(port)): \(summary)", "INFO")
+        onLog?("허용된 수신 주소 바인딩 완료 (포트 \(port)): \(summary)", .info)
     }
 
     public func stop() {
@@ -294,11 +294,11 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
                 let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
-                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 TCP 접속 차단", "WARN")
+                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 TCP 접속 차단", .warn)
                     self.disconnectControl(connectionID: connID)
                     return
                 }
-                self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", "INFO")
+                self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", .info)
                 self.onControlConnected?(connID, pathKind, remoteDesc)
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
 
@@ -323,7 +323,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 if !isAuthed {
                     let allowed = self.onPreAuthBytesReceived?(connID, data.count) ?? (data.count <= BeamWire.maxPreAuthTCPBytes)
                     if !allowed {
-                        self.onLog?("인증 전 수신 한도(4KB) 초과 연결 차단", "WARN")
+                        self.onLog?("인증 전 수신 한도(4KB) 초과 연결 차단", .warn)
                         self.disconnectControl(connectionID: connID)
                         return
                     }
@@ -333,7 +333,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     self.tcpDeframers[connID]?.appendChecked(data, maxFrameLength: maxFrameLen) ?? ([], false)
                 }
                 if result.exceededLimit {
-                    self.onLog?(isAuthed ? "비정상 크기 제어 프레임 차단" : "인증 전 프레임 크기(4KB) 초과 연결 차단", "WARN")
+                    self.onLog?(isAuthed ? "비정상 크기 제어 프레임 차단" : "인증 전 프레임 크기(4KB) 초과 연결 차단", .warn)
                     self.disconnectControl(connectionID: connID)
                     return
                 }
@@ -374,7 +374,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
                 let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
-                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", "WARN")
+                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", .warn)
                     conn.cancel()
                     self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
                     self.udpReaper.remove(id: udpID)
