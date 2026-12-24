@@ -705,7 +705,7 @@ final class PersonalSecurityTests: XCTestCase {
 
         // Input & clipboard MUST be blocked before ServerHello arrives
         let clickInner = TrackedInputPacket(inputID: 1, event: .mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1)).encodeInner()
-        let keyInner = TrackedInputPacket(inputID: 2, event: .keyDown(macKeyCode: 0, modifiers: 0)).encodeInner()
+        let keyInner = TrackedInputPacket(inputID: 2, event: .keyDown(macKeyCode: 0)).encodeInner()
         XCTAssertFalse(client.sendInputPacket(clickInner, overUDP: false))
         XCTAssertFalse(client.sendInputPacket(keyInner, overUDP: true))
         XCTAssertFalse(client.sendClipboardUpdate(text: "SECRET_BEFORE_HELLO", originID: "ipad-owner"))

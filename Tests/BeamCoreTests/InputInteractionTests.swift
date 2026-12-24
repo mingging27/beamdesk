@@ -109,11 +109,11 @@ final class InputInteractionTests: XCTestCase {
     // MARK: - 4. Disconnect / Background Releases Every Held Button & Key
 
     func testPressedInputTrackerReleasesAllHeldButtonsAndKeysOnDisconnectOrBackground() throws {
-        let tracker = PressedInputTracker()
+        var tracker = PressedInputTracker()
         tracker.recordMouseDown(button: 0)
         tracker.recordMouseDown(button: 1)
-        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyC, modifiers: BeamModifiers.command.rawValue)
-        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: 0)
+        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyC)
+        tracker.recordKeyDown(macKeyCode: KeyCodeMap.macKeyLeftArrow)
         XCTAssertTrue(tracker.hasHeldInputs)
 
         // Release right button normally before disconnect
@@ -124,8 +124,8 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertFalse(tracker.hasHeldInputs)
         XCTAssertEqual(releases.count, 3)
         XCTAssertTrue(releases.contains(.mouseUp(button: 0, x: -1, y: -1)))
-        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyC, modifiers: BeamModifiers.command.rawValue)))
-        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: 0)))
+        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyC)))
+        XCTAssertTrue(releases.contains(.keyUp(macKeyCode: KeyCodeMap.macKeyLeftArrow)))
 
         // ControlMessage.releaseAllInputs roundtrips over JSON cleanly
         let encoded = try ControlMessage.releaseAllInputs.encodeInner()
@@ -137,9 +137,9 @@ final class InputInteractionTests: XCTestCase {
     // MARK: - 5. Mac-Side Key Repeat, 0.3s Keepalive Cutoff & Disconnect Immediate Stop
 
     func testKeyHoldKeepAliveBinaryEventExistsAndRoundTrips() {
-        let ev = InputEvent.keyHoldKeepAlive(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: BeamModifiers.option.rawValue)
+        let ev = InputEvent.keyHoldKeepAlive(macKeyCode: KeyCodeMap.macKeyLeftArrow)
         let encoded = ev.encode()
-        XCTAssertEqual(encoded.count, 7)
+        XCTAssertEqual(encoded.count, 3)
         XCTAssertEqual(encoded.first, 11)
         XCTAssertEqual(InputEvent.decode(encoded), ev)
         XCTAssertFalse(ev.isMeasurableClickOrKey)
@@ -147,14 +147,14 @@ final class InputInteractionTests: XCTestCase {
 
     /// Mac generates macOS-style repeat while 0.1s keepalives arrive, and stops + releases within 0.3s if keepalive stops!
     func testMacKeyRepeatGeneratesRepeatsWhileKeepAliveFlowsAndAutoReleasesAfter0_3sSilence() {
-        let repeater = MacKeyRepeatController(
+        var repeater = MacKeyRepeatController(
             initialDelaySeconds: 0.40,
             repeatIntervalSeconds: 0.035,
             keepAliveTimeoutSeconds: 0.30
         )
 
         // User holds Backspace at t = 1.000
-        repeater.onKeyDown(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: 0, now: 1.000)
+        repeater.onKeyDown(macKeyCode: KeyCodeMap.macKeyDelete, now: 1.000)
 
         var repeatCount = 0
         var releasedAt: TimeInterval? = nil
@@ -165,12 +165,12 @@ final class InputInteractionTests: XCTestCase {
         while now < 1.650 {
             now += 0.015
             if now >= nextKeepAlive && nextKeepAlive <= 1.605 {
-                repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: 0, now: now)
+                XCTAssertTrue(repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyDelete, now: now))
                 nextKeepAlive += 0.100
             }
             for act in repeater.tick(now: now) {
                 switch act {
-                case let .repeatKeyDown(code, _):
+                case let .repeatKeyDown(code):
                     XCTAssertEqual(code, KeyCodeMap.macKeyDelete)
                     repeatCount += 1
                 case .releaseKey:
@@ -189,7 +189,7 @@ final class InputInteractionTests: XCTestCase {
                 switch act {
                 case .repeatKeyDown:
                     if releasedAt != nil { repeatsAfterRelease += 1 }
-                case let .releaseKey(code, _):
+                case let .releaseKey(code):
                     XCTAssertEqual(code, KeyCodeMap.macKeyDelete)
                     releasedAt = now
                 }
@@ -203,25 +203,25 @@ final class InputInteractionTests: XCTestCase {
 
     /// Required Test #10: "키를 누른 상태에서 연결이 끊기면 맥에서 반복 입력이 즉시 멈춤"
     func testMacKeyRepeatStopsImmediatelyOnDisconnectWhileKeyIsHeld() {
-        let repeater = MacKeyRepeatController(
+        var repeater = MacKeyRepeatController(
             initialDelaySeconds: 0.40,
             repeatIntervalSeconds: 0.035,
             keepAliveTimeoutSeconds: 0.30
         )
 
         // Hold Right Arrow and verify active repeating
-        repeater.onKeyDown(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0, now: 0.0)
-        repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0, now: 0.10)
-        repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0, now: 0.20)
-        repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0, now: 0.30)
-        repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0, now: 0.40)
+        repeater.onKeyDown(macKeyCode: KeyCodeMap.macKeyRightArrow, now: 0.0)
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, now: 0.10))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, now: 0.20))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, now: 0.30))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: KeyCodeMap.macKeyRightArrow, now: 0.40))
 
         let firstRepeat = repeater.tick(now: 0.42)
-        XCTAssertEqual(firstRepeat, [.repeatKeyDown(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0)])
+        XCTAssertEqual(firstRepeat, [.repeatKeyDown(macKeyCode: KeyCodeMap.macKeyRightArrow)])
 
         // Sudden DISCONNECT at t = 0.43 while Right Arrow is STILL held!
         let disconnectReleases = repeater.releaseAll()
-        XCTAssertEqual(disconnectReleases, [.releaseKey(macKeyCode: KeyCodeMap.macKeyRightArrow, modifiers: 0)])
+        XCTAssertEqual(disconnectReleases, [.releaseKey(macKeyCode: KeyCodeMap.macKeyRightArrow)])
         XCTAssertFalse(repeater.hasHeldKeys)
 
         // Immediately and for the next 2 seconds: ZERO further repeat events!
@@ -233,15 +233,15 @@ final class InputInteractionTests: XCTestCase {
 
     /// Modifier keys themselves never auto-repeat, yet are released cleanly on timeout or disconnect.
     func testModifierKeysDoNotAutoRepeatButReleaseOnDisconnect() {
-        let repeater = MacKeyRepeatController()
+        var repeater = MacKeyRepeatController()
         let leftCmd: UInt16 = 0x37
-        repeater.onKeyDown(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue, now: 0.0)
-        repeater.onKeepAlive(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue, now: 0.1)
-        repeater.onKeepAlive(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue, now: 0.2)
-        repeater.onKeepAlive(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue, now: 0.3)
-        repeater.onKeepAlive(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue, now: 0.4)
+        repeater.onKeyDown(macKeyCode: leftCmd, now: 0.0)
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: leftCmd, now: 0.1))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: leftCmd, now: 0.2))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: leftCmd, now: 0.3))
+        XCTAssertTrue(repeater.onKeepAlive(macKeyCode: leftCmd, now: 0.4))
         XCTAssertTrue(repeater.tick(now: 0.45).isEmpty, "수정자 키(⌘/⇧/⌥/⌃) 자체는 반복 입력을 발생시키면 안 됩니다.")
-        XCTAssertEqual(repeater.releaseAll(), [.releaseKey(macKeyCode: leftCmd, modifiers: BeamModifiers.command.rawValue)])
+        XCTAssertEqual(repeater.releaseAll(), [.releaseKey(macKeyCode: leftCmd)])
     }
 
     // MARK: - 6. Soft Keyboard Korean Hangul IME Composition (No Jamo Splitting)

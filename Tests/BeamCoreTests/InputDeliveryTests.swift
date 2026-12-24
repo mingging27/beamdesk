@@ -17,7 +17,7 @@ final class InputOrderTests: XCTestCase {
 
     func testNumberedInputsSurviveTheWire() {
         let inputs = NumberedInputs(first: 70_000, inputs: [
-            TrackedInputPacket(inputID: 9, event: .keyDown(macKeyCode: 36, modifiers: 3)),
+            TrackedInputPacket(inputID: 9, event: .keyDown(macKeyCode: 36, modifiers: [.shift, .control])),
             TrackedInputPacket(event: .unicodeText("한글")),
             TrackedInputPacket(event: .mouseUp(button: 1, x: 0.5, y: 0.25))
         ])
@@ -35,7 +35,7 @@ final class InputOrderTests: XCTestCase {
 }
 
 private func key(_ number: UInt32) -> TrackedInputPacket {
-    TrackedInputPacket(event: .keyDown(macKeyCode: UInt16(number), modifiers: 0))
+    TrackedInputPacket(event: .keyDown(macKeyCode: UInt16(number)))
 }
 
 private func code(_ input: TrackedInputPacket) -> UInt16 {

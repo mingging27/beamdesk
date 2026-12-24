@@ -35,14 +35,10 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     }
 
     // Only touched on `queue` from here on.
-    private let heldInputs = PressedInputTracker()
+    private var heldInputs = PressedInputTracker()
     /// Of the latest click with each button. macOS expects the same number when the button comes up.
     private var clickCounts: [UInt8: Int64] = [:]
-    private let keyRepeat = MacKeyRepeatController(
-        initialDelaySeconds: 0.40,
-        repeatIntervalSeconds: 0.035,
-        keepAliveTimeoutSeconds: 0.30
-    )
+    private var keyRepeat = MacKeyRepeatController()
     private var repeatTimer: DispatchSourceTimer?
     private var displayBounds = CGDisplayBounds(CGMainDisplayID())
     private var lastPointerPosition = CGEvent(source: nil)?.location ?? .zero
@@ -94,20 +90,13 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         stopMomentum()
         lastMouseSeq = 0
 
-        var releasedKeys: Set<UInt16> = []
-        func release(_ macKeyCode: UInt16, _ modifiers: UInt32) {
-            guard releasedKeys.insert(macKeyCode).inserted else { return }
-            postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
-        }
+        _ = keyRepeat.releaseAll()
         for event in heldInputs.drainReleaseEvents() {
             switch event {
             case let .mouseUp(button, _, _): postMouseUp(button, at: pointerPosition)
-            case let .keyUp(macKeyCode, modifiers): release(macKeyCode, modifiers)
+            case let .keyUp(macKeyCode): postKey(macKeyCode, modifiers: [], isDown: false)
             default: break
             }
-        }
-        for case let .releaseKey(macKeyCode, modifiers) in keyRepeat.releaseAll() {
-            release(macKeyCode, modifiers)
         }
     }
 
@@ -134,10 +123,10 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
             startMomentum(vx: Double(vx), vy: Double(vy))
         case let .keyDown(macKeyCode, modifiers):
             keyDown(macKeyCode, modifiers: modifiers)
-        case let .keyUp(macKeyCode, modifiers):
-            keyUp(macKeyCode, modifiers: modifiers)
-        case let .keyHoldKeepAlive(macKeyCode, modifiers):
-            keyRepeat.onKeepAlive(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
+        case let .keyUp(macKeyCode):
+            keyUp(macKeyCode)
+        case let .keyHoldKeepAlive(macKeyCode):
+            keepHolding(macKeyCode)
         case let .unicodeText(text):
             type(text)
         case let .systemShortcut(action):
@@ -169,7 +158,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     private func movePointer(to point: CGPoint, seq: UInt32) {
         guard isNewest(seq) else { return }
-        makeMovement(to: point).map(post)
+        postPointerEvent(makeMovement(to: point))
     }
 
     private func movePointer(byX dx: Float, y dy: Float, seq: UInt32) {
@@ -179,10 +168,9 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
             x: max(displayBounds.minX, min(displayBounds.maxX - 1, current.x + CGFloat(dx))),
             y: max(displayBounds.minY, min(displayBounds.maxY - 1, current.y + CGFloat(dy)))
         ))
-        guard let movement else { return }
-        movement.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
-        movement.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
-        post(movement)
+        movement?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
+        movement?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
+        postPointerEvent(movement)
     }
 
     /// macOS calls it a drag when a button is down.
@@ -203,9 +191,9 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         case 2: (.otherMouseDown, .center)
         default: (.leftMouseDown, .left)
         }
-        guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else { return }
-        event.setIntegerValueField(.mouseEventClickState, value: clickCount)
-        post(event)
+        let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton)
+        event?.setIntegerValueField(.mouseEventClickState, value: clickCount)
+        postPointerEvent(event)
     }
 
     private func mouseUp(_ button: UInt8, at point: CGPoint) {
@@ -220,8 +208,16 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         case 2: (.otherMouseUp, .center)
         default: (.leftMouseUp, .left)
         }
-        guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else { return }
-        event.setIntegerValueField(.mouseEventClickState, value: clickCounts[button] ?? 1)
+        let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton)
+        event?.setIntegerValueField(.mouseEventClickState, value: clickCounts[button] ?? 1)
+        postPointerEvent(event)
+    }
+
+    /// With the modifiers that are held now, for a ⌘-click. By itself macOS would take those of the latest event.
+    private func postPointerEvent(_ event: CGEvent?) {
+        guard let event else { return }
+        event.flags.subtract(Self.flags(for: [.shift, .control, .option, .command, .function]))
+        event.flags.formUnion(Self.flags(for: heldInputs.heldModifiers))
         post(event)
     }
 
@@ -233,13 +229,13 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         let current = pointerPosition
         lastPointerPosition = point
         guard hypot(current.x - point.x, current.y - point.y) >= 2 else { return }
-        CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left).map(post)
+        postPointerEvent(CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     }
 
     private func postScroll(dx: Double, dy: Double, units: CGScrollEventUnit) {
         let whole = scrollRemainder.take(dx: dx, dy: dy)
         guard whole.dx != 0 || whole.dy != 0 else { return }
-        CGEvent(scrollWheelEvent2Source: eventSource, units: units, wheelCount: 2, wheel1: whole.dy, wheel2: whole.dx, wheel3: 0).map(post)
+        postPointerEvent(CGEvent(scrollWheelEvent2Source: eventSource, units: units, wheelCount: 2, wheel1: whole.dy, wheel2: whole.dx, wheel3: 0))
     }
 
     private func startMomentum(vx: Double, vy: Double) {
@@ -263,30 +259,37 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     // MARK: - Keyboard
 
-    private func keyDown(_ macKeyCode: UInt16, modifiers: UInt32) {
-        heldInputs.recordKeyDown(macKeyCode: macKeyCode, modifiers: modifiers)
-        keyRepeat.onKeyDown(macKeyCode: macKeyCode, modifiers: modifiers, now: ProcessInfo.processInfo.systemUptime)
+    private func keyDown(_ macKeyCode: UInt16, modifiers: BeamModifiers) {
+        heldInputs.recordKeyDown(macKeyCode: macKeyCode)
+        keyRepeat.onKeyDown(macKeyCode: macKeyCode, now: ProcessInfo.processInfo.systemUptime)
         if repeatTimer == nil {
             repeatTimer = makeTimer(every: 0.015, leeway: .milliseconds(2)) { $0.repeatHeldKeys() }
         }
-        postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: true)
+        postKey(macKeyCode, modifiers: modifiers.union(KeyCodeMap.modifier(of: macKeyCode) ?? []), isDown: true)
     }
 
-    private func keyUp(_ macKeyCode: UInt16, modifiers: UInt32) {
-        heldInputs.recordKeyUp(macKeyCode: macKeyCode)
+    private func keyUp(_ macKeyCode: UInt16) {
         keyRepeat.onKeyUp(macKeyCode: macKeyCode)
         if !keyRepeat.hasHeldKeys { stopRepeatTimer() }
-        postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
+        heldInputs.recordKeyUp(macKeyCode: macKeyCode)
+        postKey(macKeyCode, modifiers: heldInputs.heldModifiers, isDown: false)
+    }
+
+    /// While the connection stalls all keys are let go. A modifier is needed again afterwards, for a ⌘-click. Any other key
+    /// would do its work a second time.
+    private func keepHolding(_ macKeyCode: UInt16) {
+        let isHeld = keyRepeat.onKeepAlive(macKeyCode: macKeyCode, now: ProcessInfo.processInfo.systemUptime)
+        if !isHeld, KeyCodeMap.modifier(of: macKeyCode) != nil { keyDown(macKeyCode, modifiers: heldInputs.heldModifiers) }
     }
 
     private func repeatHeldKeys() {
         for action in keyRepeat.tick(now: ProcessInfo.processInfo.systemUptime) {
             switch action {
-            case let .repeatKeyDown(macKeyCode, modifiers):
-                postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: true, isRepeat: true)
-            case let .releaseKey(macKeyCode, modifiers):
+            case let .repeatKeyDown(macKeyCode):
+                postKey(macKeyCode, modifiers: heldInputs.heldModifiers, isDown: true, isRepeat: true)
+            case let .releaseKey(macKeyCode):
                 heldInputs.recordKeyUp(macKeyCode: macKeyCode)
-                postKey(macKeyCode, modifiers: BeamModifiers(rawValue: modifiers), isDown: false)
+                postKey(macKeyCode, modifiers: heldInputs.heldModifiers, isDown: false)
             }
         }
         if !keyRepeat.hasHeldKeys { stopRepeatTimer() }
@@ -316,6 +319,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
             for isDown in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: isDown) else { continue }
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                event.flags = []
                 post(event)
             }
         }
@@ -344,7 +348,6 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         if modifiers.contains(.control) { flags.insert(.maskControl) }
         if modifiers.contains(.option) { flags.insert(.maskAlternate) }
         if modifiers.contains(.command) { flags.insert(.maskCommand) }
-        if modifiers.contains(.capsLock) { flags.insert(.maskAlphaShift) }
         if modifiers.contains(.function) { flags.insert(.maskSecondaryFn) }
         return flags
     }

@@ -9,8 +9,7 @@ public struct BeamModifiers: OptionSet, Sendable, Hashable {
     public static let control  = BeamModifiers(rawValue: 1 << 1)
     public static let option   = BeamModifiers(rawValue: 1 << 2)
     public static let command  = BeamModifiers(rawValue: 1 << 3)
-    public static let capsLock = BeamModifiers(rawValue: 1 << 4)
-    public static let function = BeamModifiers(rawValue: 1 << 5)
+    public static let function = BeamModifiers(rawValue: 1 << 4)
 }
 
 /// Maps USB HID Usage Page 0x07 key codes (used by iPadOS `UIKeyboardHIDUsage.rawValue`)
@@ -39,18 +38,16 @@ public enum KeyCodeMap {
     public static let macKeyGrave: UInt16 = 0x32
     public static let macKeyRightCommand: UInt16 = 0x36
 
-    /// macOS virtual key codes for pure modifier keys (tracked & released, never auto-repeated).
-    public static let modifierKeyCodes: Set<UInt16> = [
-        0x36, // Right Command
-        0x37, // Left Command
-        0x38, // Left Shift
-        0x39, // Caps Lock
-        0x3A, // Left Option
-        0x3B, // Left Control
-        0x3C, // Right Shift
-        0x3D, // Right Option
-        0x3E  // Right Control
-    ]
+    /// What a key adds to others while it is down, or nil for one that is not a modifier.
+    public static func modifier(of macKeyCode: UInt16) -> BeamModifiers? {
+        switch macKeyCode {
+        case 0x37, macKeyRightCommand: return .command
+        case 0x38, 0x3C: return .shift
+        case 0x3A, 0x3D: return .option
+        case 0x3B, 0x3E: return .control
+        default: return nil
+        }
+    }
 
     public static func isArrowKey(_ macKeyCode: UInt16) -> Bool {
         (macKeyLeftArrow...macKeyUpArrow).contains(macKeyCode)

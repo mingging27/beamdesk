@@ -41,32 +41,21 @@ extension RemoteInputSurfaceView {
             return
         }
         let spec = CodingShortcutCatalog.all[idx]
-        let now = ProcessInfo.processInfo.systemUptime
-        let combinedMods = KeyboardShortcutDeduplicator.normalizedModifiers(spec.modifiers.union(stickyModifiers))
-
-        // Deduplicate strictly against currently held keys so repeat UIKeyCommands and Caps Lock never duplicate shortcuts.
-        guard shortcutDeduplicator.onUIKeyCommand(macKeyCode: spec.macKeyCode, modifiers: combinedMods) else {
-            return
-        }
+        guard shortcutDeduplicator.onUIKeyCommand(macKeyCode: spec.macKeyCode) else { return }
 
         if let sysAction = spec.systemShortcutFallback {
-            session?.sendInput(.systemShortcut(sysAction), occurredAt: now)
+            session?.sendInput(.systemShortcut(sysAction))
             _ = shortcutDeduplicator.finishCommandDispatchTurn()
         } else {
-            session?.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: combinedMods.rawValue), occurredAt: now)
+            session?.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: spec.modifiers.union(stickyModifiers)))
             // If `pressesBegan` does not claim this press within the current turn (OS-only UIKeyCommand),
             // emit matching `.keyUp` on the next runloop turn so subsequent presses work cleanly.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                for released in self.shortcutDeduplicator.finishCommandDispatchTurn() {
-                    self.session?.sendInput(.keyUp(macKeyCode: released.macKeyCode, modifiers: released.modifiers.rawValue))
-                }
+                self.letGo(of: self.shortcutDeduplicator.finishCommandDispatchTurn())
             }
         }
-        if !stickyModifiers.isEmpty {
-            stickyModifiers = []
-            onModifiersConsumed?()
-        }
+        useUpStickyModifiers()
     }
 
     internal func handleHardwarePressesBegan(_ presses: Set<UIPress>, eventTimestamp: TimeInterval?) -> Bool {
@@ -79,9 +68,12 @@ extension RemoteInputSurfaceView {
                 handled = true
             } else if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: hidUsage) {
                 languageKeyTap.keyDown(macCode, at: press.timestamp)
-                let mods = KeyboardShortcutDeduplicator.normalizedModifiers(mapModifiers(key.modifierFlags).union(stickyModifiers))
-                if shortcutDeduplicator.onPressesBegan(macKeyCode: macCode, modifiers: mods) {
-                    session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: mods.rawValue), occurredAt: eventTimestamp)
+                let modifiers = beamModifiers(from: key.modifierFlags)
+                if KeyCodeMap.modifier(of: macCode) == nil {
+                    letGo(of: shortcutDeduplicator.releaseModifiers(notIn: modifiers))
+                }
+                if shortcutDeduplicator.onPressesBegan(macKeyCode: macCode) {
+                    session?.sendInput(.keyDown(macKeyCode: macCode, modifiers: modifiers.union(stickyModifiers)), occurredAt: eventTimestamp)
                 }
                 ensureKeyKeepAliveTimerRunning()
                 handled = true
@@ -98,24 +90,20 @@ extension RemoteInputSurfaceView {
             if KeyCodeMap.switchesInputSource(hidUsage: hidUsage) {
                 handled = true
             } else if let macCode = KeyCodeMap.macKeyCode(fromHIDUsage: hidUsage) {
-                if let mods = shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode) {
-                    session?.sendInput(.keyUp(macKeyCode: macCode, modifiers: mods.rawValue))
-                }
+                if shortcutDeduplicator.onPressesEndedOrCancelled(macKeyCode: macCode) { letGo(of: [macCode]) }
                 if languageKeyTap.keyUp(macCode, at: press.timestamp) {
                     session?.sendInput(.systemShortcut(.switchInputSource))
                 }
-                if !stickyModifiers.isEmpty {
-                    stickyModifiers = []
-                    onModifiersConsumed?()
-                }
+                useUpStickyModifiers()
                 handled = true
             }
         }
-        if shortcutDeduplicator.heldKeys.isEmpty {
-            keyKeepAliveTimer?.invalidate()
-            keyKeepAliveTimer = nil
-        }
+        if shortcutDeduplicator.heldKeys.isEmpty { stopKeyKeepAliveTimer() }
         return handled
+    }
+
+    private func letGo(of macKeyCodes: [UInt16]) {
+        macKeyCodes.forEach { session?.sendInput(.keyUp(macKeyCode: $0)) }
     }
 
     /// Sends 0.1s `keyHoldKeepAlive` heartbeats on `.common` RunLoop mode so scrolling/tracking never stalls Mac-side key repeat.
@@ -129,35 +117,33 @@ extension RemoteInputSurfaceView {
         keyKeepAliveTimer = timer
     }
 
-    private func sendKeyHoldKeepAlives() {
-        let held = shortcutDeduplicator.heldKeys
-        if held.isEmpty {
-            keyKeepAliveTimer?.invalidate()
-            keyKeepAliveTimer = nil
-            return
-        }
-        for (code, mods) in held {
-            session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
-        }
+    func stopKeyKeepAliveTimer() {
+        keyKeepAliveTimer?.invalidate()
+        keyKeepAliveTimer = nil
     }
 
-    internal func mapModifiers(_ flags: UIKeyModifierFlags) -> BeamModifiers {
+    private func sendKeyHoldKeepAlives() {
+        let held = shortcutDeduplicator.heldKeys
+        if held.isEmpty { stopKeyKeepAliveTimer() }
+        held.forEach { session?.sendInput(.keyHoldKeepAlive(macKeyCode: $0)) }
+    }
+
+    /// Without Caps Lock, which switches between Korean and English instead.
+    private func beamModifiers(from flags: UIKeyModifierFlags) -> BeamModifiers {
         var mods: BeamModifiers = []
         if flags.contains(.shift) { mods.insert(.shift) }
         if flags.contains(.control) { mods.insert(.control) }
         if flags.contains(.alternate) { mods.insert(.option) }
         if flags.contains(.command) { mods.insert(.command) }
-        if flags.contains(.alphaShift) { mods.insert(.capsLock) }
         return mods
     }
 
-    internal func uiModifierFlags(from mods: BeamModifiers) -> UIKeyModifierFlags {
+    private func uiModifierFlags(from mods: BeamModifiers) -> UIKeyModifierFlags {
         var flags: UIKeyModifierFlags = []
         if mods.contains(.shift) { flags.insert(.shift) }
         if mods.contains(.control) { flags.insert(.control) }
         if mods.contains(.option) { flags.insert(.alternate) }
         if mods.contains(.command) { flags.insert(.command) }
-        if mods.contains(.capsLock) { flags.insert(.alphaShift) }
         return flags
     }
 }

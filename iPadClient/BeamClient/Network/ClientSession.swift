@@ -287,6 +287,12 @@ public final class ClientSession: ObservableObject {
         return pictureWidth > 0 ? CGFloat(Double(shown.width) / shown.scaleFactor) / pictureWidth : 1
     }
 
+    /// Presses a key once, for a button on the screen.
+    public func tapKey(_ macKeyCode: UInt16, modifiers: BeamModifiers = []) {
+        sendInput(.keyDown(macKeyCode: macKeyCode, modifiers: modifiers))
+        sendInput(.keyUp(macKeyCode: macKeyCode))
+    }
+
     public func nextMouseSequence() -> UInt32 {
         mouseMoveSeq &+= 1
         return mouseMoveSeq

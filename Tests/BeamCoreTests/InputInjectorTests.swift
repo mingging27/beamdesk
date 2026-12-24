@@ -15,22 +15,23 @@ final class InputInjectorTests: XCTestCase {
             (self.key, mouse, clickCount, self.flags) = (key, nil, 0, flags)
         }
 
-        init(_ mouse: CGEventType, clickCount: Int64 = 1) {
-            (key, self.mouse, self.clickCount, flags) = (nil, mouse, clickCount, [])
+        init(_ mouse: CGEventType, clickCount: Int64 = 1, _ flags: CGEventFlags = []) {
+            (key, self.mouse, self.clickCount, self.flags) = (nil, mouse, clickCount, flags)
         }
 
         init(_ event: CGEvent) {
+            let flags = event.flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn, .maskNumericPad])
             switch event.type {
-            case .leftMouseDown, .leftMouseUp, .mouseMoved: self.init(event.type, clickCount: event.getIntegerValueField(.mouseEventClickState))
+            case .leftMouseDown, .leftMouseUp:
+                self.init(event.type, clickCount: event.getIntegerValueField(.mouseEventClickState), flags)
+            case .mouseMoved, .leftMouseDragged, .scrollWheel:
+                self.init(event.type, clickCount: 0, flags)
             default:
-                self.init(
-                    UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
-                    event.flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn, .maskNumericPad])
-                )
+                self.init(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags)
             }
         }
 
-        var description: String { key.map { "key \($0) flags \(flags.rawValue)" } ?? "mouse \(mouse?.rawValue ?? 0) ×\(clickCount)" }
+        var description: String { (key.map { "key \($0)" } ?? "mouse \(mouse?.rawValue ?? 0) ×\(clickCount)") + " flags \(flags.rawValue)" }
     }
 
     private final class Posted: @unchecked Sendable {
@@ -65,8 +66,8 @@ final class InputInjectorTests: XCTestCase {
     func testWhatFollowsWaitsUntilTheShortcutHasBeenPressed() {
         let injector = makeInjector()
         injector.handle(.systemShortcut(.switchInputSource))
-        injector.handle(.keyDown(macKeyCode: r, modifiers: 0))
-        injector.handle(.keyUp(macKeyCode: r, modifiers: 0))
+        injector.handle(.keyDown(macKeyCode: r))
+        injector.handle(.keyUp(macKeyCode: r))
         injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
         injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
         XCTAssertEqual(finish(injector), [
@@ -102,9 +103,77 @@ final class InputInjectorTests: XCTestCase {
         injector.handle(.systemShortcut(.spaceLeft))
         XCTAssertEqual(finish(injector).dropFirst().first, Event(left, [.maskControl, .maskSecondaryFn, .maskNumericPad]))
 
-        injector.handle(.keyDown(macKeyCode: left, modifiers: BeamModifiers.control.rawValue))
-        injector.handle(.keyUp(macKeyCode: left, modifiers: BeamModifiers.control.rawValue))
-        XCTAssertEqual(finish(injector).suffix(2), [Event(left, [.maskControl, .maskSecondaryFn, .maskNumericPad]), Event(left, .maskControl)])
+        injector.handle(.keyDown(macKeyCode: left, modifiers: .control))
+        injector.handle(.keyUp(macKeyCode: left))
+        XCTAssertEqual(finish(injector).suffix(2), [Event(left, [.maskControl, .maskSecondaryFn, .maskNumericPad]), Event(left)])
+    }
+
+    /// macOS keeps the modifiers of the latest event. One that is left over would make a ⌘-click of the next click.
+    func testNoModifierIsLeftOverWhicheverKeyComesUpFirst() {
+        let c = KeyCodeMap.macKeyC
+        for order in [[c, command], [command, c]] {
+            let injector = makeInjector()
+            injector.handle(.keyDown(macKeyCode: command, modifiers: .command))
+            injector.handle(.keyDown(macKeyCode: c, modifiers: .command))
+            order.forEach { injector.handle(.keyUp(macKeyCode: $0)) }
+            let events = finish(injector).suffix(4)
+            XCTAssertEqual(events.prefix(2), [Event(command, .maskCommand), Event(c, .maskCommand)])
+            XCTAssertEqual(events.last, Event(order[1]))
+        }
+    }
+
+    func testAModifierCountsForItsOwnPress() {
+        let injector = makeInjector()
+        injector.handle(.keyDown(macKeyCode: command))
+        XCTAssertEqual(finish(injector), [Event(command, .maskCommand), Event(command)])
+    }
+
+    func testLettingGoOfEverythingLeavesNoModifierOver() {
+        let injector = makeInjector()
+        injector.handle(.keyDown(macKeyCode: command, modifiers: .command))
+        injector.handle(.keyDown(macKeyCode: KeyCodeMap.macKeyLeftArrow, modifiers: .command))
+        XCTAssertEqual(finish(injector).suffix(2), [Event(command), Event(KeyCodeMap.macKeyLeftArrow)])
+    }
+
+    func testClicksAndScrollingCarryTheModifiersThatAreHeld() {
+        let injector = makeInjector()
+        func clickAndScroll() {
+            injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+            injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+            injector.handle(.scroll(dx: 0, dy: 5, isPrecise: true, x: -1, y: -1))
+        }
+        injector.handle(.keyDown(macKeyCode: command, modifiers: .command))
+        clickAndScroll()
+        injector.handle(.keyUp(macKeyCode: command))
+        clickAndScroll()
+        XCTAssertEqual(finish(injector), [
+            Event(command, .maskCommand),
+            Event(.leftMouseDown, .maskCommand), Event(.leftMouseUp, .maskCommand), Event(.scrollWheel, clickCount: 0, .maskCommand),
+            Event(command),
+            Event(.leftMouseDown), Event(.leftMouseUp), Event(.scrollWheel, clickCount: 0)
+        ])
+    }
+
+    /// Keys are let go when the iPad has not been heard of for 0.3 s. If ⌘ is still held after that, it counts again. A
+    /// letter would appear a second time.
+    func testAModifierIsHeldAgainAfterAPauseButALetterIsNot() {
+        let injector = makeInjector()
+        injector.handle(.keyDown(macKeyCode: command, modifiers: .command))
+        injector.handle(.keyDown(macKeyCode: r, modifiers: .command))
+        Thread.sleep(forTimeInterval: 0.4)
+        injector.handle(.keyHoldKeepAlive(macKeyCode: command))
+        injector.handle(.keyHoldKeepAlive(macKeyCode: r))
+        injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+        let events = finish(injector)
+        XCTAssertEqual(events.filter { $0.key == r }.count, 2, "한 번 눌렀다 뗀 것")
+        XCTAssertEqual(events.suffix(4), [Event(command, .maskCommand), Event(.leftMouseDown, .maskCommand), Event(.leftMouseUp), Event(command)])
+    }
+
+    /// Otherwise the text of the on-screen keyboard could turn into a shortcut.
+    func testTextIsTypedWithoutModifiers() {
+        let injector = makeInjector()
+        injector.handle(.unicodeText("가"))
+        XCTAssertEqual(finish(injector), [Event(0), Event(0)])
     }
 
     func testAShortcutThatIsTurnedOffPressesNothing() {

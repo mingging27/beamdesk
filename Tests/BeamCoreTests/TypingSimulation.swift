@@ -273,7 +273,7 @@ final class TypingSimulation {
     private var inputOrder = InputOrder()
 
     private func sendInput(_ effect: @escaping () -> Void) {
-        let input = TrackedInputPacket(inputID: UInt32(effects.count), event: .keyDown(macKeyCode: 0, modifiers: 0))
+        let input = TrackedInputPacket(inputID: UInt32(effects.count), event: .keyDown(macKeyCode: 0))
         effects.append(effect)
         sentInputs.append((input, now))
         let numbered = NumberedInputs(first: UInt32(sentInputs.count), inputs: [input])

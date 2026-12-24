@@ -292,12 +292,13 @@ public enum InputEvent: Equatable, Sendable {
     case scroll(dx: Float, dy: Float, isPrecise: Bool, x: Float = -1, y: Float = -1)
     /// The fingers left the glass at this speed (points per second). Zero stops a scroll that is still running out.
     case scrollEnd(vx: Float, vy: Float)
-    case keyDown(macKeyCode: UInt16, modifiers: UInt32)
-    case keyUp(macKeyCode: UInt16, modifiers: UInt32)
+    /// `modifiers` are those that the key is meant to be pressed with, even when they are only buttons on the screen.
+    case keyDown(macKeyCode: UInt16, modifiers: BeamModifiers = [])
+    case keyUp(macKeyCode: UInt16)
     case unicodeText(String)
     case systemShortcut(SystemShortcutAction)
     /// 0.1s heartbeat sent by iPad while a hardware key is held so Mac repeats safely with a 0.3s dead-man cutoff.
-    case keyHoldKeepAlive(macKeyCode: UInt16, modifiers: UInt32)
+    case keyHoldKeepAlive(macKeyCode: UInt16)
 
     private enum Tag: UInt8 {
         case mouseMove = 1
@@ -360,11 +361,10 @@ public enum InputEvent: Equatable, Sendable {
         case let .keyDown(macKeyCode, modifiers):
             out.append(Tag.keyDown.rawValue)
             out.appendBigEndian(macKeyCode)
-            out.appendBigEndian(modifiers)
-        case let .keyUp(macKeyCode, modifiers):
+            out.appendBigEndian(modifiers.rawValue)
+        case let .keyUp(macKeyCode):
             out.append(Tag.keyUp.rawValue)
             out.appendBigEndian(macKeyCode)
-            out.appendBigEndian(modifiers)
         case let .unicodeText(text):
             let utf8 = Data(text.utf8)
             out.append(Tag.unicodeText.rawValue)
@@ -373,10 +373,9 @@ public enum InputEvent: Equatable, Sendable {
         case let .systemShortcut(action):
             out.append(Tag.systemShortcut.rawValue)
             out.append(action.rawValue)
-        case let .keyHoldKeepAlive(macKeyCode, modifiers):
+        case let .keyHoldKeepAlive(macKeyCode):
             out.append(Tag.keyHoldKeepAlive.rawValue)
             out.appendBigEndian(macKeyCode)
-            out.appendBigEndian(modifiers)
         }
         return out
     }
@@ -420,15 +419,11 @@ public enum InputEvent: Equatable, Sendable {
                   let vy = data.readBigEndianFloat(at: 5) else { return nil }
             return .scrollEnd(vx: vx, vy: vy)
         case .keyDown:
-            guard data.count >= 7,
-                  let code = data.readBigEndianUInt16(at: 1),
-                  let mods = data.readBigEndianUInt32(at: 3) else { return nil }
-            return .keyDown(macKeyCode: code, modifiers: mods)
+            guard let code = data.readBigEndianUInt16(at: 1), let mods = data.readBigEndianUInt32(at: 3) else { return nil }
+            return .keyDown(macKeyCode: code, modifiers: BeamModifiers(rawValue: mods))
         case .keyUp:
-            guard data.count >= 7,
-                  let code = data.readBigEndianUInt16(at: 1),
-                  let mods = data.readBigEndianUInt32(at: 3) else { return nil }
-            return .keyUp(macKeyCode: code, modifiers: mods)
+            guard let code = data.readBigEndianUInt16(at: 1) else { return nil }
+            return .keyUp(macKeyCode: code)
         case .unicodeText:
             guard data.count >= 3, let len = data.readBigEndianUInt16(at: 1) else { return nil }
             let endOffset = 3 + Int(len)
@@ -443,10 +438,8 @@ public enum InputEvent: Equatable, Sendable {
             guard let action = SystemShortcutAction(rawValue: data[s + 1]) else { return nil }
             return .systemShortcut(action)
         case .keyHoldKeepAlive:
-            guard data.count >= 7,
-                  let code = data.readBigEndianUInt16(at: 1),
-                  let mods = data.readBigEndianUInt32(at: 3) else { return nil }
-            return .keyHoldKeepAlive(macKeyCode: code, modifiers: mods)
+            guard let code = data.readBigEndianUInt16(at: 1) else { return nil }
+            return .keyHoldKeepAlive(macKeyCode: code)
         }
     }
 }

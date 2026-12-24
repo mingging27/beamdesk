@@ -213,34 +213,40 @@ final class PipelineAndShortcutTests: XCTestCase {
     // MARK: - Shortcut Deduplication via Held Keys (Both Orders, Ignore Repeat UIKeyCommand, Ignore Caps Lock)
 
     func testShortcutDeduplicatorHandlesBothOrdersIgnoresRepeatsAndIgnoresCapsLock() {
-        let dedup = KeyboardShortcutDeduplicator()
+        var dedup = KeyboardShortcutDeduplicator()
 
         // Order 1: pressesBegan FIRST -> UIKeyCommand repeats while held -> pressesEnded
-        // Even with Caps Lock enabled on pressesBegan and disabled on UIKeyCommand!
-        XCTAssertTrue(dedup.onPressesBegan(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command, .capsLock]))
-        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command]), "pressesBegan 이후 온 UIKeyCommand는 무시해야 합니다.")
-        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command]), "누르고 있는 동안 반복해서 오는 UIKeyCommand도 무시해야 합니다.")
-        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP, modifiers: [.command, .capsLock]))
-        let released1 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyP)
-        XCTAssertEqual(released1, .command, "Caps Lock 비트는 비교 및 해제 수정자에서 제외되어야 합니다.")
+        XCTAssertTrue(dedup.onPressesBegan(macKeyCode: KeyCodeMap.macKeyP))
+        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP), "pressesBegan 이후 온 UIKeyCommand는 무시해야 합니다.")
+        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyP), "누르고 있는 동안 반복해서 오는 UIKeyCommand도 무시해야 합니다.")
+        XCTAssertTrue(dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyP))
+        XCTAssertFalse(dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyP), "한 번 누르면 한 번만 뗍니다.")
         XCTAssertTrue(dedup.heldKeys.isEmpty)
 
         // Order 2: UIKeyCommand FIRST -> pressesBegan arrives right after -> repeat UIKeyCommand -> pressesEnded
-        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyS, modifiers: [.command]))
-        XCTAssertFalse(dedup.onPressesBegan(macKeyCode: KeyCodeMap.macKeyS, modifiers: [.command, .capsLock]), "UIKeyCommand가 먼저 보냈으면 같은 누름의 pressesBegan은 중복 전송하면 안 됩니다.")
+        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyS))
+        XCTAssertFalse(dedup.onPressesBegan(macKeyCode: KeyCodeMap.macKeyS), "UIKeyCommand가 먼저 보냈으면 같은 누름의 pressesBegan은 중복 전송하면 안 됩니다.")
         XCTAssertTrue(dedup.finishCommandDispatchTurn().isEmpty, "pressesBegan이 인수했으므로 자동 keyUp을 미리 보내면 안 됩니다.")
-        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyS, modifiers: [.command]))
-        let released2 = dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyS)
-        XCTAssertEqual(released2, .command)
+        XCTAssertFalse(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyS))
+        XCTAssertTrue(dedup.onPressesEndedOrCancelled(macKeyCode: KeyCodeMap.macKeyS))
 
         // Order 3: OS-only UIKeyCommand (pressesBegan & pressesEnded never arrive) -> finishCommandDispatchTurn releases cleanly
-        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyW, modifiers: [.command]))
-        let autoReleased = dedup.finishCommandDispatchTurn()
-        XCTAssertEqual(autoReleased.count, 1)
-        XCTAssertEqual(autoReleased.first?.macKeyCode, KeyCodeMap.macKeyW)
+        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyW))
+        XCTAssertEqual(dedup.finishCommandDispatchTurn(), [KeyCodeMap.macKeyW])
         // Next press of Cmd+W works immediately!
-        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyW, modifiers: [.command]))
-        _ = dedup.finishCommandDispatchTurn()
+        XCTAssertTrue(dedup.onUIKeyCommand(macKeyCode: KeyCodeMap.macKeyW))
+        XCTAssertEqual(dedup.finishCommandDispatchTurn(), [KeyCodeMap.macKeyW])
+    }
+
+    /// Otherwise every later click would be a ⌘-click.
+    func testAModifierWhoseReleaseNeverCameIsLetGoAtTheNextPress() {
+        var keys = KeyboardShortcutDeduplicator()
+        let command = KeyCodeMap.macKeyRightCommand, shift: UInt16 = 0x38
+        [command, shift, KeyCodeMap.macKeyS].forEach { XCTAssertTrue(keys.onPressesBegan(macKeyCode: $0)) }
+        XCTAssertEqual(keys.releaseModifiers(notIn: [.command, .shift]), [])
+        XCTAssertEqual(keys.releaseModifiers(notIn: .shift), [command])
+        XCTAssertEqual(keys.releaseModifiers(notIn: .shift), [])
+        XCTAssertEqual(keys.heldKeys, [shift, KeyCodeMap.macKeyS], "글자 키는 보조 키 상태로 알 수 없습니다.")
     }
 
     // MARK: - Keyframe-Pacing Deferrals Excluded From `deferredCaptureRatio1s`

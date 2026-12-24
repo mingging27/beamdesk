@@ -109,7 +109,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var lastSingleTouchDownTimestamp: TimeInterval? = nil
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
-    internal let shortcutDeduplicator = KeyboardShortcutDeduplicator()
+    internal var shortcutDeduplicator = KeyboardShortcutDeduplicator()
     internal var languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
     internal var keyKeepAliveTimer: Timer?
 
@@ -180,9 +180,8 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func resetLocalInputState() {
-        keyKeepAliveTimer?.invalidate()
-        keyKeepAliveTimer = nil
-        shortcutDeduplicator.reset()
+        stopKeyKeepAliveTimer()
+        shortcutDeduplicator = KeyboardShortcutDeduplicator()
         languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
         isDirectDragging = false
         isTrackpadDragging = false
@@ -583,6 +582,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     // MARK: - Helpers
+
+    /// The buttons ⌘⌥⌃⇧ on the screen are good for one key.
+    func useUpStickyModifiers() {
+        guard !stickyModifiers.isEmpty else { return }
+        stickyModifiers = []
+        onModifiersConsumed?()
+    }
 
     func normalizedPoint(for point: CGPoint) -> CGPoint? {
         session?.transformState.normalizedMacPoint(from: point, in: bounds)

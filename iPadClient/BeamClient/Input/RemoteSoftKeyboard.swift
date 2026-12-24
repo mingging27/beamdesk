@@ -78,20 +78,15 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
     }
 
     private func applyIMEAction(_ action: SoftKeyboardIMEProcessor.Action) {
-        if action.backspaceCount > 0 {
-            for _ in 0..<action.backspaceCount {
-                session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-                session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyDelete, modifiers: stickyModifiers.rawValue))
-            }
+        for _ in 0..<action.backspaceCount {
+            session?.tapKey(KeyCodeMap.macKeyDelete, modifiers: stickyModifiers)
         }
 
         if !action.textToCommit.isEmpty {
             if !stickyModifiers.isEmpty, action.textToCommit.count == 1,
                let asciiKey = KeyCodeMap.macKeyCode(fromASCII: action.textToCommit) {
-                session?.sendInput(.keyDown(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
-                session?.sendInput(.keyUp(macKeyCode: asciiKey, modifiers: stickyModifiers.rawValue))
-                stickyModifiers = []
-                onModifiersConsumed?()
+                session?.tapKey(asciiKey, modifiers: stickyModifiers)
+                useUpStickyModifiers()
             } else {
                 session?.sendInput(.unicodeText(action.textToCommit))
             }
@@ -106,8 +101,7 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
 
     public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         commitAndResetIME()
-        session?.sendInput(.keyDown(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
-        session?.sendInput(.keyUp(macKeyCode: KeyCodeMap.macKeyReturn, modifiers: stickyModifiers.rawValue))
+        session?.tapKey(KeyCodeMap.macKeyReturn, modifiers: stickyModifiers)
         return false
     }
 

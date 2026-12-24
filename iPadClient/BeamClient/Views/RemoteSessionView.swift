@@ -327,12 +327,9 @@ public struct RemoteSessionView: View {
             if let sysAction = spec.systemShortcutFallback {
                 session.sendInput(.systemShortcut(sysAction))
             } else if spec.modifiers.isEmpty {
-                let mods = activeModifiers
-                session.sendInput(.keyDown(macKeyCode: spec.macKeyCode, modifiers: mods.rawValue))
-                session.sendInput(.keyUp(macKeyCode: spec.macKeyCode, modifiers: mods.rawValue))
-                activeModifiers = []
+                tapKeyWithActiveModifiers(spec.macKeyCode)
             } else {
-                sendCombo(spec.macKeyCode, mods: spec.modifiers)
+                session.tapKey(spec.macKeyCode, modifiers: spec.modifiers)
             }
         }
     }
@@ -354,10 +351,7 @@ public struct RemoteSessionView: View {
 
     private func keyTapButton(_ title: String, code: UInt16) -> some View {
         Button {
-            let mods = activeModifiers
-            session.sendInput(.keyDown(macKeyCode: code, modifiers: mods.rawValue))
-            session.sendInput(.keyUp(macKeyCode: code, modifiers: mods.rawValue))
-            activeModifiers = []
+            tapKeyWithActiveModifiers(code)
         } label: {
             Text(title)
                 .font(.caption.monospaced().weight(.semibold))
@@ -379,9 +373,9 @@ public struct RemoteSessionView: View {
         .buttonStyle(.plain)
     }
 
-    private func sendCombo(_ code: UInt16, mods: BeamModifiers) {
-        session.sendInput(.keyDown(macKeyCode: code, modifiers: mods.rawValue))
-        session.sendInput(.keyUp(macKeyCode: code, modifiers: mods.rawValue))
+    private func tapKeyWithActiveModifiers(_ macKeyCode: UInt16) {
+        session.tapKey(macKeyCode, modifiers: activeModifiers)
+        activeModifiers = []
     }
 
     // MARK: - Metal Renderer Error Overlay

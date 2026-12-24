@@ -1,87 +1,43 @@
-import Foundation
-
-/// Deduplicates `pressesBegan` and `UIKeyCommand` strictly using the set of currently held hardware keys:
-/// - Whichever of `pressesBegan` or `UIKeyCommand` arrives first dispatches the key press exactly ONCE.
-/// - Repeated `UIKeyCommand` callbacks while a key is held down are always ignored (Mac generates repeat via keepalive).
-/// - `.capsLock` is stripped from modifier state so Caps Lock never breaks shortcut matching or equality.
-/// - If iPadOS delivers ONLY `UIKeyCommand` (bypassing both `pressesBegan` and `pressesEnded`), calling
-///   `finishCommandDispatchTurn()` on the next run-loop turn emits the matching release so subsequent presses work cleanly.
-public final class KeyboardShortcutDeduplicator: @unchecked Sendable {
-    private let lock = NSLock()
-    private var activeHeldKeys: [UInt16: BeamModifiers] = [:]
-    private var pendingCommandOnlyKeys: [UInt16: BeamModifiers] = [:]
+/// Makes one key press out of what iPadOS reports about a hardware keyboard.
+///
+/// For a shortcut such as ⌘P it calls `pressesBegan`, or the action of the `UIKeyCommand`, or both in either order, and
+/// it repeats the action while the keys are held. The Mac must get the press once, and it repeats held keys by itself.
+public struct KeyboardShortcutDeduplicator {
+    /// Those for which the iPad has to tell the Mac that they are still held.
+    public private(set) var heldKeys: Set<UInt16> = []
+    /// Sent because of a `UIKeyCommand`. If iPadOS never mentions the press itself, it will not tell when it ends either.
+    private var commandOnlyKeys: Set<UInt16> = []
 
     public init() {}
 
-    public static func normalizedModifiers(_ mods: BeamModifiers) -> BeamModifiers {
-        mods.subtracting(.capsLock)
+    /// Returns whether the press has to be sent.
+    public mutating func onPressesBegan(macKeyCode: UInt16) -> Bool {
+        let wasSent = commandOnlyKeys.remove(macKeyCode) != nil
+        return heldKeys.insert(macKeyCode).inserted && !wasSent
     }
 
-    public var heldKeys: [UInt16: BeamModifiers] {
-        lock.withLock { activeHeldKeys }
+    /// Returns whether the press has to be sent. If so, call `finishCommandDispatchTurn()` soon.
+    public mutating func onUIKeyCommand(macKeyCode: UInt16) -> Bool {
+        !heldKeys.contains(macKeyCode) && commandOnlyKeys.insert(macKeyCode).inserted
     }
 
-    public func reset() {
-        lock.withLock {
-            activeHeldKeys.removeAll()
-            pendingCommandOnlyKeys.removeAll()
-        }
+    /// Returns the keys that only a `UIKeyCommand` mentioned. They have to be let go now.
+    public mutating func finishCommandDispatchTurn() -> [UInt16] {
+        defer { commandOnlyKeys.removeAll() }
+        return commandOnlyKeys.sorted()
     }
 
-    /// Returns `true` if `pressesBegan` should send `.keyDown` (first arrival for this press).
-    /// Returns `false` if `UIKeyCommand` already sent it (promotes to `activeHeldKeys` without double-sending) or key is already held.
-    public func onPressesBegan(macKeyCode: UInt16, modifiers: BeamModifiers) -> Bool {
-        let norm = Self.normalizedModifiers(modifiers)
-        return lock.withLock {
-            if pendingCommandOnlyKeys.removeValue(forKey: macKeyCode) != nil {
-                activeHeldKeys[macKeyCode] = norm
-                return false
-            }
-            if activeHeldKeys[macKeyCode] != nil {
-                return false
-            }
-            activeHeldKeys[macKeyCode] = norm
-            return true
-        }
+    /// Returns whether the release has to be sent.
+    public mutating func onPressesEndedOrCancelled(macKeyCode: UInt16) -> Bool {
+        let wasCommand = commandOnlyKeys.remove(macKeyCode) != nil
+        return heldKeys.remove(macKeyCode) != nil || wasCommand
     }
 
-    /// Returns `true` if `UIKeyCommand` arrived first and should send `.keyDown` (caller should schedule `finishCommandDispatchTurn()`).
-    /// Returns `false` if `pressesBegan` already sent this key or the key is still held down (suppressing repeat `UIKeyCommand`s).
-    public func onUIKeyCommand(macKeyCode: UInt16, modifiers: BeamModifiers) -> Bool {
-        let norm = Self.normalizedModifiers(modifiers)
-        return lock.withLock {
-            if activeHeldKeys[macKeyCode] != nil || pendingCommandOnlyKeys[macKeyCode] != nil {
-                return false
-            }
-            pendingCommandOnlyKeys[macKeyCode] = norm
-            return true
-        }
-    }
-
-    /// Drains any `UIKeyCommand`-initiated keys that were NOT claimed by `pressesBegan` during the same dispatch turn,
-    /// returning them so the caller sends `.keyUp` cleanly.
-    public func finishCommandDispatchTurn() -> [(macKeyCode: UInt16, modifiers: BeamModifiers)] {
-        lock.withLock {
-            guard !pendingCommandOnlyKeys.isEmpty else { return [] }
-            let drained = pendingCommandOnlyKeys
-                .sorted { $0.key < $1.key }
-                .map { (macKeyCode: $0.key, modifiers: $0.value) }
-            pendingCommandOnlyKeys.removeAll()
-            return drained
-        }
-    }
-
-    /// Removes a key on `pressesEnded` / `pressesCancelled` and returns its normalized modifiers if `.keyUp` should be sent.
-    public func onPressesEndedOrCancelled(macKeyCode: UInt16) -> BeamModifiers? {
-        lock.withLock {
-            if let mods = activeHeldKeys.removeValue(forKey: macKeyCode) {
-                pendingCommandOnlyKeys.removeValue(forKey: macKeyCode)
-                return mods
-            }
-            if let mods = pendingCommandOnlyKeys.removeValue(forKey: macKeyCode) {
-                return mods
-            }
-            return nil
-        }
+    /// iPadOS may keep the end of a press to itself, for example after a shortcut of its own. The next press tells which
+    /// modifiers are really down. Returns the keys that have to be let go.
+    public mutating func releaseModifiers(notIn current: BeamModifiers) -> [UInt16] {
+        let forgotten = heldKeys.filter { key in KeyCodeMap.modifier(of: key).map { !current.contains($0) } ?? false }
+        heldKeys.subtract(forgotten)
+        return forgotten.sorted()
     }
 }
