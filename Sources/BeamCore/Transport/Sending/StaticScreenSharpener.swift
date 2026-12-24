@@ -11,12 +11,12 @@ import Foundation
 /// - Ignores tiny screen changes (e.g. blinking text cursor with `dirtyAreaRatio < 0.005`) once sharpening is complete.
 public final class StaticScreenSharpener: @unchecked Sendable {
     public struct SharpenPass: Equatable, Sendable {
-        public let passIndex: Int
+        let passIndex: Int
         public let maxFrameBytes: Int
         /// Monotonic sharpening cycle generation so stale completions from prior motion never count toward a new cycle.
-        public let generation: UInt64
+        let generation: UInt64
         /// Unique reservation token for matching `markPassEncoded` / `cancelPendingPass`.
-        public let token: UInt64
+        let token: UInt64
 
         public init(
             passIndex: Int,
@@ -32,12 +32,12 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    public let idleTriggerSeconds: TimeInterval
-    public let passIntervalSeconds: TimeInterval
-    public let maxPasses: Int
-    public let maxFrameBandwidthSeconds: Double
+    let idleTriggerSeconds: TimeInterval
+    let passIntervalSeconds: TimeInterval
+    let maxPasses: Int
+    let maxFrameBandwidthSeconds: Double
     /// Changes affecting less than 0.5% of screen area (e.g. blinking cursor) do not re-trigger full-screen sharpening.
-    public let tinyDirtyAreaThreshold: Double
+    let tinyDirtyAreaThreshold: Double
 
     private var lastMotionAt: TimeInterval? = nil
     private var needsSharpening: Bool = false
@@ -56,7 +56,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     private static let minPasses = 3
     private static let worthwhileBytes = 20_000
 
-    public var completedPassCount: Int {
+    var completedPassCount: Int {
         lock.withLock { completedPasses }
     }
 

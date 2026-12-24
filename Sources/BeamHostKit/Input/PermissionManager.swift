@@ -49,13 +49,13 @@ public final class PermissionManager: ObservableObject {
         refresh()
     }
 
-    public func openScreenRecordingSettings() {
+    func openScreenRecordingSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
     }
 
-    public func openAccessibilitySettings() {
+    func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

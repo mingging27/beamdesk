@@ -16,26 +16,26 @@ public struct BeamModifiers: OptionSet, Sendable, Hashable {
 /// to macOS Carbon/CGEvent virtual key codes (`CGKeyCode`).
 public enum KeyCodeMap {
     public static let macKeyReturn: UInt16 = 0x24
-    public static let macKeyTab: UInt16 = 0x30
-    public static let macKeySpace: UInt16 = 0x31
+    static let macKeyTab: UInt16 = 0x30
+    static let macKeySpace: UInt16 = 0x31
     public static let macKeyDelete: UInt16 = 0x33
-    public static let macKeyEscape: UInt16 = 0x35
+    static let macKeyEscape: UInt16 = 0x35
     public static let macKeyForwardDelete: UInt16 = 0x75
     public static let macKeyLeftArrow: UInt16 = 0x7B
     public static let macKeyRightArrow: UInt16 = 0x7C
     public static let macKeyDownArrow: UInt16 = 0x7D
     public static let macKeyUpArrow: UInt16 = 0x7E
-    public static let macKeyC: UInt16 = 0x08
+    static let macKeyC: UInt16 = 0x08
     public static let macKeyV: UInt16 = 0x09
-    public static let macKeyZ: UInt16 = 0x06
-    public static let macKeyW: UInt16 = 0x0D
-    public static let macKeyP: UInt16 = 0x23
-    public static let macKeyS: UInt16 = 0x01
-    public static let macKeyF: UInt16 = 0x03
-    public static let macKeyD: UInt16 = 0x02
-    public static let macKeyB: UInt16 = 0x0B
-    public static let macKeySlash: UInt16 = 0x2C
-    public static let macKeyGrave: UInt16 = 0x32
+    static let macKeyZ: UInt16 = 0x06
+    static let macKeyW: UInt16 = 0x0D
+    static let macKeyP: UInt16 = 0x23
+    static let macKeyS: UInt16 = 0x01
+    static let macKeyF: UInt16 = 0x03
+    static let macKeyD: UInt16 = 0x02
+    static let macKeyB: UInt16 = 0x0B
+    static let macKeySlash: UInt16 = 0x2C
+    static let macKeyGrave: UInt16 = 0x32
     public static let macKeyRightCommand: UInt16 = 0x36
 
     /// What a key adds to others while it is down, or nil for one that is not a modifier.

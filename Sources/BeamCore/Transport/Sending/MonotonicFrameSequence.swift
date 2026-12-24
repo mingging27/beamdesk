@@ -11,11 +11,11 @@ public final class MonotonicFrameSequence: @unchecked Sendable {
         self.counter = initial
     }
 
-    public var current: UInt32 {
+    var current: UInt32 {
         lock.withLock { counter }
     }
 
-    public func next() -> UInt32 {
+    func next() -> UInt32 {
         lock.withLock {
             counter &+= 1
             if counter == 0 { counter = 1 }

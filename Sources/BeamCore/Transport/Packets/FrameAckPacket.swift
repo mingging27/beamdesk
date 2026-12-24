@@ -17,7 +17,7 @@ public struct FrameAckFlags: OptionSet, Sendable, Equatable {
     /// Frame was superseded by a newer frame in the coalescing draw gate before drawing.
     public static let superseded = FrameAckFlags(rawValue: 1 << 3)
     /// Periodic 0.1s retransmission of the latest cumulative ACK (recovers lost final ACK quickly without skewing RTT/throughput).
-    public static let retransmit = FrameAckFlags(rawValue: 1 << 4)
+    static let retransmit = FrameAckFlags(rawValue: 1 << 4)
 }
 
 /// Compact 6-byte cumulative UDP acknowledgement sent per processed/abandoned frame (`InnerPayloadType.frameAck = 0x36`).

@@ -15,9 +15,9 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
     public static let defaultApprovalTimeoutSeconds: TimeInterval = 60.0
 
     private let lock = NSLock()
-    public let maxBytes: Int
-    public let timeoutSeconds: TimeInterval
-    public let approvalTimeoutSeconds: TimeInterval
+    let maxBytes: Int
+    let timeoutSeconds: TimeInterval
+    let approvalTimeoutSeconds: TimeInterval
     private var entries: [ObjectIdentifier: Entry] = [:]
 
     public init(
@@ -30,14 +30,14 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         self.approvalTimeoutSeconds = max(5.0, approvalTimeoutSeconds)
     }
 
-    public func register(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func register(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {
             entries[connID] = Entry(connectedAt: now)
         }
     }
 
     /// Records incoming bytes on `connID`. Returns `true` if allowed, `false` if pre-auth 4 KB ceiling was exceeded (caller MUST disconnect `connID`).
-    public func recordIncomingBytes(
+    func recordIncomingBytes(
         connID: ObjectIdentifier,
         byteCount: Int,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -62,7 +62,7 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
     }
 
     /// Called after cryptographic `AuthConfirm` verifies and Host is displaying the local Mac approval prompt.
-    public func markAwaitingUserApproval(_ connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func markAwaitingUserApproval(_ connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {
             if entries[connID] != nil {
                 entries[connID]?.awaitingUserApproval = true
@@ -73,7 +73,7 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         }
     }
 
-    public func markAuthenticated(_ connID: ObjectIdentifier) {
+    func markAuthenticated(_ connID: ObjectIdentifier) {
         lock.withLock {
             if entries[connID] != nil {
                 entries[connID]?.authenticated = true
@@ -85,14 +85,14 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         }
     }
 
-    public func remove(_ connID: ObjectIdentifier) {
+    func remove(_ connID: ObjectIdentifier) {
         lock.withLock {
             _ = entries.removeValue(forKey: connID)
         }
     }
 
     /// Returns all unauthenticated connections that exceeded either the 5s pre-auth deadline or the 60s approval deadline.
-    public func drainExpiredConnections(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ObjectIdentifier] {
+    func drainExpiredConnections(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ObjectIdentifier] {
         lock.withLock {
             var expired: [ObjectIdentifier] = []
             for (id, entry) in entries where !entry.authenticated {
@@ -132,12 +132,12 @@ public final class AuthRateLimiter: @unchecked Sendable {
         self.staleTTLSeconds = max(60.0, staleTTLSeconds)
     }
 
-    public var trackedEntryCount: Int {
+    var trackedEntryCount: Int {
         lock.withLock { records.count }
     }
 
     /// Returns remaining lockout seconds if blocked, or `nil` if allowed.
-    public func lockoutRemainingSeconds(for key: String, now: Date = Date()) -> TimeInterval? {
+    func lockoutRemainingSeconds(for key: String, now: Date = Date()) -> TimeInterval? {
         let ipKey = HostBindPolicy.extractRemoteIP(from: key)
         return lock.withLock {
             pruneStaleLocked(now: now)
@@ -149,7 +149,7 @@ public final class AuthRateLimiter: @unchecked Sendable {
 
     /// Records a failed authentication attempt and returns the new lockout duration if triggered.
     @discardableResult
-    public func recordFailure(for key: String, now: Date = Date()) -> TimeInterval? {
+    func recordFailure(for key: String, now: Date = Date()) -> TimeInterval? {
         let ipKey = HostBindPolicy.extractRemoteIP(from: key)
         return lock.withLock {
             pruneStaleLocked(now: now)
@@ -173,7 +173,7 @@ public final class AuthRateLimiter: @unchecked Sendable {
         }
     }
 
-    public func recordSuccess(for key: String) {
+    func recordSuccess(for key: String) {
         let ipKey = HostBindPolicy.extractRemoteIP(from: key)
         lock.withLock {
             _ = records.removeValue(forKey: ipKey)

@@ -15,7 +15,7 @@ public final class DroppedFrameRetryController: @unchecked Sendable {
         }
     }
 
-    public let retryIntervalSeconds: TimeInterval
+    let retryIntervalSeconds: TimeInterval
 
     private let lock = NSLock()
     private var latestCaptureEpoch: UInt64 = 0

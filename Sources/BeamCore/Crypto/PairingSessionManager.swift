@@ -4,8 +4,8 @@ import Foundation
 public struct RegisteredDevice: Codable, Identifiable, Equatable, Sendable {
     public let id: String               // clientDeviceID (UUID)
     public var name: String             // e.g. "길동의 iPad Air" (received ONLY after E2EE verification)
-    public let authKeyBase64URL: String // 256-bit CSPRNG persistent device key (base64url)
-    public let pairedAt: Date
+    let authKeyBase64URL: String // 256-bit CSPRNG persistent device key (base64url)
+    let pairedAt: Date
     public var lastConnectedAt: Date
 
     public init(
@@ -26,7 +26,7 @@ public struct RegisteredDevice: Codable, Identifiable, Equatable, Sendable {
         PairingKeyCodec.decode256BitKey(authKeyBase64URL)
     }
 
-    public static func generatePersistentKeyBase64URL() -> String {
+    static func generatePersistentKeyBase64URL() -> String {
         PairingKeyCodec.generate256BitKey().base64URL
     }
 }
@@ -34,10 +34,10 @@ public struct RegisteredDevice: Codable, Identifiable, Equatable, Sendable {
 /// Manages single-use 2-minute QR pairing sessions backed by OS CSPRNG 256-bit keys.
 public final class PairingSessionManager: @unchecked Sendable {
     public struct ActivePairing: Equatable, Sendable {
-        public let pairingID: String
-        public let keyData: Data
+        let pairingID: String
+        let keyData: Data
         public let keyBase64URL: String
-        public let createdAt: Date
+        let createdAt: Date
         public let expiresAt: Date
 
         public func remainingSeconds(at now: Date) -> TimeInterval {
@@ -81,7 +81,7 @@ public final class PairingSessionManager: @unchecked Sendable {
     }
 
     /// Peeks the active pairing session ONLY if it exists and has not expired (`now < expiresAt`).
-    public func peekActive(now: Date = Date()) -> ActivePairing? {
+    func peekActive(now: Date = Date()) -> ActivePairing? {
         lock.withLock {
             guard let cur = active else { return nil }
             if now >= cur.expiresAt {
@@ -94,7 +94,7 @@ public final class PairingSessionManager: @unchecked Sendable {
 
     /// Atomically consumes and invalidates the single-use QR session (matching `pairingID` if specified).
     /// Subsequent attempts using the same QR are guaranteed to return `nil`.
-    public func consumeSingleUse(pairingID: String? = nil, now: Date = Date()) -> ActivePairing? {
+    func consumeSingleUse(pairingID: String? = nil, now: Date = Date()) -> ActivePairing? {
         lock.withLock {
             guard let cur = active else { return nil }
             if now >= cur.expiresAt {
@@ -124,8 +124,8 @@ public enum KeychainUpsertResult: Equatable, Sendable {
 
 /// Update-first Keychain persistence helper: avoids deleting existing credentials before saving and reports OSStatus errors without leaking key bytes.
 public enum KeychainUpsertPolicy {
-    public static let successStatus: Int32 = 0           // errSecSuccess
-    public static let itemNotFoundStatus: Int32 = -25300 // errSecItemNotFound
+    static let successStatus: Int32 = 0           // errSecSuccess
+    static let itemNotFoundStatus: Int32 = -25300 // errSecItemNotFound
 
     public static func upsert(
         update: () -> Int32,
@@ -149,7 +149,7 @@ public enum KeychainUpsertPolicy {
 
 /// Removes deprecated UserDefaults credentials on startup so keys are kept solely in Keychain.
 public enum LegacyCredentialCleaner {
-    public static let legacyMacUserDefaultsKeys: [String] = [
+    static let legacyMacUserDefaultsKeys: [String] = [
         "beamdesk.host.pin",
         "beamdesk.host.trustedDevices",
         "beamdesk.host.deviceToken",
@@ -171,7 +171,7 @@ public enum HostPairingLifecycle {
         case failed(String)
     }
 
-    public static let networkChangedNotice = "네트워크가 바뀌었습니다. 다시 페어링하세요"
+    static let networkChangedNotice = "네트워크가 바뀌었습니다. 다시 페어링하세요"
 
     public static func startPairing(
         isServerRunning: () -> Bool,

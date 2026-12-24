@@ -4,7 +4,7 @@ import Foundation
 public struct CodingQualityDecision: Sendable, Equatable {
     public let targetFPS: Int
     public let targetBitrateKbps: Int
-    public let targetLongEdge: Int
+    let targetLongEdge: Int
     public let fpsChanged: Bool
     public let bitrateChanged: Bool
     public let resolutionChanged: Bool

@@ -4,7 +4,7 @@ import Foundation
 public struct MissingShards: Equatable, Sendable {
     public let frameID: UInt32
     /// Positions of data packets in the frame. Empty when nothing of the frame arrived.
-    public let dataIndexes: [UInt16]
+    let dataIndexes: [UInt16]
 
     public init(frameID: UInt32, dataIndexes: [UInt16] = []) {
         self.frameID = frameID

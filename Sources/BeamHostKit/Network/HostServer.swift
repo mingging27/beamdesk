@@ -262,7 +262,7 @@ public final class HostServer: @unchecked Sendable {
 
     /// Sends `.disconnect(reason:)` before closing TCP (waiting up to 0.3s for flush) and applies a 10s
     /// reconnect cooldown so iPad does not auto-reconnect after an explicit host disconnect or idle timeout.
-    public func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
+    func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
         let deviceID = authCoordinator.currentActiveClientID
         if recordManualCooldown {
             authCoordinator.recordManualHostDisconnect(deviceID: deviceID)

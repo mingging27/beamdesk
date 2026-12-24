@@ -108,7 +108,7 @@ public final class UDPConnectionReaper: @unchecked Sendable {
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
     }
 
-    public var trackedCount: Int {
+    var trackedCount: Int {
         lock.withLock { lastValidAt.count }
     }
 

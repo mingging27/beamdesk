@@ -81,7 +81,7 @@ public struct ClientLinkMachine: Sendable {
         case failed(String)
     }
 
-    public private(set) var currentLink: ClientLinkID = 0
+    private(set) var currentLink: ClientLinkID = 0
 
     private var phase: Phase = .idle
     private var target = ConnectTarget(directHost: "", tailscaleHost: "", port: 0)
@@ -121,7 +121,7 @@ public struct ClientLinkMachine: Sendable {
         }
     }
 
-    public mutating func handle(_ event: Event, at now: TimeInterval) -> [Action] {
+    mutating func handle(_ event: Event, at now: TimeInterval) -> [Action] {
         switch event {
         case let .start(target, network):
             let closing = closeLink()

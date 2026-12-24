@@ -11,7 +11,7 @@ public struct DecodedFrameMetadata: Sendable {
     public let reassemblyMs: Double
     public let decodeMs: Double
     public let hostTimestampUs: UInt64
-    public let frameCompletedAt: TimeInterval
+    let frameCompletedAt: TimeInterval
     public let decodedAt: TimeInterval
     public let width: Int
     public let height: Int

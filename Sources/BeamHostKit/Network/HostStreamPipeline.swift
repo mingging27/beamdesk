@@ -9,11 +9,11 @@ public final class HostStreamPipeline: @unchecked Sendable {
     private let mediaSendQueue: DispatchQueue
     private let stateLock = NSLock()
 
-    public let linkEstimator: LinkEstimator
+    let linkEstimator: LinkEstimator
     public let flowController: InFlightFrameController
     public let qualityController: CodingQualityController
-    public let orderedSendQueue: OrderedVideoSendQueue
-    public let latestFrameAnnouncer: LatestFrameAnnouncer
+    let orderedSendQueue: OrderedVideoSendQueue
+    let latestFrameAnnouncer: LatestFrameAnnouncer
     public let sharpener: StaticScreenSharpener
 
     // Accessed exclusively on `mediaSendQueue`
@@ -38,9 +38,9 @@ public final class HostStreamPipeline: @unchecked Sendable {
     public var onDrainPendingSlot: (@Sendable () -> Void)?
     public var onApplyQualityDecision: (@Sendable (CodingQualityDecision) -> Void)?
     public var onRequestRecoveryKeyframe: (@Sendable () -> Void)?
-    public var onEmitSharpeningPass: (@Sendable (StaticScreenSharpener.SharpenPass) -> Void)?
-    public var onTelemetrySample: (@Sendable (_ bytesSent: Int, _ encodeMs: Double, _ width: Int, _ height: Int) -> Void)?
-    public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
+    var onEmitSharpeningPass: (@Sendable (StaticScreenSharpener.SharpenPass) -> Void)?
+    var onTelemetrySample: (@Sendable (_ bytesSent: Int, _ encodeMs: Double, _ width: Int, _ height: Int) -> Void)?
+    var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     public init(queueLabel: String = "com.beamdesk.host.media.tx", config: StreamConfig = .codingDefault()) {
         self.mediaSendQueue = DispatchQueue(label: queueLabel, qos: .userInteractive)
@@ -82,7 +82,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
     }
 
     /// What to capture and encode with right now: the settings, within what this connection allows and can carry.
-    public var effectiveConfig: (config: StreamConfig, longEdgeOverride: Int?) {
+    var effectiveConfig: (config: StreamConfig, longEdgeOverride: Int?) {
         stateLock.withLock { qualityController.effectiveConfig(from: limitedConfigLocked) }
     }
 
@@ -90,7 +90,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         userConfig.limited(to: path, isSettled: settling.isSettled)
     }
 
-    public func syncFromUserConfig(_ config: StreamConfig) {
+    func syncFromUserConfig(_ config: StreamConfig) {
         stateLock.withLock {
             userConfig = config
             qualityController.syncFromUserConfig(limitedConfigLocked)
@@ -98,7 +98,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
     }
 
     /// Raises the quality of a connection from outside once its pings have been steady for a while.
-    public func linkPingArrived(_ ping: LinkPing, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func linkPingArrived(_ ping: LinkPing, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let raised = stateLock.withLock { () -> CodingQualityDecision? in
             guard path == .tailscale, !settling.isSettled else { return nil }
             settling.pingArrived(at: now, rtt: Double(ping.lastRTTUs) / 1_000_000)
@@ -109,7 +109,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         if let raised { onApplyQualityDecision?(raised) }
     }
 
-    public func resetForNewSession(
+    func resetForNewSession(
         config: StreamConfig,
         path: TransportPathKind = .homeWiFi,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -130,7 +130,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         }
     }
 
-    public func resetOnDisconnect() {
+    func resetOnDisconnect() {
         resetSendQueue()
         stateLock.withLock {
             latestClientLossRate1s = 0
@@ -226,7 +226,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         }
     }
 
-    public func sendAudioPacket(_ packet: AudioFramePacket) {
+    func sendAudioPacket(_ packet: AudioFramePacket) {
         sendAheadOfVideo(packet.encodeInner())
     }
 
@@ -260,7 +260,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
 
     /// Processes a cumulative UDP `FrameAckPacket`, evaluates quality via the shared `LinkEstimator`, and drains any waiting slot.
     @discardableResult
-    public func handleFrameAck(
+    func handleFrameAck(
         _ ack: FrameAckPacket,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> InFlightFrameController.AckResult {

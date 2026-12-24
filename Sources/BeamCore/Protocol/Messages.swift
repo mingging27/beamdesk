@@ -197,17 +197,17 @@ public struct StreamConfig: Codable, Equatable, Sendable {
 
 /// Partial update sent by iPad so client requests change only targeted fields without clobbering Mac-owned settings.
 public struct StreamConfigPatch: Codable, Equatable, Sendable {
-    public var displayID: UInt32?
+    var displayID: UInt32?
     public var codec: VideoCodec?
-    public var fps: Int?
-    public var resolutionPreset: ResolutionPreset?
-    public var targetBitrateKbps: Int?
-    public var adaptiveBitrate: Bool?
-    public var fecEnabled: Bool?
-    public var audioEnabled: Bool?
-    public var clipboardSyncEnabled: Bool?
-    public var showCursor: Bool?
-    public var remoteQuality: RemoteQuality?
+    var fps: Int?
+    var resolutionPreset: ResolutionPreset?
+    var targetBitrateKbps: Int?
+    var adaptiveBitrate: Bool?
+    var fecEnabled: Bool?
+    var audioEnabled: Bool?
+    var clipboardSyncEnabled: Bool?
+    var showCursor: Bool?
+    var remoteQuality: RemoteQuality?
 
     public init(
         displayID: UInt32? = nil,
@@ -454,11 +454,11 @@ public struct TrackedInputPacket: Equatable, Sendable {
         self.event = event
     }
 
-    public func encodeInner() -> Data {
+    func encodeInner() -> Data {
         Data([InnerPayloadType.inputBinary.rawValue]) + encodeBody()
     }
 
-    public func encodeBody() -> Data {
+    func encodeBody() -> Data {
         var out = Data()
         out.appendBigEndian(inputID)
         out.append(event.encode())

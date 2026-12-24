@@ -3,16 +3,16 @@ import CryptoKit
 
 /// Base64URL encoder/decoder for 256-bit cryptographic keys (32 bytes -> 43 chars, no padding).
 public enum PairingKeyCodec {
-    public static let keyByteLength = 32 // 256 bits
+    static let keyByteLength = 32 // 256 bits
 
-    public static func encodeBase64URL(_ data: Data) -> String {
+    static func encodeBase64URL(_ data: Data) -> String {
         data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
 
-    public static func decodeBase64URL(_ string: String) -> Data? {
+    static func decodeBase64URL(_ string: String) -> Data? {
         var b64 = string.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
@@ -24,7 +24,7 @@ public enum PairingKeyCodec {
     }
 
     /// Generates a cryptographically secure 256-bit random key via OS CSPRNG (`SecRandomCopyBytes`).
-    public static func generate256BitKey() -> (raw: Data, base64URL: String) {
+    static func generate256BitKey() -> (raw: Data, base64URL: String) {
         let raw = E2EESession.randomBytes(keyByteLength)
         return (raw, encodeBase64URL(raw))
     }
@@ -47,9 +47,9 @@ public struct PairingPayload: Codable, Equatable, Sendable {
     public let tailscaleHost: String?
     public let port: UInt16
     /// Ephemeral single-use 256-bit CSPRNG pairing key (base64url, 32 raw bytes). Valid for 2 minutes only.
-    public let pairingKey: String
+    let pairingKey: String
     /// Unix epoch seconds hint for UI countdown (Mac always enforces its own authoritative 120s timer).
-    public let expiresAtUnix: Int64
+    let expiresAtUnix: Int64
 
     public init(
         hostName: String,

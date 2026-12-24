@@ -32,12 +32,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         let wasAppLimited: Bool
     }
 
-    public static let maxEffectiveRTTMs: Double = 200.0
-    public static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
-    public static let alwaysAllowedMinFrames: Int = 2
+    static let maxEffectiveRTTMs: Double = 200.0
+    static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
+    static let alwaysAllowedMinFrames: Int = 2
 
     private let lock = NSLock()
-    public let linkEstimator: LinkEstimator
+    let linkEstimator: LinkEstimator
     private var targetFPS: Int
     private let ackStallTimeoutSeconds: TimeInterval
     private let recoveryKeyframeIntervalSeconds: TimeInterval
@@ -71,7 +71,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Computes `ceil(clampedBaseRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
-    public static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
+    static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
         let fps = max(1, min(StreamLimits.maxFPS, targetFPS))
         let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, baseRTTMs))
         let framesInRTT = (clampedRTT * Double(fps)) / 1_000.0

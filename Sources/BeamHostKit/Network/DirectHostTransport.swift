@@ -252,7 +252,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         }
     }
 
-    public func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {
+    func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {
         let normalized = HostBindPolicy.stripInterfaceZone(localIP)
         return lock.withLock { allowedByLocalIP[normalized] }
     }

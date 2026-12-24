@@ -12,7 +12,7 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public struct SubmitOutcome {
         public let shouldScheduleDraw: Bool
         public let supersededFrameID: UInt32?
-        public let effectiveAckedInputID: UInt32
+        let effectiveAckedInputID: UInt32
     }
 
     private let lock = NSLock()
@@ -22,7 +22,7 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
 
     public init() {}
 
-    public var isDrawScheduled: Bool {
+    var isDrawScheduled: Bool {
         lock.withLock { drawScheduled }
     }
 

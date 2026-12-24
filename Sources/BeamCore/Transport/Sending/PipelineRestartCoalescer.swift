@@ -37,13 +37,13 @@ public final class PipelineRestartCoalescer: @unchecked Sendable {
 
     /// Cancels any queued follow-up restart WITHOUT clearing `isRunning` so an actively executing restart
     /// can NEVER overlap with a newly started restart (`isRunning` is cleared ONLY when `finishPassAndShouldRepeat()` exits).
-    public func cancelPending() {
+    func cancelPending() {
         lock.withLock {
             hasPending = false
         }
     }
 
-    public var isCurrentlyRunning: Bool {
+    var isCurrentlyRunning: Bool {
         lock.withLock { isRunning }
     }
 }

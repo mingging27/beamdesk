@@ -23,9 +23,9 @@ public enum ConnectionMeasure: String, Sendable {
 public struct ConnectionReport: Codable, Equatable, Sendable {
     public struct Spread: Codable, Equatable, Sendable {
         public let count: Int
-        public let median: Double
-        public let p95: Double
-        public let max: Double
+        let median: Double
+        let p95: Double
+        let max: Double
 
         init?(_ values: [Double]) {
             guard let max = values.max() else { return nil }
@@ -41,7 +41,7 @@ public struct ConnectionReport: Codable, Equatable, Sendable {
     private var measures: [String: Spread] = [:]
     /// Counted since the app was started.
     public var totals: [String: Int] = [:]
-    public var iPadVersion = BeamBuildInfo.gitCommit
+    var iPadVersion = BeamBuildInfo.gitCommit
 
     public init(seconds: Double, measured: [ConnectionMeasure: [Double]] = [:]) {
         self.seconds = seconds
@@ -49,5 +49,5 @@ public struct ConnectionReport: Codable, Equatable, Sendable {
     }
 
     /// nil when it did not happen.
-    public subscript(measure: ConnectionMeasure) -> Spread? { measures[measure.rawValue] }
+    subscript(measure: ConnectionMeasure) -> Spread? { measures[measure.rawValue] }
 }

@@ -8,7 +8,7 @@ public struct AudioFramePacket: Sendable, Equatable {
     public let channels: UInt8
     public let payload: Data
 
-    public static let headerSize = 18
+    static let headerSize = 18
 
     public init(sequence: UInt32, timestampUs: UInt64, sampleRate: UInt32 = 48_000, channels: UInt8 = 2, payload: Data) {
         self.sequence = sequence
