@@ -32,6 +32,7 @@ public struct RemoteSessionView: View {
                 inputMode: inputMode,
                 naturalScrolling: store.naturalScrolling,
                 trackpadSensitivity: store.trackpadSensitivity,
+                pinchZoomEnabled: store.pinchZoomEnabled,
                 hapticsEnabled: store.hapticsEnabled,
                 isKeyboardLent: session.isPromptOpen,
                 activeModifiers: $activeModifiers,

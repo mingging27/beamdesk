@@ -13,6 +13,7 @@ public struct RemoteInputView: UIViewRepresentable {
     let inputMode: InputControlMode
     let naturalScrolling: Bool
     let trackpadSensitivity: Double
+    let pinchZoomEnabled: Bool
     let hapticsEnabled: Bool
     /// Another view on top is using the keyboard.
     let isKeyboardLent: Bool
@@ -27,6 +28,7 @@ public struct RemoteInputView: UIViewRepresentable {
             inputMode: inputMode,
             naturalScrolling: naturalScrolling,
             trackpadSensitivity: trackpadSensitivity,
+            pinchZoomEnabled: pinchZoomEnabled,
             hapticsEnabled: hapticsEnabled
         )
         view.onModifiersConsumed = {
@@ -53,6 +55,7 @@ public struct RemoteInputView: UIViewRepresentable {
             inputMode: inputMode,
             naturalScrolling: naturalScrolling,
             trackpadSensitivity: trackpadSensitivity,
+            pinchZoomEnabled: pinchZoomEnabled,
             hapticsEnabled: hapticsEnabled
         )
         uiView.stickyModifiers = activeModifiers
@@ -102,7 +105,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var pinchBaseZoom: CGFloat = 1.0
     private var pinchBasePanNDC: CGPoint = .zero
     private var pinchBaseLocation: CGPoint = .zero
-    private weak var pinchGestureRecognizer: UIPinchGestureRecognizer?
+    private let pinch = UIPinchGestureRecognizer()
     private var lastSingleTouchDownTimestamp: TimeInterval? = nil
     private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
 
@@ -149,7 +152,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    func configure(inputMode: InputControlMode, naturalScrolling: Bool, trackpadSensitivity: Double, hapticsEnabled: Bool) {
+    func configure(
+        inputMode: InputControlMode,
+        naturalScrolling: Bool,
+        trackpadSensitivity: Double,
+        pinchZoomEnabled: Bool,
+        hapticsEnabled: Bool
+    ) {
         if self.inputMode != inputMode {
             clickResolver.reset()
         }
@@ -157,6 +166,16 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         self.naturalScrolling = naturalScrolling
         self.trackpadSensitivity = trackpadSensitivity
         self.hapticsEnabled = hapticsEnabled
+        if pinch.isEnabled != pinchZoomEnabled {
+            pinch.isEnabled = pinchZoomEnabled
+            if !pinchZoomEnabled { resetZoom() }
+        }
+    }
+
+    private func resetZoom() {
+        session?.transformState.resetZoom()
+        session?.metalRenderer?.requestRedraw()
+        onZoomChanged?(1)
     }
 
     private func resetLocalInputState() {
@@ -205,10 +224,9 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         twoFingerScroll.maximumNumberOfTouches = 2
         twoFingerScroll.delegate = self
 
-        // 6. Pinch (Immediate Local GPU Viewport Zoom 1x..4x + Focal Pan — Zero Network Wait)
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        // 6. Pinch (Immediate Local GPU Viewport Zoom 1x..4x + Focal Pan — Zero Network Wait), if the settings allow it
+        pinch.addTarget(self, action: #selector(handlePinch(_:)))
         pinch.delegate = self
-        self.pinchGestureRecognizer = pinch
 
         // 7. 3-finger swipes (macOS Space Switch / Mission Control)
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
@@ -431,7 +449,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
         guard let session else { return }
         // While actively pinching, let `handlePinch` drive both local zoom AND local pan smoothly without fighting
-        if let pinch = pinchGestureRecognizer, pinch.state == .began || pinch.state == .changed {
+        if pinch.state == .began || pinch.state == .changed {
             lastScrollLocation = gr.location(in: self)
             return
         }

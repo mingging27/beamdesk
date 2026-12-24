@@ -24,6 +24,7 @@ public struct ClientSettingsView: View {
                         }
                         Slider(value: $store.trackpadSensitivity, in: 0.6...3.0, step: 0.1)
                     }
+                    Toggle("두 손가락을 벌려 화면 확대", isOn: $store.pinchZoomEnabled)
                     Toggle("터치/우클릭 햅틱 피드백", isOn: $store.hapticsEnabled)
                 }
 

@@ -213,6 +213,8 @@ public final class ClientSettingsStore: ObservableObject {
     @Published public var defaultInputMode: InputControlMode { didSet { UserDefaults.standard.set(defaultInputMode.rawValue, forKey: Keys.inputMode) } }
     @Published public var naturalScrolling: Bool { didSet { UserDefaults.standard.set(naturalScrolling, forKey: Keys.naturalScroll) } }
     @Published public var trackpadSensitivity: Double { didSet { UserDefaults.standard.set(trackpadSensitivity, forKey: Keys.trackpadSens) } }
+    /// Off, because a two-finger scroll easily counts as a pinch.
+    @Published public var pinchZoomEnabled: Bool { didSet { UserDefaults.standard.set(pinchZoomEnabled, forKey: Keys.pinchZoom) } }
     @Published public var hapticsEnabled: Bool { didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) } }
     @Published public var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
     @Published public var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
@@ -226,6 +228,7 @@ public final class ClientSettingsStore: ObservableObject {
         static let inputMode = "beamdesk.ipad.inputMode"
         static let naturalScroll = "beamdesk.ipad.naturalScroll"
         static let trackpadSens = "beamdesk.ipad.trackpadSens"
+        static let pinchZoom = "beamdesk.ipad.pinchZoom"
         static let haptics = "beamdesk.ipad.haptics"
         static let autoClipboard = "beamdesk.ipad.autoClipboard"
         static let showHUD = "beamdesk.ipad.showMeasurementHUD"
@@ -252,6 +255,7 @@ public final class ClientSettingsStore: ObservableObject {
         self.defaultInputMode = InputControlMode(rawValue: ud.string(forKey: Keys.inputMode) ?? "") ?? .directTouch
         self.naturalScrolling = ud.object(forKey: Keys.naturalScroll) as? Bool ?? true
         self.trackpadSensitivity = ud.object(forKey: Keys.trackpadSens) as? Double ?? 1.4
+        self.pinchZoomEnabled = ud.object(forKey: Keys.pinchZoom) as? Bool ?? false
         self.hapticsEnabled = ud.object(forKey: Keys.haptics) as? Bool ?? true
         self.autoClipboardSync = ud.object(forKey: Keys.autoClipboard) as? Bool ?? true
         self.showMeasurementHUD = ud.object(forKey: Keys.showHUD) as? Bool ?? true
