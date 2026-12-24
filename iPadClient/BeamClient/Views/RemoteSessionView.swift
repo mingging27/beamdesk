@@ -33,6 +33,7 @@ public struct RemoteSessionView: View {
                 naturalScrolling: store.naturalScrolling,
                 trackpadSensitivity: store.trackpadSensitivity,
                 hapticsEnabled: store.hapticsEnabled,
+                isKeyboardLent: session.isPromptOpen,
                 activeModifiers: $activeModifiers,
                 showSoftKeyboard: $showSoftKeyboard,
                 zoomLevel: $zoomLevel
@@ -106,7 +107,12 @@ public struct RemoteSessionView: View {
 
                 Spacer()
 
-                if showModifierBar && session.state.isConnected {
+                if session.isPromptOpen {
+                    PromptComposerView(composer: session.promptComposer) { session.isPromptOpen = false }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if showModifierBar && session.state.isConnected {
                     virtualModifierBar
                         .padding(.horizontal, 12)
                         .padding(.bottom, 10)
@@ -115,6 +121,7 @@ public struct RemoteSessionView: View {
             }
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isHUDExpanded)
             .animation(.spring(response: 0.25, dampingFraction: 0.85), value: showModifierBar)
+            .animation(.spring(response: 0.25, dampingFraction: 0.85), value: session.isPromptOpen)
 
             // 4. Metal Renderer Initialization Error Overlay (never leave a silent black screen)
             if let metalErr = session.metalRendererError {
@@ -174,7 +181,13 @@ public struct RemoteSessionView: View {
                 }
 
                 hudButton(icon: "keyboard", tint: showSoftKeyboard ? .blue : .primary) {
+                    session.isPromptOpen = false
                     showSoftKeyboard.toggle()
+                }
+
+                hudButton(icon: "square.and.pencil", tint: session.isPromptOpen ? .blue : .primary) {
+                    showSoftKeyboard = false
+                    session.isPromptOpen.toggle()
                 }
 
                 hudButton(icon: "command", tint: showModifierBar ? .blue : .primary) {

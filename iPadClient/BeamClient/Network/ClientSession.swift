@@ -38,7 +38,16 @@ public final class ClientSession: ObservableObject {
     /// Why the Mac cannot send a picture right now.
     @Published public private(set) var hostNotice: String? = nil
     @Published public private(set) var metalRendererError: String? = nil
+    /// While the prompt window is open, the keyboard writes there and not on the Mac.
+    @Published public var isPromptOpen = false
 
+    private(set) lazy var promptComposer = PromptComposer(
+        send: { [weak self] message in
+            guard let self, self.state.isConnected else { return }
+            self.connection.send(message)
+        },
+        onPasted: { [weak self] in self?.isPromptOpen = false }
+    )
     public let hudState = ClientHUDState()
     public nonisolated let transformState = ViewportTransformState()
     public let metalRenderer: MetalVideoRenderer?
@@ -157,6 +166,7 @@ public final class ClientSession: ObservableObject {
         connectAuthTask = nil
         unusedPairingKey = nil
         needsUnlockWhenActive = false
+        isPromptOpen = false
         connection.stop()
         state = .idle
         UIApplication.shared.isIdleTimerDisabled = false
@@ -369,6 +379,7 @@ public final class ClientSession: ObservableObject {
             startTelemetryTimers()
             // The system may have thrown the picture away while the app was in the background.
             metalRenderer?.requestRedraw()
+            promptComposer.connected()
         } else if wasConnected, !status.isConnected {
             stopTelemetryTimers()
             inputRoutePolicy.reset()
@@ -423,6 +434,9 @@ public final class ClientSession: ObservableObject {
             ) {
                 showClipboardNotice(notice)
             }
+
+        case let .pasteResult(id, failure):
+            promptComposer.received(answerTo: id, failure: failure)
 
         default:
             break

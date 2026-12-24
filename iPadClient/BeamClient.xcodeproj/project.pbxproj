@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* BeamClientApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* BeamClientApp.swift */; };
 		AA0000020000000000000001 /* SavedHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* SavedHost.swift */; };
+		AA0000010000000000000002 /* PromptComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000002 /* PromptComposer.swift */; };
 		AA0000030000000000000001 /* Shaders.metal in Resources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Shaders.metal */; };
 		AA0000040000000000000001 /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* MetalVideoView.swift */; };
 		AA0000060000000000000001 /* AudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* AudioDecoder.swift */; };
@@ -23,6 +24,7 @@
 		AA0000100000000000000001 /* AddHostSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000001 /* AddHostSheet.swift */; };
 		AA0000110000000000000001 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000001 /* QRScannerView.swift */; };
 		AA0000120000000000000001 /* RemoteSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000001 /* RemoteSessionView.swift */; };
+		AA0000020000000000000002 /* PromptComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000002 /* PromptComposerView.swift */; };
 		AA0000130000000000000001 /* ClientSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000001 /* ClientSettingsView.swift */; };
 		AA0000200000000000000001 /* BeamCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000010000000000000001 /* BeamCore */; };
 		AA0000210000000000000001 /* BeamMedia in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000030000000000000001 /* BeamMedia */; };
@@ -32,6 +34,7 @@
 		BB0000000000000000000001 /* BeamDesk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BeamDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000010000000000000001 /* BeamClientApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeamClientApp.swift; sourceTree = "<group>"; };
 		BB0000020000000000000001 /* SavedHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedHost.swift; sourceTree = "<group>"; };
+		BB0000010000000000000002 /* PromptComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptComposer.swift; sourceTree = "<group>"; };
 		BB0000030000000000000001 /* Shaders.metal */ = {isa = PBXFileReference; explicitFileType = text; path = Shaders.metal; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* AudioDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDecoder.swift; sourceTree = "<group>"; };
@@ -41,6 +44,7 @@
 		BB0000100000000000000001 /* AddHostSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddHostSheet.swift; sourceTree = "<group>"; };
 		BB0000110000000000000001 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		BB0000120000000000000001 /* RemoteSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSessionView.swift; sourceTree = "<group>"; };
+		BB0000020000000000000002 /* PromptComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptComposerView.swift; sourceTree = "<group>"; };
 		BB0000130000000000000001 /* ClientSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSettingsView.swift; sourceTree = "<group>"; };
 		BB0000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000150000000000000001 /* DirectClientTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectClientTransport.swift; sourceTree = "<group>"; };
@@ -97,6 +101,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000020000000000000001 /* SavedHost.swift */,
+				BB0000010000000000000002 /* PromptComposer.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -139,6 +144,7 @@
 				BB0000100000000000000001 /* AddHostSheet.swift */,
 				BB0000110000000000000001 /* QRScannerView.swift */,
 				BB0000120000000000000001 /* RemoteSessionView.swift */,
+				BB0000020000000000000002 /* PromptComposerView.swift */,
 				BB0000130000000000000001 /* ClientSettingsView.swift */,
 			);
 			path = Views;
@@ -242,6 +248,7 @@
 			files = (
 				AA0000010000000000000001 /* BeamClientApp.swift in Sources */,
 				AA0000020000000000000001 /* SavedHost.swift in Sources */,
+				AA0000010000000000000002 /* PromptComposer.swift in Sources */,
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
 				AA0000060000000000000001 /* AudioDecoder.swift in Sources */,
 				AA0000070000000000000001 /* ClientSession.swift in Sources */,
@@ -255,6 +262,7 @@
 				AA0000100000000000000001 /* AddHostSheet.swift in Sources */,
 				AA0000110000000000000001 /* QRScannerView.swift in Sources */,
 				AA0000120000000000000001 /* RemoteSessionView.swift in Sources */,
+				AA0000020000000000000002 /* PromptComposerView.swift in Sources */,
 				AA0000130000000000000001 /* ClientSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

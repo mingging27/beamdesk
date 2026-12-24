@@ -14,6 +14,8 @@ public struct RemoteInputView: UIViewRepresentable {
     let naturalScrolling: Bool
     let trackpadSensitivity: Double
     let hapticsEnabled: Bool
+    /// Another view on top is using the keyboard.
+    let isKeyboardLent: Bool
     @Binding var activeModifiers: BeamModifiers
     @Binding var showSoftKeyboard: Bool
     @Binding var zoomLevel: CGFloat
@@ -54,6 +56,7 @@ public struct RemoteInputView: UIViewRepresentable {
             hapticsEnabled: hapticsEnabled
         )
         uiView.stickyModifiers = activeModifiers
+        uiView.isKeyboardLent = isKeyboardLent
         uiView.setSoftKeyboardVisible(showSoftKeyboard)
     }
 }
@@ -64,6 +67,13 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     var onModifiersConsumed: (() -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onSoftKeyboardDismissed: (() -> Void)?
+    var isKeyboardLent = false {
+        didSet {
+            guard oldValue, !isKeyboardLent else { return }
+            // By then the view that used the keyboard is gone.
+            DispatchQueue.main.async { [weak self] in self?.takeKeyboard() }
+        }
+    }
 
     private var inputMode: InputControlMode = .directTouch
     private var naturalScrolling: Bool = true
@@ -272,8 +282,12 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Touch & Pointer Gesture Handlers
 
+    private func takeKeyboard() {
+        if !isKeyboardLent, !imeTextField.isFirstResponder { becomeFirstResponder() }
+    }
+
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
-        if !imeTextField.isFirstResponder { becomeFirstResponder() }
+        takeKeyboard()
         guard let session else { return }
         let loc = gr.location(in: self)
         let touchDownAt = lastSingleTouchDownTimestamp
@@ -537,7 +551,7 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleIndirectPrimaryClick(_ gr: UITapGestureRecognizer) {
-        if !imeTextField.isFirstResponder { becomeFirstResponder() }
+        takeKeyboard()
         guard let session else { return }
         let loc = gr.location(in: self)
         guard let pt = normalizedPoint(for: loc) else { return }
