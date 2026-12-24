@@ -43,7 +43,7 @@ public struct DecodedFrameMetadata: Sendable {
 
 /// Ultra-low-latency hardware HEVC / H.264 decoder using iPad VideoToolbox Media Engine.
 /// Decodes directly into zero-copy `IOSurface`-backed NV12 `CVPixelBuffer`s for Metal rendering.
-/// Enforces a bounded decode queue (> 3 pending frames flushes and requests keyframe) and reports all decode errors.
+/// Decodes every frame in order, because each one refers to the one before, and reports all decode errors.
 public final class VideoDecoder: @unchecked Sendable {
     public typealias DecodedFrameHandler = @Sendable (CVPixelBuffer, DecodedFrameMetadata) -> Void
     public typealias DecodeAbortHandler = @Sendable (_ abandonedFrameIDs: [UInt32], _ flags: FrameAckFlags, _ shouldRequestKeyframe: Bool) -> Void
@@ -55,7 +55,7 @@ public final class VideoDecoder: @unchecked Sendable {
     }
 
     private let decodeQueue = DispatchQueue(label: "com.beamdesk.ipad.videodecode", qos: .userInteractive)
-    private let queueGate = DecodeQueueGate<PendingDecodeFrame>(maxPendingFrames: 3)
+    private let queueGate = DecodeQueueGate<PendingDecodeFrame>()
     private let handlerLock = NSLock()
 
     private var session: VTDecompressionSession?

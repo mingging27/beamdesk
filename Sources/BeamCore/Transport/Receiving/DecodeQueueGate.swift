@@ -1,7 +1,12 @@
 import Foundation
 
 /// Bounded FIFO decode queue gate for iPad `VideoDecoder`.
-/// When pending frames exceed `maxPendingFrames` (3):
+///
+/// After a stall of the link, all frames that were on their way arrive at once: up to 14, the most that
+/// `InFlightFrameController` allows. The decoder is through with them in 0.1 s (7 ms each), while a new keyframe would
+/// take 0.4 s and look blurred at first. So the limit is only there for a decoder that has stopped working.
+///
+/// When pending frames exceed `maxPendingFrames`:
 /// - If the queue contains a keyframe at index > 0, drops only frames before the most recent keyframe
 ///   and keeps that keyframe plus all trailing frames (avoiding an unnecessary keyframe request).
 /// - Otherwise flushes the entire queue and signals a keyframe request.
@@ -24,7 +29,7 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
     private var drainScheduled: Bool = false
     private var awaitingKeyframe: Bool = false
 
-    public init(maxPendingFrames: Int = 3) {
+    public init(maxPendingFrames: Int = 16) {
         self.maxPendingFrames = max(1, maxPendingFrames)
     }
 

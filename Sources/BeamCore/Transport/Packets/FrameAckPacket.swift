@@ -10,7 +10,7 @@ public struct FrameAckFlags: OptionSet, Sendable, Equatable {
 
     /// Frame was abandoned (e.g., reassembler drop, decode flush, or decode error) rather than presented.
     public static let abandoned = FrameAckFlags(rawValue: 1 << 0)
-    /// Client decode queue exceeded 3 frames and was flushed.
+    /// Client decode queue was full and was flushed.
     public static let decodeQueueOverflow = FrameAckFlags(rawValue: 1 << 1)
     /// Client hardware decoder reported an error on this frame.
     public static let decodeError = FrameAckFlags(rawValue: 1 << 2)
