@@ -179,7 +179,6 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
                 let accepted = hooks.flowController.didSubmitFrame(
                     frameID: frame.frameID,
                     wireBytes: frame.payload.count,
-                    fromPendingEncode: true,
                     isRecoveryKeyframe: output.isRecoveryKeyframe,
                     generation: newGen,
                     now: now

@@ -243,15 +243,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    /// Records that a frame was produced/submitted and will be transmitted over UDP.
-    /// Pass `fromPendingEncode: true` when transitioning a frame that was counted via `didBeginEncoding()`.
-    /// If `generation` is provided and does not match `currentPipelineGeneration`, the stale callback is ignored cleanly.
+    /// The frame that was counted by `didBeginEncoding()` is encoded and will now be sent.
+    /// Ignores callbacks from a stale pipeline generation.
     @discardableResult
     public func didSubmitFrame(
         frameID: UInt32,
         wireBytes: Int = 0,
-        fromPendingSlot: Bool = false,
-        fromPendingEncode: Bool = false,
         isRecoveryKeyframe: Bool = false,
         generation: UInt64? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -261,9 +258,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             if let gen = generation, gen != activePipelineGeneration {
                 return false
             }
-            if fromPendingEncode {
-                pendingEncodeCount = max(0, pendingEncodeCount - 1)
-            }
+            pendingEncodeCount = max(0, pendingEncodeCount - 1)
             let effectiveBytes = wireBytes > 0 ? wireBytes : lastKnownFrameBytes
             if wireBytes > 0 {
                 lastKnownFrameBytes = wireBytes
@@ -282,9 +277,6 @@ public final class InFlightFrameController: @unchecked Sendable {
             )
             if frameID > highestSentFrameID {
                 highestSentFrameID = frameID
-            }
-            if fromPendingSlot {
-                hasPendingFrame = false
             }
             if isRecoveryKeyframe {
                 lastRecoveryKeyframeAt = now

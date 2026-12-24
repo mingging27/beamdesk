@@ -356,7 +356,7 @@ final class TypingSimulation {
             result.keyframes += 1
             sendQueue.reservePendingKeyframe()
         }
-        flow.didSubmitFrame(frameID: frameNumber, wireBytes: bytes, fromPendingEncode: true, now: now)
+        flow.didSubmitFrame(frameID: frameNumber, wireBytes: bytes, now: now)
         let frame = EncodedVideoFrame(
             frameID: frameNumber,
             timestampUs: UInt64(now * 1_000_000),

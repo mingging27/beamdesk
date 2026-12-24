@@ -125,7 +125,8 @@ final class SendOrderTests: XCTestCase {
                     wireTotal += sz
                     prepared.append((outer, sz))
                 }
-                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, now: t)
+                flow.didBeginEncoding(fromPendingSlot: fromPending)
+                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, now: t)
                 let pacingBps = flow.pacingBandwidthBytesPerSec(
                     isCongested: qc.isCurrentlyCongested,
                     fallbackKbps: qc.currentBitrateKbps,
