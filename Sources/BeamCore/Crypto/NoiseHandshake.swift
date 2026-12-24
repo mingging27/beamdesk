@@ -27,19 +27,19 @@ struct NoiseHandshake {
         cipherKey = SymmetricKey(data: keys[2])
     }
 
-    /// The iPad's first message. The app has nothing to put into it yet.
+    /// The iPad's first message.
     mutating func hello(payload: Data = Data()) throws -> Data {
         writeEphemeral() + (try seal(payload))
     }
 
-    /// The Mac's answer, or an error when the first message was not made with the same key.
-    mutating func answer(_ hello: Data, payload: Data = Data()) throws -> (message: Data, session: E2EESession) {
+    /// The Mac's answer and what was in the first message, or an error when that was not made with the same key.
+    mutating func answer(_ hello: Data, payload: Data = Data()) throws -> (message: Data, session: E2EESession, received: Data) {
         let theirs = try readEphemeral(of: hello)
-        _ = try open(hello.dropFirst(Self.keyLength))
+        let received = try open(hello.dropFirst(Self.keyLength))
         var message = writeEphemeral()
         try mixSharedSecret(with: theirs)
         message += try seal(payload)
-        return (message, session(role: .host))
+        return (message, session(role: .host), received)
     }
 
     /// The iPad reads the answer. An error means that whoever sent it does not have the key.
@@ -52,8 +52,6 @@ struct NoiseHandshake {
     // MARK: - Tokens
 
     private static let keyLength = 32
-    /// Of both messages, as long as they carry no payload.
-    static let messageLength = keyLength + 16
 
     private mutating func writeEphemeral() -> Data {
         let mine = ephemeral.publicKey.rawRepresentation
@@ -100,11 +98,10 @@ struct NoiseHandshake {
     /// Noise makes two keys at the end, one for each direction. Two more from the same source are for the datagrams.
     private func session(role: E2EESession.Role) -> E2EESession {
         let keys = Self.derive(4, from: Data(), chainingKey: chainingKey).map { SymmetricKey(data: $0) }
-        let number = (hash.readBigEndianUInt32(at: 0) ?? 0) % 1_000_000
         return E2EESession(
             role: role,
             keys: .init(controlToMac: keys[0], controlToIPad: keys[1], mediaToMac: keys[2], mediaToIPad: keys[3]),
-            pairingNumber: String(format: "%03d %03d", number / 1_000, number % 1_000)
+            loginHash: hash
         )
     }
 

@@ -346,9 +346,9 @@ final class SessionLifecycleTests: XCTestCase {
         let connID = ObjectIdentifier(conn)
         host.onTCPConnected(connID: connID, from: "192.168.35.40")
         client.configureCredentials(authKeyData: qr.keyData)
-        guard let hello = client.beginHandshake(),
+        guard let hello = client.beginHandshake(introducing: DeviceIntroduction(id: "ipad-s6", name: "iPad")),
               case let .sendServerHello(answer) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.70", connID: connID),
-              client.handleServerHello(answer, introducing: DeviceIntroduction(id: "ipad-s6", name: "iPad")) else {
+              client.handleServerHello(answer) else {
             return XCTFail("Expected pairing handshake to succeed")
         }
         let granted = PairingKeyCodec.generate256BitKey()

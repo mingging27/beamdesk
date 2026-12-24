@@ -234,6 +234,43 @@ final class AttackSurfaceTests: XCTestCase {
         await rig.tearDown()
     }
 
+    /// Somebody who has a picture of the QR code could also sit in the middle, log in on both sides, and try out keys until both
+    /// screens show the same number. So it also depends on something that the iPad has to settle on before it sees the answer,
+    /// and that nobody else sees until it is too late.
+    func testNobodyInTheMiddleCanMakeTheNumbersMatch() throws {
+        let host = HostAuthCoordinator()
+        var iPad = NoiseHandshake(presharedKey: host.pairingManager.beginPairing().keyData)
+        let promised = try JSONEncoder().encode(DeviceIntroduction(id: "ipad", name: "iPad"))
+        let another = try JSONEncoder().encode(DeviceIntroduction(id: "ipad", name: "iPad"))
+        let connection = Socket(), connID = ObjectIdentifier(connection)
+        host.onTCPConnected(connID: connID, from: "192.168.35.66")
+        guard case let .sendServerHello(answer) = host.handleClientHello(
+            try iPad.hello(payload: DeviceIntroduction.commitment(to: promised)), pathKind: .homeWiFi, remoteKey: "192.168.35.66", connID: connID
+        ) else { return XCTFail("Expected an answer") }
+        let session = try iPad.finish(answer)
+        XCTAssertNotEqual(session.pairingNumber(with: promised), session.pairingNumber(with: another))
+        guard case .reject = host.verifyAuthConfirm(try session.encryptControl(another), connID: connID) else {
+            return XCTFail("첫 메시지에서 정한 것과 다른 소개는 받지 않습니다.")
+        }
+    }
+
+    /// Whoever has the QR code sees another number with every login. He may not wait for one that fits.
+    func testAQRCodeIsOnlyGoodForAFewLogins() throws {
+        let host = HostAuthCoordinator()
+        func canLogIn(with key: Data) throws -> Bool {
+            var iPad = SteppingIPad(key: key)
+            let connection = Socket()
+            guard case .sendServerHello = host.handleClientHello(
+                try iPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.35.66", connID: ObjectIdentifier(connection)
+            ) else { return false }
+            return true
+        }
+        let first = host.pairingManager.beginPairing().keyData
+        for _ in 0..<10 { XCTAssertTrue(try canLogIn(with: first)) }
+        XCTAssertFalse(try canLogIn(with: first))
+        XCTAssertTrue(try canLogIn(with: host.pairingManager.beginPairing().keyData), "새 QR은 다시 됩니다.")
+    }
+
     /// The name could otherwise make up a second line that looks as if the Mac had written it.
     @MainActor
     func testTheNameOfANewIPadStaysOnOneLine() async throws {

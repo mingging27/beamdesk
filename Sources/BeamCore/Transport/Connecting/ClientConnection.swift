@@ -17,7 +17,7 @@ public final class ClientConnection {
     public var onDeviceKeyGranted: ((Data) -> Void)?
 
     /// While the Mac asks whether to let this iPad in, both show this number.
-    public var pairingNumber: String? { secureSession.currentSession?.pairingNumber }
+    public var pairingNumber: String? { secureSession.pairingNumber }
 
     private let unlockPolicy: BiometricUnlockPolicy
     private let deviceName: String
@@ -150,7 +150,7 @@ public final class ClientConnection {
         case .beginHandshake:
             inputSender.reset()
             onSessionReset?()
-            secureSession.beginHandshake()
+            secureSession.beginHandshake(introducing: DeviceIntroduction(id: clientDeviceID, name: deviceName))
         case let .startUDP(route):
             probeNonce = .random(in: 1 ... .max)
             transport.startUDP(address: route.address, port: route.port)
@@ -221,7 +221,7 @@ public final class ClientConnection {
         switch packet.type {
         case .serverHello:
             guard secureSession.currentPhase == .awaitingServerHello else { return }
-            if secureSession.handleServerHello(packet.payload, introducing: DeviceIntroduction(id: clientDeviceID, name: deviceName)) {
+            if secureSession.handleServerHello(packet.payload) {
                 handle(.hostProved(link))
             } else {
                 handle(.routeFailed(link, .notOurMac("이 맥의 키를 모르는 기기가 대신 답했습니다.")))

@@ -46,10 +46,14 @@ public final class PairingSessionManager: @unchecked Sendable {
     }
 
     public static let defaultTTLSeconds: TimeInterval = 120.0 // Strictly 2 minutes
+    /// Whoever has the QR code sees another number with every login (`E2EESession.pairingNumber`), and must not get to wait for
+    /// one that fits. The owner needs one login, or a few when the network is bad.
+    private static let mostLogins = 10
 
     private let lock = NSLock()
     private let ttlSeconds: TimeInterval
     private var active: ActivePairing?
+    private var loginsLeft = 0
 
     public init(ttlSeconds: TimeInterval = PairingSessionManager.defaultTTLSeconds) {
         self.ttlSeconds = max(10.0, ttlSeconds)
@@ -69,6 +73,7 @@ public final class PairingSessionManager: @unchecked Sendable {
         )
         lock.withLock {
             active = session
+            loginsLeft = Self.mostLogins
         }
         return session
     }
@@ -89,6 +94,15 @@ public final class PairingSessionManager: @unchecked Sendable {
                 return nil
             }
             return cur
+        }
+    }
+
+    /// Call for everybody who begins to log in with the QR code. Returns `false` when there were too many.
+    func countLogin(pairingID: String) -> Bool {
+        lock.withLock {
+            guard active?.pairingID == pairingID, loginsLeft > 0 else { return false }
+            loginsLeft -= 1
+            return true
         }
     }
 

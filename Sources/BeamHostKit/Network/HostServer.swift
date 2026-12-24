@@ -283,7 +283,7 @@ public final class HostServer: @unchecked Sendable {
                 let approved = await self.delegate?.hostServerRequestManualApproval(of: .init(
                     connectionID: verified.connID,
                     deviceName: verified.clientDeviceName,
-                    number: verified.session.pairingNumber
+                    number: verified.pairingNumber
                 )) ?? false
                 await self.finalizeAuthenticatedConnection(verified, approved: approved)
             }

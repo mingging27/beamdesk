@@ -22,6 +22,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         public let address: String
         let key: LoginKey
         public let session: E2EESession
+        /// The iPad shows the same one while it is pairing.
+        public let pairingNumber: String
     }
 
     /// Whoever is rejected is told why and disconnected.
@@ -65,6 +67,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         let address: String
         let key: LoginKey
         let session: E2EESession
+        /// To what the iPad will say about itself.
+        let commitment: Data
     }
 
     private let lock = NSLock()
@@ -186,11 +190,12 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         }
         for (key, secret) in acceptedKeys(at: nowDate) {
             var handshake = NoiseHandshake(presharedKey: secret)
-            guard let (answer, session) = try? handshake.answer(hello) else { continue }
+            guard let (answer, session, commitment) = try? handshake.answer(hello) else { continue }
+            if case let .pairing(id) = key, !pairingManager.countLogin(pairingID: id) { return .reject(.unknownKey) }
             return lock.withLock {
                 if case .registered = key, let noReconnectBefore, nowDate < noReconnectBefore { return .reject(.endedOnMac) }
                 liveTCPConnIDs.insert(connID)
-                pendingLogins[connID] = PendingLogin(pathKind: pathKind, address: address, key: key, session: session)
+                pendingLogins[connID] = PendingLogin(pathKind: pathKind, address: address, key: key, session: session, commitment: commitment)
                 return .sendServerHello(answer)
             }
         }
@@ -217,8 +222,9 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> AuthConfirmOutcome {
         guard let pending = lock.withLock({ pendingLogins.removeValue(forKey: connID) }) else { return .reject(.failed) }
-        guard let plaintext = try? pending.session.decryptControl(confirm),
-              let device = try? JSONDecoder().decode(DeviceIntroduction.self, from: plaintext) else {
+        guard let introduction = try? pending.session.decryptControl(confirm),
+              DeviceIntroduction.commitment(to: introduction) == pending.commitment,
+              let device = try? JSONDecoder().decode(DeviceIntroduction.self, from: introduction) else {
             return .reject(refusalOfUnknownKey(from: pending.address, at: nowDate))
         }
         let verified = VerifiedPendingSession(
@@ -228,7 +234,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             clientDeviceID: device.id,
             address: pending.address,
             key: pending.key,
-            session: pending.session
+            session: pending.session,
+            pairingNumber: pending.session.pairingNumber(with: introduction)
         )
         switch pending.key {
         case .registered:

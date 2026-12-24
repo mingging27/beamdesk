@@ -447,9 +447,9 @@ final class PersonalSecurityTests: XCTestCase {
         ]
         for makeAnswer in answers {
             transport.resetRecorded()
-            let hello = try XCTUnwrap(client.beginHandshake())
+            let hello = try XCTUnwrap(client.beginHandshake(introducing: owner))
             assertNothingCanBeSent()
-            XCTAssertFalse(client.handleServerHello(try makeAnswer(hello), introducing: owner), "키를 모르는 상대의 답은 거절되어야 합니다.")
+            XCTAssertFalse(client.handleServerHello(try makeAnswer(hello)), "키를 모르는 상대의 답은 거절되어야 합니다.")
             assertNothingCanBeSent()
             XCTAssertNil(client.currentSession)
             XCTAssertEqual(transport.disconnectCallCount, 1, "가짜 맥이면 즉시 연결을 끊어야 합니다.")
@@ -462,11 +462,11 @@ final class PersonalSecurityTests: XCTestCase {
         transport.resetRecorded()
         let connection = DummyConn(), connID = ObjectIdentifier(connection)
         guard case let .sendServerHello(answer) = realMac.handleClientHello(
-            try XCTUnwrap(client.beginHandshake()), pathKind: .tailscale, remoteKey: "100.64.0.10", connID: connID
+            try XCTUnwrap(client.beginHandshake(introducing: owner)), pathKind: .tailscale, remoteKey: "100.64.0.10", connID: connID
         ) else { return XCTFail("Expected an answer") }
-        XCTAssertTrue(client.handleServerHello(answer, introducing: owner), "보존된 키로 진짜 맥에 로그인할 수 있어야 합니다.")
+        XCTAssertTrue(client.handleServerHello(answer), "보존된 키로 진짜 맥에 로그인할 수 있어야 합니다.")
         assertNothingCanBeSent()
-        XCTAssertFalse(client.handleServerHello(answer, introducing: owner), "두 번째 답은 받지 않습니다.")
+        XCTAssertFalse(client.handleServerHello(answer), "두 번째 답은 받지 않습니다.")
     }
 
     func testInputGoesOutOnceTheMacHasAccepted() throws {
@@ -475,8 +475,9 @@ final class PersonalSecurityTests: XCTestCase {
         let client = ClientSecureSessionController(transport: transport, keyStore: MemoryKeyStore())
         client.configureCredentials(authKeyData: key.raw)
         var mac = NoiseHandshake(presharedKey: key.raw)
-        let (answer, macSession) = try mac.answer(try XCTUnwrap(client.beginHandshake()))
-        XCTAssertTrue(client.handleServerHello(answer, introducing: DeviceIntroduction(id: "ipad-owner", name: "Owner iPad")))
+        let hello = try XCTUnwrap(client.beginHandshake(introducing: DeviceIntroduction(id: "ipad-owner", name: "Owner iPad")))
+        let (answer, macSession, _) = try mac.answer(hello)
+        XCTAssertTrue(client.handleServerHello(answer))
         client.confirmHostInfoAuthenticated(hostID: UUID(), grantedDeviceKey: nil)
         XCTAssertTrue(client.sendControl(Data("하나".utf8)))
         XCTAssertTrue(client.sendControl(Data("둘".utf8)))
@@ -519,16 +520,16 @@ final class PersonalSecurityTests: XCTestCase {
     /// Not a single bit of the login may be changed on the way.
     func testEveryBitOfTheLoginCounts() throws {
         let key = PairingKeyCodec.generate256BitKey()
-        for index in 0..<NoiseHandshake.messageLength {
+        for index in 0..<80 {
             var iPad = SteppingIPad(key: key.raw), mac = NoiseHandshake(presharedKey: key.raw)
-            var hello = try iPad.hello()
-            let answer = try mac.answer(hello).message
+            var hello = try iPad.hello(), answer = try mac.answer(hello).message
+            XCTAssertEqual([hello.count, answer.count], [80, 48])
             hello[index] ^= UInt8(1 << (index % 8))
             var again = NoiseHandshake(presharedKey: key.raw)
             XCTAssertThrowsError(try again.answer(hello), "첫 메시지의 바이트 \(index)")
-            var changed = answer
-            changed[index] ^= UInt8(1 << (index % 8))
-            XCTAssertThrowsError(try iPad.confirm(changed), "답의 바이트 \(index)")
+            guard index < answer.count else { continue }
+            answer[index] ^= UInt8(1 << (index % 8))
+            XCTAssertThrowsError(try iPad.confirm(answer), "답의 바이트 \(index)")
         }
     }
 

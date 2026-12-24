@@ -14,7 +14,8 @@ final class NoiseHandshakeTests: XCTestCase {
 
         let hello = try iPad.hello(payload: Data("Ludwig von Mises".utf8))
         XCTAssertEqual(hello, hex("ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79447c37a89fc17813788d30df2d59501d6066f5f8aecc3406bbd9829f2d24a531b1"))
-        let (answer, macSession) = try mac.answer(hello, payload: Data("Murray Rothbard".utf8))
+        let (answer, macSession, received) = try mac.answer(hello, payload: Data("Murray Rothbard".utf8))
+        XCTAssertEqual(received, Data("Ludwig von Mises".utf8))
         XCTAssertEqual(answer, hex("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f1448088432f29d79368ef9de4e1ae7a362fb05bf0ad668e026bf5714554497b3a720461"))
         let iPadSession = try iPad.finish(answer)
         XCTAssertEqual(iPad.hash, hex("9f3b1f9afd7767767b5b9d1069844a6154fdbdcc36dfb3e31c0fffc5c973d530"))

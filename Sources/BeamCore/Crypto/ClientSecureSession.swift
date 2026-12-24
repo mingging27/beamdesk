@@ -28,6 +28,8 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     private var phase: Phase = .idle
     private var activeAuthKeyData: Data?
     private var handshake: NoiseHandshake?
+    /// Settled with the first message, and sent after the Mac's answer.
+    private var introduction = Data()
     private var e2eeSession: E2EESession?
     private var keySaveErrorMessage: String?
 
@@ -39,6 +41,8 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     var currentPhase: Phase { lock.withLock { phase } }
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated } }
+    /// While the Mac asks whether to let this iPad in, both show this number.
+    var pairingNumber: String? { lock.withLock { e2eeSession?.pairingNumber(with: introduction) } }
     public var lastKeySaveError: String? { lock.withLock { keySaveErrorMessage } }
 
     // MARK: - Login
@@ -54,11 +58,13 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     /// Sends the first message of the login. Does nothing without a key.
     @discardableResult
-    func beginHandshake() -> Data? {
+    func beginHandshake(introducing device: DeviceIntroduction) -> Data? {
         let hello = lock.withLock { () -> Data? in
             guard var handshake = activeAuthKeyData.map({ NoiseHandshake(presharedKey: $0) }),
-                  let hello = try? handshake.hello() else { return nil }
+                  let introduction = try? JSONEncoder().encode(device),
+                  let hello = try? handshake.hello(payload: DeviceIntroduction.commitment(to: introduction)) else { return nil }
             self.handshake = handshake
+            self.introduction = introduction
             e2eeSession = nil
             phase = .awaitingServerHello
             return hello
@@ -69,12 +75,12 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     }
 
     /// Returns `false`, with the connection closed, when whoever answered does not have the key.
-    func handleServerHello(_ answer: Data, introducing device: DeviceIntroduction) -> Bool {
+    func handleServerHello(_ answer: Data) -> Bool {
         let confirm = lock.withLock { () -> Data? in
             guard phase == .awaitingServerHello, var handshake else { return nil }
             self.handshake = nil
             guard let session = try? handshake.finish(answer),
-                  let confirm = try? session.encryptControl(JSONEncoder().encode(device)) else { return nil }
+                  let confirm = try? session.encryptControl(introduction) else { return nil }
             e2eeSession = session
             phase = .awaitingHostInfo
             return confirm

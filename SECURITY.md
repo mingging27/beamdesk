@@ -19,15 +19,20 @@ BeamDesk는 맥의 화면을 밖으로 보내고, 밖에서 온 입력을 맥에
 [Noise 프로토콜](https://noiseprotocol.org)의 `Noise_NNpsk0_25519_AESGCM_SHA256`을 그대로 씁니다. WireGuard(그래서 Tailscale도)가 쓰는 것과 같은 틀입니다. 직접 만든 절차가 아니라서 이미 분석된 결과를 믿을 수 있고, 공개된 시험 값과 한 바이트까지 같은지 테스트로 확인합니다.
 
 ```
-iPad → 맥   psk, e        키를 가졌다는 증명. 듣는 사람에게는 아무것도 알려 주지 않음 (48바이트)
+iPad → 맥   psk, e        키를 가졌다는 증명과, 뒤에 할 자기소개의 해시 (80바이트). 듣는 사람은 아무것도 알 수 없음
 맥 → iPad   e, ee         맥도 같은 키를 가졌다는 증명 (48바이트)
-iPad → 맥   기기 이름     여기부터 전부 암호화
+iPad → 맥   자기소개      기기 이름, ID, 무작위 값. 여기부터 전부 암호화
 맥 → iPad   맥 이름, 화면 목록 …
 ```
 
 - `psk`는 256비트 무작위 키입니다. 처음에는 QR 코드에 든 1회용 키(2분)를, 그다음부터는 맥이 암호화해서 건네준 등록 키를 씁니다.
 - `e`는 접속할 때마다 새로 만드는 X25519 키입니다. 나중에 등록 키가 새어 나가도 전에 녹화한 패킷은 풀 수 없습니다.
 - 맥은 등록 키나 화면에 떠 있는 QR의 키로 만든 첫 메시지에만 답합니다. 나머지는 "모르는 키"라는 번호만 받고 끊깁니다.
+
+**페어링할 때의 숫자 6자리.** QR을 찍어 간 사람은 키를 가진 셈이라, iPad와 맥 사이에 앉아 양쪽에 따로 로그인하고 내용을 넘겨줄 수도 있습니다. 그래서 두 화면에 그 로그인에서 오간 모든 것으로 계산한 숫자를 보여 줍니다. 로그인이 두 개면 숫자도 다릅니다. 남은 길은 숫자가 같아질 때까지 키를 바꿔 보는 것인데, 이것도 막습니다.
+
+- iPad는 첫 메시지에 자기소개의 해시만 넣고, 맥의 답을 받은 뒤에야 내용을 보냅니다(커밋먼트). 맥인 척하는 쪽은 숫자가 무엇이 될지 모르는 채로 키를 정해야 하고, iPad인 척하는 쪽은 한번 정한 것을 바꿀 수 없습니다.
+- QR 하나로는 로그인을 열 번까지만 시작할 수 있습니다. 그래서 우연히 맞을 확률은 10만 번에 한 번입니다.
 
 로그인한 뒤에는 방향과 통로마다 다른 키로 AES-256-GCM 암호화를 합니다. TCP(제어, 클릭, 키)는 양쪽이 메시지를 세고, UDP(영상, 입력)는 패킷마다 번호를 붙입니다.
 
@@ -48,7 +53,7 @@ iPad → 맥   기기 이름     여기부터 전부 암호화
 | 연결을 잔뜩 열어 맥을 막기 | 로그인 전에는 4KB, 5초, 한 주소에 4개, 모두 16개까지. UDP는 32개까지 | `ConnectionGuards`, `UDPConnectionReaper` | `testStrangersCannotUseUpTheMacsSockets`, `testDatagramsFromManyPortsCannotUseUpTheMacsSockets` |
 | 이상한 패킷으로 앱 죽이기 | 모든 해석 코드를 망가진 패킷으로 시험 | `WireProtocol`, `Packets/` | `GarbageTests` |
 | 계속 접속해서 기록 밀어내기 | 되풀이되는 줄은 횟수만 늘림. 누가 시도했는지 주소를 남김 | `ActivityLog` | `testKnockingAgainAndAgainDoesNotPushAnythingOut` |
-| QR 코드를 찍어 먼저 접속하기 | 2분, 1회용, 맥에서 승인. 두 화면의 숫자 6자리가 같을 때만 승인 | `PairingSessionManager`, `E2EESession.pairingNumber` | `testExpiredOver2MinQRAndAlreadyUsedSingleUseQRAreRejected`, `testWhilePairingTheMacAndTheIPadShowTheSameNumber` |
+| QR 코드를 찍어 먼저 접속하기, 또는 중간에 끼기 | 2분, 1회용, 맥에서 승인. 두 화면의 숫자 6자리가 같을 때만 승인 | `PairingSessionManager`, `E2EESession.pairingNumber` | `testExpiredOver2MinQRAndAlreadyUsedSingleUseQRAreRejected`, `testWhilePairingTheMacAndTheIPadShowTheSameNumber`, `testNobodyInTheMiddleCanMakeTheNumbersMatch`, `testAQRCodeIsOnlyGoodForAFewLogins` |
 | 주운 iPad로 접속하기 | 키는 Touch ID나 암호 뒤의 Keychain에 있음. 10분 넘게 나가 있으면 다시 물음. 앱 전환 화면에는 맥 화면이 안 보임 | `KeychainStore`, `BiometricUnlockPolicy`, `AppSwitcherCover` | `testAfterTenMinutesAwayTheConnectionIsClosedUntilTouchID` |
 | 밖의 Wi-Fi에서 맥을 찾아 들어오기 | Tailscale 터널과, 공유기까지 확인한 집 Wi-Fi에서만 접속을 받음 | `NetworkDiscovery`, `HostBindPolicy` | `testAWiFiCannotPassForTailscaleByHandingOutItsAddresses`, `testOnlyAKnownRouterMakesAWiFiTheHomeOne`, `testTheMacFindsTheRouterOfItsWiFi` |
 
@@ -86,4 +91,4 @@ swift test --filter "AttackSurfaceTests|PersonalSecurityTests|NoiseHandshakeTest
 sudo tcpdump -i en0 -w beamdesk.pcap port 47920
 ```
 
-TCP에는 48바이트짜리 로그인 메시지 두 개(앞에 길이와 머리말 8바이트가 붙음)와 그 뒤의 암호문만, UDP에는 `42 4D 08 11`로 시작하는 암호문만 보여야 합니다. 이름이나 입력한 글이 보이면 버그입니다. 잡은 파일은 저장소에 올리지 않습니다.
+TCP에는 80바이트와 48바이트짜리 로그인 메시지(앞에 길이와 머리말 8바이트가 붙음)와 그 뒤의 암호문만, UDP에는 `42 4D 08 11`로 시작하는 암호문만 보여야 합니다. 이름이나 입력한 글이 보이면 버그입니다. 잡은 파일은 저장소에 올리지 않습니다.

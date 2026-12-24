@@ -9,9 +9,22 @@ public enum BeamCryptoError: Error, Equatable {
 }
 
 /// How the iPad introduces itself, encrypted, once both sides have proved to have the key.
-struct DeviceIntroduction: Codable, Equatable, Sendable {
+struct DeviceIntroduction: Codable {
     let id: String
     let name: String
+    /// Makes sure that nobody can guess the introduction before the iPad sends it. See `E2EESession.pairingNumber(with:)`.
+    private let salt: Data
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+        salt = E2EESession.randomBytes(16)
+    }
+
+    /// Goes into the iPad's first message. After that it cannot introduce itself differently any more.
+    static func commitment(to introduction: Data) -> Data {
+        Data(SHA256.hash(data: introduction))
+    }
 
     /// Short and on one line. Anybody who has seen the QR code can call his iPad whatever he likes.
     var displayName: String {
@@ -109,15 +122,13 @@ public final class E2EESession: @unchecked Sendable {
         let controlToMac, controlToIPad, mediaToMac, mediaToIPad: SymmetricKey
     }
 
-    /// Six digits that only the other end of this connection has as well. Shown on both screens while pairing.
-    public let pairingNumber: String
-
+    private let loginHash: Data
     private let controlOut, controlIn, mediaOut, mediaIn: Channel
     private let replayLock = NSLock()
     private var replayWindow = ReplayWindow()
 
-    init(role: Role, keys: Keys, pairingNumber: String) {
-        self.pairingNumber = pairingNumber
+    init(role: Role, keys: Keys, loginHash: Data) {
+        self.loginHash = loginHash
         let isMac = role == .host
         controlOut = Channel(key: isMac ? keys.controlToIPad : keys.controlToMac)
         controlIn = Channel(key: isMac ? keys.controlToMac : keys.controlToIPad)
@@ -129,8 +140,18 @@ public final class E2EESession: @unchecked Sendable {
     public static func pair() throws -> (host: E2EESession, client: E2EESession) {
         let key = randomBytes(PairingKeyCodec.keyByteLength)
         var mac = NoiseHandshake(presharedKey: key), iPad = NoiseHandshake(presharedKey: key)
-        let (answer, host) = try mac.answer(iPad.hello())
+        let (answer, host, _) = try mac.answer(iPad.hello())
         return (host, try iPad.finish(answer))
+    }
+
+    /// Six digits for both screens while pairing. They only match when both belong to the same login.
+    ///
+    /// Somebody who has a picture of the QR code could sit in the middle, log in on both sides and pass everything on. Then there
+    /// are two logins, and he would try out keys until their numbers match, which takes a computer seconds. That is why the
+    /// iPad's introduction counts too: it is settled with the first message, but nobody can read it before the answer is given.
+    func pairingNumber(with introduction: Data) -> String {
+        let number = (Data(SHA256.hash(data: loginHash + introduction)).readBigEndianUInt32(at: 0) ?? 0) % 1_000_000
+        return String(format: "%03d %03d", number / 1_000, number % 1_000)
     }
 
     /// The other side can only read control messages in the order in which they were encrypted.
