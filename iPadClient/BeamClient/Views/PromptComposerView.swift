@@ -106,14 +106,14 @@ private struct PromptTextView: UIViewRepresentable {
 
         override var keyCommands: [UIKeyCommand]? {
             let commands = [
-                UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(submit)),
-                UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))
+                UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(submitPrompt)),
+                UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closePrompt))
             ]
             commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
             return commands
         }
 
-        @objc private func submit() { onSubmit?() }
-        @objc private func close() { onClose?() }
+        @objc private func submitPrompt() { onSubmit?() }
+        @objc private func closePrompt() { onClose?() }
     }
 }
