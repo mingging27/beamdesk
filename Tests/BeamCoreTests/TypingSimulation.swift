@@ -10,6 +10,8 @@ final class TypingSimulation {
         var oneWay: TimeInterval = 0.025
         var jitter: TimeInterval = 0.006
         var megabitsPerSecond = 20.0
+        /// The operator lets this much through and throws the rest away, as some do once a data plan is used up.
+        var policedMegabitsPerSecond: Double?
         /// Share of all packets that disappear one by one.
         var lossRate = 0.0
         /// Share of the time in which nothing gets through, in pieces of about `outageLength`.
@@ -42,7 +44,7 @@ final class TypingSimulation {
             String(
                 format: "p50 %.0f  p95 %.0f  p99 %.0f  max %.0f ms  (%d of %d keys, %d keyframes, %.0f pictures/s, %d quality drops)",
                 percentile(0.5), percentile(0.95), percentile(0.99), delays.max() ?? 0, delays.count, keysPressed, keyframes,
-                secondsInMotion > 0 ? picturesPerSecond : 0, qualityDrops
+                secondsInMotion > 0 ? picturesPerSecond : 0.0, qualityDrops
             )
         }
     }
@@ -73,9 +75,12 @@ final class TypingSimulation {
     private let activity: Activity
     private var fps: Int
     private var bitrateKbps: Int
-    /// Like the app outside: careful for the first ten seconds, then as much as the line carries. nil keeps the quality.
+    private let config: StreamConfig
+    private let path: TransportPathKind?
+    /// nil keeps the quality.
     private let quality: CodingQualityController?
     private var settling = LinkSettling(startedAt: 0)
+    private var lastRTT: TimeInterval = 0
     private var reportedLoss = (rate: 0.0, samples: 0)
     private var random = DeterministicRNG(seed: 0x7E57_2026)
     private var events: [(at: TimeInterval, order: Int, run: () -> Void)] = []
@@ -84,6 +89,7 @@ final class TypingSimulation {
     private var result = Result()
     private let duration: TimeInterval
 
+    private var credit = (bytes: 0.0, at: 0.0)
     private var busyUntil = [0.0, 0.0]
     private var lastArrival = [0.0, 0.0]
     private var lastRadioActivity: TimeInterval = 0
@@ -107,16 +113,28 @@ final class TypingSimulation {
     private var pumpAt: TimeInterval?
     private var isDecoding = false
 
-    init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, isAdaptive: Bool = false, seconds: TimeInterval = 120) {
+    /// Keeps this quality all the time.
+    convenience init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, seconds: TimeInterval = 120) {
+        self.init(activity, on: network, config: StreamConfig(fps: fps, targetBitrateKbps: bitrateKbps), path: nil, seconds: seconds)
+    }
+
+    /// Adapts the quality as the app does.
+    convenience init(_ activity: Activity = .typing, on network: Network, path: TransportPathKind, seconds: TimeInterval = 120) {
+        self.init(activity, on: network, config: StreamConfig(), path: path, seconds: seconds)
+    }
+
+    private init(_ activity: Activity, on network: Network, config: StreamConfig, path: TransportPathKind?, seconds: TimeInterval) {
         self.network = network
         self.activity = activity
-        let start = StreamConfig(fps: fps, targetBitrateKbps: bitrateKbps).limited(to: .tailscale, isSettled: !isAdaptive)
-        self.fps = isAdaptive ? start.fps : fps
-        self.bitrateKbps = isAdaptive ? start.targetBitrateKbps : bitrateKbps
+        self.config = config
+        self.path = path
+        let start = path.map { config.limited(to: $0, isSettled: false) } ?? config
+        fps = start.fps
+        bitrateKbps = start.targetBitrateKbps
         duration = seconds
         let estimator = LinkEstimator()
-        flow = InFlightFrameController(targetFPS: self.fps, linkEstimator: estimator)
-        quality = isAdaptive ? CodingQualityController(config: start, linkEstimator: estimator) : nil
+        flow = InFlightFrameController(targetFPS: start.fps, linkEstimator: estimator)
+        quality = path == nil ? nil : CodingQualityController(config: start, linkEstimator: estimator)
         planTrouble()
     }
 
@@ -182,6 +200,13 @@ final class TypingSimulation {
     @discardableResult
     private func send(_ direction: Direction, bytes: Int, _ deliver: @escaping () -> Void) -> Bool {
         let lane = direction.rawValue
+        if direction == .down, let limit = network.policedMegabitsPerSecond.map({ $0 * 125_000 }) {
+            // At most what fits into a tenth of a second passes at once.
+            credit.bytes = min(0.1 * limit, credit.bytes + (now - credit.at) * limit)
+            credit.at = now
+            guard credit.bytes >= Double(bytes) else { return false }
+            credit.bytes -= Double(bytes)
+        }
         busyUntil[lane] = max(busyUntil[lane], now) + Double(bytes) * 8 / (network.megabitsPerSecond * 1_000_000)
         let atRadio = busyUntil[lane] + network.oneWay * (direction == .down ? 0.6 : 0.1)
         guard random.nextUnitDouble() >= network.lossRate, !outages.contains(where: { $0.contains(atRadio) }) else { return false }
@@ -316,17 +341,23 @@ final class TypingSimulation {
         after(now - lastInputAt < 1.5 ? 0.025 : 0.1) { [unowned self] in self.ping() }
         if now - lastInputAt < 0.1 { repeatInputs() }
         let sentAt = now
-        send(.up, bytes: 140) { [unowned self] in
-            self.pingArrived(sentAt: sentAt)
-            self.send(.down, bytes: 150) { [unowned self] in self.act(on: self.reassembler.somethingElseArrived(now: self.now)) }
+        send(.up, bytes: 140) { [unowned self, lastRTT] in
+            self.pingArrived(lastRTT: lastRTT)
+            self.send(.down, bytes: 150) { [unowned self] in self.pongArrived(sentAt: sentAt) }
         }
     }
 
-    private func pingArrived(sentAt: TimeInterval) {
-        guard let quality, !settling.isSettled else { return }
-        settling.pingArrived(at: now, rtt: 2 * (now - sentAt))
+    private func pongArrived(sentAt: TimeInterval) {
+        lastRTT = now - sentAt
+        reassembler.roundTrip += (lastRTT - reassembler.roundTrip) / 8
+        act(on: reassembler.somethingElseArrived(now: now))
+    }
+
+    private func pingArrived(lastRTT: TimeInterval) {
+        guard let quality, path == .tailscale, !settling.isSettled else { return }
+        settling.pingArrived(at: now, rtt: lastRTT)
         guard settling.isSettled else { return }
-        let limits = StreamConfig(fps: 60, targetBitrateKbps: 12_000).limited(to: .tailscale, isSettled: true)
+        let limits = config.limited(to: .tailscale, isSettled: true)
         _ = quality.raiseLimits(fps: limits.fps, bitrateKbps: limits.targetBitrateKbps)
         useQuality(of: quality)
     }
@@ -398,6 +429,7 @@ final class TypingSimulation {
         )
         var shards = FrameChunker.chunk(frame: frame, fecEnabled: true, fecGroupSize: picture.isKeyframe ? 4 : 8)
         sentFrames.add(shards)
+        flow.updateFrameWireBytes(frameID: frameNumber, wireBytes: shards.reduce(0) { $0 + $1.encodeInner().count + 32 })
         if !picture.isKeyframe, shards.last?.group == 0 { parityToSendLater[frameNumber] = shards.removeLast() }
         enqueue(shards, isKeyframe: picture.isKeyframe)
         if picture.isKeyframe { sendQueue.releasePendingKeyframe() }
