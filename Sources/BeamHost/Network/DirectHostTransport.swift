@@ -78,6 +78,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private var tcpDeframers: [ObjectIdentifier: TCPPacketDeframer] = [:]
     private var authenticatedTCPConnIDs: Set<ObjectIdentifier> = []
     private var udpConnections: [ObjectIdentifier: NWConnection] = [:]
+    private let udpReaper = UDPConnectionReaper(idleTimeoutSeconds: 10.0)
     private var allowedByLocalIP: [String: TransportPathKind] = [:]
 
     public var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)?
@@ -107,51 +108,67 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             allowedByLocalIP = Dictionary(uniqueKeysWithValues: bindAddresses.map { ($0.ip, $0.pathKind) })
         }
 
-        var createdTCP: [NWListener] = []
-        var createdUDP: [NWListener] = []
+        let createdPairs: [(NWListener, NWListener)]
+        do {
+            createdPairs = try ListenerStartTransaction.bindAll(
+                bindAddresses,
+                create: { entry in
+                    let localEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(entry.ip), port: nwPort)
 
-        for entry in bindAddresses {
-            let localEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(entry.ip), port: nwPort)
+                    let tcpOptions = NWProtocolTCP.Options()
+                    tcpOptions.noDelay = true
+                    tcpOptions.enableKeepalive = true
+                    let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
+                    tcpParams.allowLocalEndpointReuse = true
+                    tcpParams.requiredLocalEndpoint = localEndpoint
 
-            let tcpOptions = NWProtocolTCP.Options()
-            tcpOptions.noDelay = true
-            tcpOptions.enableKeepalive = true
-            let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
-            tcpParams.allowLocalEndpointReuse = true
-            tcpParams.requiredLocalEndpoint = localEndpoint
+                    let tListener = try NWListener(using: tcpParams)
+                    tListener.newConnectionHandler = { [weak self] conn in
+                        self?.handleIncomingTCP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
+                    }
+                    tListener.stateUpdateHandler = { [weak self] state in
+                        if case let .failed(err) = state {
+                            self?.onLog?("TCP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
+                        }
+                    }
 
-            let tListener = try NWListener(using: tcpParams)
-            tListener.newConnectionHandler = { [weak self] conn in
-                self?.handleIncomingTCP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
-            }
-            tListener.stateUpdateHandler = { [weak self] state in
-                if case let .failed(err) = state {
-                    self?.onLog?("TCP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
+                    let udpParams = NWParameters.udp
+                    udpParams.allowLocalEndpointReuse = true
+                    udpParams.requiredLocalEndpoint = localEndpoint
+
+                    let uListener: NWListener
+                    do {
+                        uListener = try NWListener(using: udpParams)
+                    } catch {
+                        tListener.cancel()
+                        throw error
+                    }
+                    uListener.newConnectionHandler = { [weak self] conn in
+                        self?.handleIncomingUDP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
+                    }
+                    uListener.stateUpdateHandler = { [weak self] state in
+                        if case let .failed(err) = state {
+                            self?.onLog?("UDP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
+                        }
+                    }
+
+                    tListener.start(queue: netQueue)
+                    uListener.start(queue: netQueue)
+                    return (tListener, uListener)
+                },
+                cancel: { pair in
+                    pair.0.cancel()
+                    pair.1.cancel()
                 }
-            }
-            tListener.start(queue: netQueue)
-            createdTCP.append(tListener)
-
-            let udpParams = NWParameters.udp
-            udpParams.allowLocalEndpointReuse = true
-            udpParams.requiredLocalEndpoint = localEndpoint
-
-            let uListener = try NWListener(using: udpParams)
-            uListener.newConnectionHandler = { [weak self] conn in
-                self?.handleIncomingUDP(conn, boundIP: entry.ip, boundKind: entry.pathKind)
-            }
-            uListener.stateUpdateHandler = { [weak self] state in
-                if case let .failed(err) = state {
-                    self?.onLog?("UDP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", "ERROR")
-                }
-            }
-            uListener.start(queue: netQueue)
-            createdUDP.append(uListener)
+            )
+        } catch {
+            lock.withLock { allowedByLocalIP.removeAll() }
+            throw error
         }
 
         lock.withLock {
-            tcpListeners = createdTCP
-            udpListeners = createdUDP
+            tcpListeners = createdPairs.map(\.0)
+            udpListeners = createdPairs.map(\.1)
         }
 
         let summary = bindAddresses.map { "\($0.pathKind.rawValue)(\($0.ip))" }.joined(separator: ", ")
@@ -174,6 +191,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         uList.forEach { $0.cancel() }
         tConns.forEach { $0.cancel() }
         uConns.forEach { $0.cancel() }
+        udpReaper.reset()
     }
 
     public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
@@ -204,6 +222,19 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             return nil
         }
         conn?.send(content: packet.encode(), completion: .idempotent)
+    }
+
+    public func markUDPValidPacket(connectionID: ObjectIdentifier) {
+        udpReaper.markValidPacket(id: connectionID)
+    }
+
+    public func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?) {
+        let staleIDs = udpReaper.drainStaleConnections(activeUDPConnectionID: activeConnectionID)
+        guard !staleIDs.isEmpty else { return }
+        let staleConns: [NWConnection] = lock.withLock {
+            staleIDs.compactMap { udpConnections.removeValue(forKey: $0) }
+        }
+        staleConns.forEach { $0.cancel() }
     }
 
     public func markControlAuthenticated(connectionID: ObjectIdentifier) {
@@ -326,6 +357,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         lock.withLock {
             udpConnections[udpID] = conn
         }
+        udpReaper.register(id: udpID)
         conn.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
@@ -336,11 +368,13 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", "WARN")
                     conn.cancel()
                     self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
+                    self.udpReaper.remove(id: udpID)
                     return
                 }
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             case .failed, .cancelled:
                 self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
+                self.udpReaper.remove(id: udpID)
             default:
                 break
             }
@@ -358,6 +392,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             } else {
                 self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
+                self.udpReaper.remove(id: udpID)
             }
         }
     }

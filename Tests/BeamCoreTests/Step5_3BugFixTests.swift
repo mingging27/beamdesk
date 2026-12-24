@@ -499,4 +499,52 @@ final class Step5_3BugFixTests: XCTestCase {
         _ = limiter.lockoutRemainingSeconds(for: "10.0.1.1", now: t0.addingTimeInterval(7_200))
         XCTAssertEqual(limiter.trackedEntryCount, 0, "오래된 인증 실패 기록은 자동으로 정리되어야 합니다.")
     }
+
+    // MARK: - S8: Roll back partial listeners on start failure & close stale/unauthenticated UDP connections after 10s
+
+    func testS8PartialStartCancelsEarlierListenersAndStaleUDPConnectionsAreReapedAfter10Seconds() {
+        // 1. Rollback helper: if 3rd bind fails, listeners 1 & 2 MUST all be cancelled!
+        var cancelled: [String] = []
+        struct BindFail: Error {}
+        XCTAssertThrowsError(
+            try ListenerStartTransaction.bindAll(
+                ["192.168.0.10-tcp", "192.168.0.10-udp", "100.64.0.10-tcp"],
+                create: { name in
+                    if name == "100.64.0.10-tcp" { throw BindFail() }
+                    return name
+                },
+                cancel: { name in cancelled.append(name) }
+            )
+        )
+        XCTAssertEqual(cancelled, ["192.168.0.10-tcp", "192.168.0.10-udp"], "중간에 실패하면 먼저 연 수신 소켓을 모두 취소해야 합니다.")
+
+        // 2. UDPConnectionReaper: closes unauthenticated & old-session UDP connections after 10s without valid packet,
+        //    while keeping the current active UDP connection alive.
+        let reaper = UDPConnectionReaper(idleTimeoutSeconds: 10.0)
+        let activeObj = DummyConn()
+        let oldSessionObj = DummyConn()
+        let unauthedObj = DummyConn()
+        let activeID = ObjectIdentifier(activeObj)
+        let oldID = ObjectIdentifier(oldSessionObj)
+        let unauthedID = ObjectIdentifier(unauthedObj)
+
+        reaper.register(id: activeID, at: 100.0)
+        reaper.register(id: oldID, at: 100.0)
+        reaper.register(id: unauthedID, at: 100.0)
+
+        // oldID had a valid packet at 102s before session switched; unauthedID never had any valid packet
+        reaper.markValidPacket(id: oldID, at: 102.0)
+
+        // At 109.5s: neither non-active connection has reached 10s since last valid/creation
+        XCTAssertTrue(reaper.drainStaleConnections(activeUDPConnectionID: activeID, now: 109.5).isEmpty)
+
+        // At 110.5s: unauthedID (>= 10s since 100.0) MUST be closed; oldID (8.5s since 102.0) & activeID stay
+        let firstSweep = Set(reaper.drainStaleConnections(activeUDPConnectionID: activeID, now: 110.5))
+        XCTAssertEqual(firstSweep, [unauthedID], "10초간 유효한 패킷이 없는 미인증 UDP 연결은 닫아야 합니다.")
+
+        // At 113.0s: oldID (>= 10s since 102.0, not active) MUST be closed; activeID stays even with no packets!
+        let secondSweep = Set(reaper.drainStaleConnections(activeUDPConnectionID: activeID, now: 113.0))
+        XCTAssertEqual(secondSweep, [oldID], "이전 세션의 유휴 UDP 연결은 10초 뒤 닫아야 하며 현재 활성 연결은 유지해야 합니다.")
+        XCTAssertEqual(reaper.trackedCount, 1)
+    }
 }

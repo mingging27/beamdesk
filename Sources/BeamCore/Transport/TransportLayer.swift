@@ -101,12 +101,103 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?)
     func markControlAuthenticated(connectionID: ObjectIdentifier)
     func disconnectControl(connectionID: ObjectIdentifier?)
+    func markUDPValidPacket(connectionID: ObjectIdentifier)
+    func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?)
 }
 
 public extension HostTransportLayer {
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
         sendControl(packet, to: connectionID)
         completion?()
+    }
+
+    func markUDPValidPacket(connectionID: ObjectIdentifier) {}
+    func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?) {}
+}
+
+/// Transactional multi-listener binder: if creating any listener fails midway, every previously created listener is cancelled before rethrowing.
+public enum ListenerStartTransaction {
+    public static func bindAll<Item, Resource>(
+        _ items: [Item],
+        create: (Item) throws -> Resource,
+        cancel: (Resource) -> Void
+    ) throws -> [Resource] {
+        var created: [Resource] = []
+        created.reserveCapacity(items.count)
+        do {
+            for item in items {
+                let res = try create(item)
+                created.append(res)
+            }
+            return created
+        } catch {
+            for res in created {
+                cancel(res)
+            }
+            throw error
+        }
+    }
+}
+
+/// Tracks incoming UDP connections and identifies stale unauthenticated or previous-session connections
+/// that have received no valid authenticated packet for `idleTimeoutSeconds` (default 10s).
+public final class UDPConnectionReaper: @unchecked Sendable {
+    private let lock = NSLock()
+    private let idleTimeoutSeconds: TimeInterval
+    private var lastValidAt: [ObjectIdentifier: TimeInterval] = [:]
+
+    public init(idleTimeoutSeconds: TimeInterval = 10.0) {
+        self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+    }
+
+    public var trackedCount: Int {
+        lock.withLock { lastValidAt.count }
+    }
+
+    public func register(id: ObjectIdentifier, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.withLock {
+            if lastValidAt[id] == nil {
+                lastValidAt[id] = now
+            }
+        }
+    }
+
+    public func markValidPacket(id: ObjectIdentifier, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.withLock {
+            lastValidAt[id] = now
+        }
+    }
+
+    public func remove(id: ObjectIdentifier) {
+        lock.withLock {
+            _ = lastValidAt.removeValue(forKey: id)
+        }
+    }
+
+    public func reset() {
+        lock.withLock {
+            lastValidAt.removeAll()
+        }
+    }
+
+    /// Returns and untrack every non-active UDP connection that has had no valid packet for >= `idleTimeoutSeconds`.
+    public func drainStaleConnections(
+        activeUDPConnectionID: ObjectIdentifier?,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> [ObjectIdentifier] {
+        lock.withLock {
+            var stale: [ObjectIdentifier] = []
+            for (id, lastTs) in lastValidAt {
+                if id == activeUDPConnectionID { continue }
+                if (now - lastTs) >= idleTimeoutSeconds {
+                    stale.append(id)
+                }
+            }
+            for id in stale {
+                lastValidAt.removeValue(forKey: id)
+            }
+            return stale
+        }
     }
 }
 

@@ -449,6 +449,7 @@ public final class HostServer: @unchecked Sendable {
               let innerType = InnerPayloadType(rawValue: typeByte) else {
             return
         }
+        transport.markUDPValidPacket(connectionID: udpID)
         let session = decrypted.session
         let body = decrypted.plaintext.subdata(in: (decrypted.plaintext.startIndex + 1)..<decrypted.plaintext.endIndex)
 
@@ -839,8 +840,10 @@ public final class HostServer: @unchecked Sendable {
                 return self.sweepTickCount
             }
 
-            // 0a. Enforce 5s pre-auth & 60s approval timeout on unauthenticated TCP connections
+            // 0a. Enforce 5s pre-auth & 60s approval timeout on unauthenticated TCP connections, and reap stale UDP connections
             if tick % 5 == 0 {
+                self.transport.sweepStaleUDPConnections(activeConnectionID: self.authCoordinator.currentActiveUDPConnID)
+
                 let expiredPreAuth = self.authCoordinator.drainExpiredPreAuthConnections(now: now)
                 for staleConnID in expiredPreAuth {
                     self.delegate?.hostServerCancelPendingApproval(for: staleConnID, reason: "승인 대기 시간(60초)이 초과되었습니다.")
