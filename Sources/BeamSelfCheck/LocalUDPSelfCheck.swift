@@ -203,17 +203,13 @@ public enum LocalUDPSelfCheck {
             pair.clientSock.close()
         }
 
-        let mediaTxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.stress.tx", qos: .userInteractive)
         let clientRxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.stress.rx", qos: .userInteractive)
         let hostRxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.stress.hostrx", qos: .userInteractive)
         let feedQueue = DispatchQueue(label: "com.beamdesk.selfcheck.stress.feed", qos: .userInteractive)
 
         let captureEngine = ScreenCaptureEngine()
-        let flowController = InFlightFrameController(targetFPS: 60)
-        let orderedQueue = OrderedVideoSendQueue()
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
-        let ackAccumulator = ClientAckAccumulator()
-        let decoder = LocalVTDecoder()
+        let hostPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.selfcheck.stress.tx", nativeLongEdge: widthA)
+        let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
 
         let stateLock = NSLock()
         final class StressState: @unchecked Sendable {
@@ -224,10 +220,8 @@ public enum LocalUDPSelfCheck {
             var totalDecoded = 0
             var lastDecodedSize: (Int, Int) = (0, 0)
             var lastDecodedFrameID: UInt32 = 0
-            var orderedTimer: DispatchSourceTimer?
             var poolA: [CVPixelBuffer] = []
             var poolB: [CVPixelBuffer] = []
-            var pumpTx: (() -> Void)?
         }
         let st = StressState()
         for _ in 0..<4 {
@@ -239,70 +233,36 @@ public enum LocalUDPSelfCheck {
             return false
         }
 
-        st.pumpTx = {
-            if st.stopFlag {
-                st.orderedTimer?.cancel()
-                st.orderedTimer = nil
-                orderedQueue.reset()
-                return
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            let pop = orderedQueue.popDueShards(upTo: now)
-            for item in pop.shards {
-                pair.hostSock.send(item.packet.encode(), toPort: pair.clientSock.port)
-            }
-            if !pop.completedKeyframeFrameIDs.isEmpty {
-                captureEngine.drainPendingSlotIfReady()
-            }
-            if let nextDue = pop.nextDueTime {
-                let delay = max(0.0005, nextDue - ProcessInfo.processInfo.systemUptime)
-                st.orderedTimer?.cancel()
-                let t = DispatchSource.makeTimerSource(queue: mediaTxQueue)
-                t.schedule(deadline: .now() + delay, leeway: .microseconds(500))
-                t.setEventHandler { st.pumpTx?() }
-                st.orderedTimer = t
-                t.resume()
-            } else {
-                st.orderedTimer?.cancel()
-                st.orderedTimer = nil
-            }
+        hostPipeline.canTransmit = { !st.stopFlag }
+        hostPipeline.sessionProvider = { pair.hostE2EE }
+        hostPipeline.sendEncryptedUDP = { packet in
+            pair.hostSock.send(packet.encode(), toPort: pair.clientSock.port)
+        }
+        hostPipeline.onDrainPendingSlot = {
+            captureEngine.drainPendingSlotIfReady()
         }
 
-        let sendClientAck: @Sendable (UInt32, UInt64, FrameAckFlags) -> Void = { fid, ts, flags in
-            guard let ack = ackAccumulator.markProcessed(frameID: fid, hostTimestampUs: ts, flags: flags) else { return }
-            guard let enc = try? pair.clientE2EE.encryptMedia(ack.encodeInner()) else { return }
-            pair.clientSock.send(OuterPacket(type: .encryptedMedia, payload: enc).encode(), toPort: pair.hostSock.port)
+        clientReceiver.sessionProvider = { pair.clientE2EE }
+        clientReceiver.sendEncryptedUDP = { packet in
+            pair.clientSock.send(packet.encode(), toPort: pair.hostSock.port)
         }
-
-        decoder.onDecoded = { frameID, hostTsUs, _, w, h in
+        clientReceiver.onRequestKeyframe = {
+            captureEngine.requestKeyframe()
+        }
+        clientReceiver.onDecodedFrame = { _, meta in
             stateLock.withLock {
                 st.totalDecoded += 1
-                st.lastDecodedFrameID = frameID
-                st.lastDecodedSize = (w, h)
+                st.lastDecodedFrameID = meta.frameID
+                st.lastDecodedSize = (meta.width, meta.height)
             }
-            sendClientAck(frameID, hostTsUs, [])
-        }
-        decoder.onDecodeAborted = { abandoned, hostTsUs, flags, needKey in
-            if needKey { clientRxQueue.async { reassembler.markAwaitingKeyframe() } }
-            if let maxID = abandoned.max() { sendClientAck(maxID, hostTsUs, flags) }
-            if needKey { captureEngine.requestKeyframe() }
+            clientReceiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
         }
 
         let clientRead = DispatchSource.makeReadSource(fileDescriptor: pair.clientSock.fd, queue: clientRxQueue)
         clientRead.setEventHandler {
             while let datagram = pair.clientSock.receiveOne() {
-                guard let outer = OuterPacket.decode(datagram),
-                      outer.type == .encryptedMedia,
-                      let plain = try? pair.clientE2EE.decryptMedia(outer.payload),
-                      let first = plain.first,
-                      InnerPayloadType(rawValue: first) == .videoShard,
-                      let shard = VideoShardPacket.decodeInner(plain) else { continue }
-                let now = ProcessInfo.processInfo.systemUptime
-                ackAccumulator.noteFrameObserved(shard.frameID)
-                let res = reassembler.ingest(shard, now: now)
-                if let maxAb = res.allAbandonedFrameIDs.max() { sendClientAck(maxAb, 0, [.abandoned]) }
-                if let frame = res.completedFrame { decoder.decode(frame) }
-                if res.shouldRequestKeyframe { captureEngine.requestKeyframe() }
+                guard let outer = OuterPacket.decode(datagram), outer.type == .encryptedMedia else { continue }
+                clientReceiver.ingestEncryptedMedia(outer.payload)
             }
         }
         clientRead.resume()
@@ -316,10 +276,7 @@ public enum LocalUDPSelfCheck {
                       let first = plain.first,
                       InnerPayloadType(rawValue: first) == .frameAck,
                       let ack = FrameAckPacket.decodeInner(plain) else { continue }
-                let res = flowController.onFrameAck(ack, now: ProcessInfo.processInfo.systemUptime)
-                if res.accepted && res.shouldDrainPendingSlot {
-                    captureEngine.drainPendingSlotIfReady()
-                }
+                _ = hostPipeline.handleFrameAck(ack, adaptiveEnabled: false)
             }
         }
         hostRead.resume()
@@ -336,29 +293,11 @@ public enum LocalUDPSelfCheck {
                         config: cfg,
                         width: w,
                         height: h,
-                        flowController: flowController,
-                        isSendingKeyframeProvider: { orderedQueue.isSendingKeyframe() },
-                        keyframeBudgetProvider: { flowController.keyframeBudgetBytes(isCongested: false, fallbackKbps: kbps) },
-                        onVideoFrame: { frame, _ in
-                            mediaTxQueue.async {
-                                guard !st.stopFlag else { return }
-                                let shards = FrameChunker.chunk(frame: frame, fecEnabled: true, fecGroupSize: 8)
-                                var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
-                                var totalWire = 0
-                                for s in shards {
-                                    guard let enc = try? pair.hostE2EE.encryptMedia(s.encodeInner()) else { continue }
-                                    let outer = OuterPacket(type: .encryptedMedia, payload: enc)
-                                    let sz = outer.encode().count
-                                    totalWire += sz
-                                    prepared.append((outer, sz))
-                                }
-                                guard !prepared.isEmpty else { return }
-                                let now = ProcessInfo.processInfo.systemUptime
-                                flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: totalWire)
-                                let pacingBps = flowController.pacingBandwidthBytesPerSec(isCongested: false, fallbackKbps: kbps, now: now)
-                                _ = orderedQueue.enqueueFrame(frameID: frame.frameID, isKeyframe: frame.isKeyframe, packets: prepared, bandwidthBytesPerSec: pacingBps, now: now)
-                                st.pumpTx?()
-                            }
+                        flowController: hostPipeline.flowController,
+                        isSendingKeyframeProvider: { hostPipeline.isSendingKeyframe() },
+                        keyframeBudgetProvider: { hostPipeline.keyframeBudgetBytes() },
+                        onVideoFrame: { frame, encodeMs in
+                            hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
                         }
                     )
                     ok = true
@@ -397,14 +336,11 @@ public enum LocalUDPSelfCheck {
         }
         feedTimer.resume()
 
-        // 0.1s ACK retransmit
+        // 0.1s client periodic maintenance (ACK retransmit, stall polling, keyframe retry)
         let ackTimer = DispatchSource.makeTimerSource(queue: clientRxQueue)
         ackTimer.schedule(deadline: .now() + 0.1, repeating: 0.1)
         ackTimer.setEventHandler {
-            if let reAck = ackAccumulator.latestAckForRetransmit(),
-               let enc = try? pair.clientE2EE.encryptMedia(reAck.encodeInner()) {
-                pair.clientSock.send(OuterPacket(type: .encryptedMedia, payload: enc).encode(), toPort: pair.hostSock.port)
-            }
+            clientReceiver.pollPeriodicMaintenance()
         }
         ackTimer.resume()
 
@@ -438,7 +374,6 @@ public enum LocalUDPSelfCheck {
                 break
             }
 
-            // Wait up to 1.0s for a new decoded frame matching `(targetW, targetH)` and `frameID > prevFrameID`
             var recoveredMs: Double? = nil
             while (ProcessInfo.processInfo.systemUptime - restartStart) < 1.0 {
                 let (fid, sz) = stateLock.withLock { (st.lastDecodedFrameID, st.lastDecodedSize) }
@@ -457,10 +392,10 @@ public enum LocalUDPSelfCheck {
             }
         }
 
-        // Phase 3C ([A] 확장 #2): Stop captures for 1.0s after restarts finish -> verify `flowController.inFlightCount == 0`!
+        // Phase 3C: Stop captures for 1.0s after restarts finish -> verify `inFlightCount == 0`!
         stateLock.withLock { st.pausedCapture = true }
         Thread.sleep(forTimeInterval: 1.0)
-        let inFlightAfter1sStatic = flowController.inFlightCount
+        let inFlightAfter1sStatic = hostPipeline.inFlightCount
 
         // Cleanup
         st.stopFlag = true
@@ -468,15 +403,11 @@ public enum LocalUDPSelfCheck {
         ackTimer.cancel()
         clientRead.cancel()
         hostRead.cancel()
-        mediaTxQueue.sync {
-            st.orderedTimer?.cancel()
-            st.orderedTimer = nil
-            orderedQueue.reset()
-        }
+        hostPipeline.resetSendQueue()
         let stopSem = DispatchSemaphore(value: 0)
         Task { await captureEngine.stop(); stopSem.signal() }
         stopSem.wait()
-        decoder.invalidate()
+        clientReceiver.invalidateSync()
 
         print(String(format: "[Check 3: 200x Live Updates + 20x Restarts + 1s Static] decodedAfter200=%d, restartFailures=%d, maxRestartRecovery=%.1f ms, inFlightAfter1sStatic=%d",
                      decodedAfter200, restartFailures, maxRestartRecoveryMs, inFlightAfter1sStatic))
@@ -516,22 +447,21 @@ public enum LocalUDPSelfCheck {
             pair.clientSock.close()
         }
 
-        let mediaTxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.tx", qos: .userInteractive)
         let clientRxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.rx", qos: .userInteractive)
         let hostRxQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.hostrx", qos: .userInteractive)
         let feedQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.feed", qos: .userInteractive)
         let sweepQueue = DispatchQueue(label: "com.beamdesk.selfcheck.loop.sweep", qos: .utility)
 
         let captureEngine = ScreenCaptureEngine()
-        let flowController = InFlightFrameController(targetFPS: 60)
-        let qualityController = CodingQualityController(initialFPS: 60, initialBitrateKbps: 12_000, maxBitrateKbps: 12_000, nativeLongEdge: widthA, fecEnabled: true)
-        let orderedQueue = OrderedVideoSendQueue()
-        let latestAnnouncer = LatestFrameAnnouncer()
-        let sharpener = StaticScreenSharpener()
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
-        let ackAccumulator = ClientAckAccumulator()
-        let keyframeScheduler = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
-        let decoder = LocalVTDecoder()
+        let hostPipeline = HostStreamPipeline(
+            queueLabel: "com.beamdesk.selfcheck.loop.tx",
+            initialFPS: 60,
+            initialBitrateKbps: 12_000,
+            maxBitrateKbps: 12_000,
+            nativeLongEdge: widthA,
+            fecEnabled: true
+        )
+        let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
 
         let hostToClientShaper: RealtimeUDPShaper? = impairment.map {
             RealtimeUDPShaper(
@@ -589,11 +519,9 @@ public enum LocalUDPSelfCheck {
             var totalKeyframes = 0
             var totalDecoded = 0
             var totalDecodeErrors = 0
-            var orderedTimer: DispatchSourceTimer?
             var bufferPool: [CVPixelBuffer] = []
             var frameIdx = 0
             var stopFlag = false
-            var pumpTx: (() -> Void)?
         }
         let st = LoopState()
         for _ in 0..<8 {
@@ -601,39 +529,24 @@ public enum LocalUDPSelfCheck {
         }
         guard st.bufferPool.count == 8 else { return false }
 
-        st.pumpTx = {
-            if st.stopFlag {
-                st.orderedTimer?.cancel()
-                st.orderedTimer = nil
-                orderedQueue.reset()
-                return
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            let pop = orderedQueue.popDueShards(upTo: now)
-            for item in pop.shards {
-                sendDownlink(item.packet.encode())
-                if item.isLastShardOfFrame {
-                    latestAnnouncer.noteFrameSent(frameID: item.frameID, at: now)
-                }
-            }
-            if !pop.completedKeyframeFrameIDs.isEmpty {
-                captureEngine.drainPendingSlotIfReady()
-            }
-            if let nextDue = pop.nextDueTime {
-                let delay = max(0.0005, nextDue - ProcessInfo.processInfo.systemUptime)
-                st.orderedTimer?.cancel()
-                let t = DispatchSource.makeTimerSource(queue: mediaTxQueue)
-                t.schedule(deadline: .now() + delay, leeway: .microseconds(500))
-                t.setEventHandler { st.pumpTx?() }
-                st.orderedTimer = t
-                t.resume()
-            } else {
-                st.orderedTimer?.cancel()
-                st.orderedTimer = nil
-            }
+        // Wire REAL `HostStreamPipeline`
+        hostPipeline.canTransmit = { !st.stopFlag }
+        hostPipeline.sessionProvider = { pair.hostE2EE }
+        hostPipeline.sendEncryptedUDP = { packet in
+            sendDownlink(packet.encode())
+        }
+        hostPipeline.onDrainPendingSlot = {
+            captureEngine.drainPendingSlotIfReady()
+        }
+        hostPipeline.onApplyQualityDecision = { dec in
+            if dec.fpsChanged { captureEngine.updateFPS(dec.targetFPS) }
+            if dec.bitrateChanged { captureEngine.updateBitrate(kbps: dec.targetBitrateKbps) }
+        }
+        hostPipeline.onRequestRecoveryKeyframe = {
+            captureEngine.sendRecoveryKeyframe()
         }
 
-        // Start EXACT same `ScreenCaptureEngine` pipeline
+        // Start REAL `ScreenCaptureEngine` pipeline
         let initSem = DispatchSemaphore(value: 0)
         var initOK = false
         Task {
@@ -643,17 +556,11 @@ public enum LocalUDPSelfCheck {
                     config: cfg,
                     width: widthA,
                     height: heightA,
-                    flowController: flowController,
-                    sharpener: sharpener,
-                    isSendingKeyframeProvider: { orderedQueue.isSendingKeyframe() },
-                    keyframeBudgetProvider: {
-                        flowController.keyframeBudgetBytes(
-                            isCongested: qualityController.isCurrentlyCongested,
-                            fallbackKbps: qualityController.currentBitrateKbps
-                        )
-                    },
+                    flowController: hostPipeline.flowController,
+                    sharpener: hostPipeline.sharpener,
+                    isSendingKeyframeProvider: { hostPipeline.isSendingKeyframe() },
+                    keyframeBudgetProvider: { hostPipeline.keyframeBudgetBytes() },
                     onVideoFrame: { frame, encodeMs in
-                        // Compute honest submit timestamp from frame.timestampUs (uptime us recorded at encode submit)
                         let submitTimeSec = Double(frame.timestampUs) / 1_000_000.0
                         statsLock.withLock {
                             st.totalEncoded += 1
@@ -665,46 +572,7 @@ public enum LocalUDPSelfCheck {
                                 st.captureTimesByFrameID = st.captureTimesByFrameID.filter { $0.key >= cutoff }
                             }
                         }
-
-                        if frame.isKeyframe {
-                            orderedQueue.reservePendingKeyframe()
-                        }
-                        mediaTxQueue.async {
-                            defer {
-                                if frame.isKeyframe {
-                                    orderedQueue.releasePendingKeyframe()
-                                }
-                            }
-                            guard !st.stopFlag else { return }
-                            let effectiveFECGroup = frame.isKeyframe ? min(4, qualityController.fecGroupSize) : qualityController.fecGroupSize
-                            let shards = FrameChunker.chunk(frame: frame, fecEnabled: qualityController.fecEnabled, fecGroupSize: effectiveFECGroup)
-                            var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
-                            prepared.reserveCapacity(shards.count)
-                            var totalWire = 0
-                            for s in shards {
-                                guard let enc = try? pair.hostE2EE.encryptMedia(s.encodeInner()) else { continue }
-                                let outer = OuterPacket(type: .encryptedMedia, payload: enc)
-                                let sz = outer.encode().count
-                                totalWire += sz
-                                prepared.append((outer, sz))
-                            }
-                            guard !prepared.isEmpty else { return }
-                            let txNow = ProcessInfo.processInfo.systemUptime
-                            flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: totalWire)
-                            let pacingBps = flowController.pacingBandwidthBytesPerSec(
-                                isCongested: qualityController.isCurrentlyCongested,
-                                fallbackKbps: qualityController.currentBitrateKbps,
-                                now: txNow
-                            )
-                            _ = orderedQueue.enqueueFrame(
-                                frameID: frame.frameID,
-                                isKeyframe: frame.isKeyframe,
-                                packets: prepared,
-                                bandwidthBytesPerSec: pacingBps,
-                                now: txNow
-                            )
-                            st.pumpTx?()
-                        }
+                        hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
                     }
                 )
                 initOK = true
@@ -716,68 +584,36 @@ public enum LocalUDPSelfCheck {
         initSem.wait()
         guard initOK else { return false }
 
-        let sendClientAck: @Sendable (UInt32, UInt64, FrameAckFlags) -> Void = { fid, ts, flags in
-            guard let ack = ackAccumulator.markProcessed(frameID: fid, hostTimestampUs: ts, flags: flags) else { return }
-            guard let enc = try? pair.clientE2EE.encryptMedia(ack.encodeInner()) else { return }
-            sendUplink(OuterPacket(type: .encryptedMedia, payload: enc).encode())
+        // Wire REAL `ClientStreamReceiver` + REAL `BeamMedia.VideoDecoder`
+        clientReceiver.sessionProvider = { pair.clientE2EE }
+        clientReceiver.sendEncryptedUDP = { packet in
+            sendUplink(packet.encode())
         }
-
-        decoder.onDecoded = { frameID, hostTsUs, decodeMs, _, _ in
+        clientReceiver.onRequestKeyframe = sendReliableControlKeyframeReq
+        clientReceiver.onDecodeError = {
+            statsLock.withLock { st.totalDecodeErrors += 1 }
+        }
+        clientReceiver.onDecodedFrame = { _, meta in
             let presentedNowNs = DispatchTime.now().uptimeNanoseconds
             let presentedAt = ProcessInfo.processInfo.systemUptime
             statsLock.withLock {
                 st.totalDecoded += 1
-                st.decodeMsList.append(decodeMs)
+                st.decodeMsList.append(meta.decodeMs)
                 st.presentedTimestamps.append(presentedAt)
-                if let submitSec = st.captureTimesByFrameID.removeValue(forKey: frameID) {
+                if let submitSec = st.captureTimesByFrameID.removeValue(forKey: meta.frameID) {
                     let presentedSec = Double(presentedNowNs) / 1_000_000_000.0
                     st.e2eLatencyMsList.append(max(0, (presentedSec - submitSec) * 1_000.0))
                 }
             }
-            sendClientAck(frameID, hostTsUs, [])
-        }
-        decoder.onDecodeAborted = { abandoned, hostTsUs, flags, needKey in
-            statsLock.withLock {
-                if flags.contains(.decodeError) { st.totalDecodeErrors += 1 }
-            }
-            if needKey { clientRxQueue.async { reassembler.markAwaitingKeyframe() } }
-            if let maxID = abandoned.max() { sendClientAck(maxID, hostTsUs, flags) }
-            if needKey, keyframeScheduler.requestNow(now: ProcessInfo.processInfo.systemUptime) {
-                sendReliableControlKeyframeReq()
-            }
+            clientReceiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
         }
 
         // Client UDP RX
         let clientRead = DispatchSource.makeReadSource(fileDescriptor: pair.clientSock.fd, queue: clientRxQueue)
         clientRead.setEventHandler {
             while let datagram = pair.clientSock.receiveOne() {
-                guard let outer = OuterPacket.decode(datagram),
-                      outer.type == .encryptedMedia,
-                      let plain = try? pair.clientE2EE.decryptMedia(outer.payload),
-                      let first = plain.first,
-                      let innerType = InnerPayloadType(rawValue: first) else { continue }
-                let now = ProcessInfo.processInfo.systemUptime
-                switch innerType {
-                case .videoShard:
-                    guard let shard = VideoShardPacket.decodeInner(plain) else { continue }
-                    ackAccumulator.noteFrameObserved(shard.frameID)
-                    let res = reassembler.ingest(shard, now: now)
-                    if let maxAb = res.allAbandonedFrameIDs.max() { sendClientAck(maxAb, 0, [.abandoned]) }
-                    if let frame = res.completedFrame { decoder.decode(frame) }
-                    if res.shouldRequestKeyframe, keyframeScheduler.requestNow(now: now) {
-                        sendReliableControlKeyframeReq()
-                    }
-                case .latestFrameNotice:
-                    let body = plain.subdata(in: 1..<plain.count)
-                    guard let notice = LatestFrameNoticePacket.decodeBody(body) else { continue }
-                    let res = reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now)
-                    if let maxAb = res.allAbandonedFrameIDs.max() { sendClientAck(maxAb, 0, [.abandoned]) }
-                    if res.shouldRequestKeyframe, keyframeScheduler.requestNow(now: now) {
-                        sendReliableControlKeyframeReq()
-                    }
-                default:
-                    break
-                }
+                guard let outer = OuterPacket.decode(datagram), outer.type == .encryptedMedia else { continue }
+                clientReceiver.ingestEncryptedMedia(outer.payload)
             }
         }
         clientRead.resume()
@@ -793,29 +629,14 @@ public enum LocalUDPSelfCheck {
                       InnerPayloadType(rawValue: first) == .frameAck,
                       let ack = FrameAckPacket.decodeInner(plain) else { continue }
                 let now = ProcessInfo.processInfo.systemUptime
-                let res = flowController.onFrameAck(ack, now: now)
-                if res.accepted {
-                    if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {
-                        qualityController.recordUDPAck(
-                            rttMs: rtt,
-                            frameSentAt: sentAt,
-                            throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                            now: now
-                        )
-                    }
-                    let (loss1s, samples1s) = clientRxQueue.sync { reassembler.recentLossStats(now: now) }
-                    let dec = qualityController.evaluate(
-                        now: now,
-                        lossRate1s: loss1s,
-                        lossSampleCount1s: samples1s,
-                        deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
-                        throughputBytesPerSec: res.measuredThroughputBytesPerSec,
-                        isAckStalled: false
-                    )
-                    if dec.fpsChanged { captureEngine.updateFPS(dec.targetFPS) }
-                    if dec.bitrateChanged { captureEngine.updateBitrate(kbps: dec.targetBitrateKbps) }
-                    if res.shouldDrainPendingSlot { captureEngine.drainPendingSlotIfReady() }
-                }
+                let (loss1s, samples1s) = clientReceiver.recentLossStats(now: now)
+                _ = hostPipeline.handleFrameAck(
+                    ack,
+                    adaptiveEnabled: true,
+                    lossRateOverride: loss1s,
+                    lossSampleCountOverride: samples1s,
+                    now: now
+                )
             }
         }
         hostRead.resume()
@@ -825,15 +646,11 @@ public enum LocalUDPSelfCheck {
         hostSweep.schedule(deadline: .now() + 0.05, repeating: 0.05)
         hostSweep.setEventHandler {
             guard !st.stopFlag else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            if let notice = latestAnnouncer.nextNoticeIfDue(now: now),
-               let enc = try? pair.hostE2EE.encryptMedia(notice.encodeInner()) {
-                sendDownlink(OuterPacket(type: .encryptedMedia, payload: enc).encode())
-            }
-            let sendingKey = orderedQueue.isSendingKeyframe(at: now)
-            if flowController.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendingKey) {
-                captureEngine.sendRecoveryKeyframe()
-            }
+            hostPipeline.tickMaintenance(
+                adaptiveEnabled: true,
+                maxBitrateKbps: 12_000,
+                enableSharpening: false
+            )
         }
         hostSweep.resume()
 
@@ -842,22 +659,7 @@ public enum LocalUDPSelfCheck {
         clientTimer.schedule(deadline: .now() + 0.1, repeating: 0.1)
         clientTimer.setEventHandler {
             guard !st.stopFlag else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            if let reAck = ackAccumulator.latestAckForRetransmit(),
-               let enc = try? pair.clientE2EE.encryptMedia(reAck.encodeInner()) {
-                sendUplink(OuterPacket(type: .encryptedMedia, payload: enc).encode())
-            }
-            let stallRes = reassembler.pollStalledFrames(now: now)
-            if let maxDrop = stallRes.allAbandonedFrameIDs.max() {
-                sendClientAck(maxDrop, 0, [.abandoned])
-            }
-            if keyframeScheduler.pollRetry(
-                isAwaitingKeyframe: reassembler.isAwaitingKeyframe || decoder.isAwaitingKeyframe,
-                isReceivingKeyframe: reassembler.isReceivingKeyframe(now: now),
-                now: now
-            ) {
-                sendReliableControlKeyframeReq()
-            }
+            clientReceiver.pollPeriodicMaintenance()
         }
         clientTimer.resume()
 
@@ -877,7 +679,7 @@ public enum LocalUDPSelfCheck {
                 return
             }
             guard now >= nextCaptureDue else { return }
-            let interval = 1.0 / Double(max(15, qualityController.currentFPS))
+            let interval = 1.0 / Double(max(StreamLimits.minFPS, hostPipeline.qualityController.currentFPS))
             nextCaptureDue = max(now, nextCaptureDue + interval)
 
             let idx = st.frameIdx
@@ -900,15 +702,11 @@ public enum LocalUDPSelfCheck {
         hostRead.cancel()
         hostToClientShaper?.stop()
         clientToHostShaper?.stop()
-        mediaTxQueue.sync {
-            st.orderedTimer?.cancel()
-            st.orderedTimer = nil
-            orderedQueue.reset()
-        }
+        hostPipeline.resetSendQueue()
         let stopSem = DispatchSemaphore(value: 0)
         Task { await captureEngine.stop(); stopSem.signal() }
         stopSem.wait()
-        decoder.invalidate()
+        clientReceiver.invalidateSync()
 
         let actualDuration = max(0.1, ProcessInfo.processInfo.systemUptime - startTime - 0.30)
         let (caps, encs, keys, decs, decErrs, encList, decList, latList, tsList) = statsLock.withLock {
@@ -946,8 +744,8 @@ public enum LocalUDPSelfCheck {
         print(String(format: "  인코딩 시간    : p50=%.2f ms | p95=%.2f ms (keyframes=%d)", encP50, encP95, keys))
         print(String(format: "  디코딩 시간    : p50=%.2f ms | p95=%.2f ms (decodeErrors=%d)", decP50, decP95, decErrs))
         print(String(format: "  재조립/화질    : fecRecovered=%d, dropped=%d | final=%dfps / %dkbps / %dpx",
-                     reassembler.totalFECRecoveries, reassembler.totalFramesDropped,
-                     qualityController.currentFPS, qualityController.currentBitrateKbps, qualityController.currentLongEdge))
+                     clientReceiver.totalFECRecoveries, clientReceiver.totalFramesDropped,
+                     hostPipeline.qualityController.currentFPS, hostPipeline.qualityController.currentBitrateKbps, hostPipeline.qualityController.currentLongEdge))
         print("------------------------------------------------------------")
 
         var passed = (decs > 0)
@@ -1321,176 +1119,5 @@ private final class LocalUDPSocket: @unchecked Sendable {
 
     func close() {
         Darwin.close(fd)
-    }
-}
-
-// MARK: - Mac-Side Real Apple Silicon VideoToolbox Decoder Mirroring iPad `VideoDecoder`
-
-private final class LocalVTDecoder: @unchecked Sendable {
-    private let decodeQueue = DispatchQueue(label: "com.beamdesk.selfcheck.vtdecode", qos: .userInteractive)
-    private let queueGate = DecodeQueueGate<EncodedVideoFrame>(maxPendingFrames: 3)
-    private var session: VTDecompressionSession?
-    private var formatDesc: CMVideoFormatDescription?
-    private var currentCodec: VideoCodec?
-    private var lastParamSets: [Data] = []
-
-    var onDecoded: (@Sendable (_ frameID: UInt32, _ hostTsUs: UInt64, _ decodeMs: Double, _ width: Int, _ height: Int) -> Void)?
-    var onDecodeAborted: (@Sendable (_ abandoned: [UInt32], _ hostTsUs: UInt64, _ flags: FrameAckFlags, _ needKey: Bool) -> Void)?
-
-    var isAwaitingKeyframe: Bool { queueGate.isAwaitingKeyframe }
-
-    func decode(_ frame: EncodedVideoFrame) {
-        let outcome = queueGate.enqueue(frameID: frame.frameID, hostTimestampUs: frame.timestampUs, isKeyframe: frame.isKeyframe, item: frame)
-        if !outcome.flushedFrameIDs.isEmpty {
-            onDecodeAborted?(outcome.flushedFrameIDs, frame.timestampUs, [.abandoned, .decodeQueueOverflow], outcome.shouldRequestKeyframe)
-        }
-        if outcome.shouldScheduleDrain {
-            decodeQueue.async { [weak self] in self?.drainLoop() }
-        }
-    }
-
-    func invalidate() {
-        _ = queueGate.clear()
-        decodeQueue.sync {
-            if let s = session {
-                VTDecompressionSessionInvalidate(s)
-                session = nil
-            }
-            formatDesc = nil
-            currentCodec = nil
-            lastParamSets.removeAll()
-        }
-    }
-
-    private func drainLoop() {
-        while let entry = queueGate.popNext() {
-            decodeLocked(entry.item)
-        }
-    }
-
-    private func notifyError(_ frame: EncodedVideoFrame) {
-        let (dropped, _) = queueGate.markDecodeError()
-        onDecodeAborted?(([frame.frameID] + dropped).sorted(), frame.timestampUs, [.abandoned, .decodeError], true)
-    }
-
-    private func decodeLocked(_ frame: EncodedVideoFrame) {
-        let payload = frame.payload
-        guard !payload.isEmpty else { notifyError(frame); return }
-        let s = payload.startIndex
-        let paramCount = Int(payload[s])
-        var offset = 1
-        var paramSets: [Data] = []
-        if paramCount > 0 {
-            for _ in 0..<paramCount {
-                guard let len = payload.readBigEndianUInt16(at: offset) else { notifyError(frame); return }
-                let nextOff = offset + 2 + Int(len)
-                guard nextOff <= payload.count else { notifyError(frame); return }
-                paramSets.append(payload.subdata(in: (s + offset + 2)..<(s + nextOff)))
-                offset = nextOff
-            }
-            if paramSets != lastParamSets || currentCodec != frame.codec || session == nil {
-                if !recreateSession(codec: frame.codec, paramSets: paramSets) {
-                    notifyError(frame)
-                    return
-                }
-            }
-        }
-        guard let session, let formatDesc, offset < payload.count else { notifyError(frame); return }
-        let sampleData = payload.subdata(in: (s + offset)..<payload.endIndex)
-        var blockBuffer: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: sampleData.count,
-            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
-            dataLength: sampleData.count, flags: 0, blockBufferOut: &blockBuffer
-        ) == kCMBlockBufferNoErr, let blockBuffer else { notifyError(frame); return }
-
-        let copySt = sampleData.withUnsafeBytes { raw -> OSStatus in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: sampleData.count)
-        }
-        guard copySt == kCMBlockBufferNoErr else { notifyError(frame); return }
-
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMTime(value: CMTimeValue(frame.timestampUs), timescale: 1_000_000),
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = sampleData.count
-        var sampleBuffer: CMSampleBuffer?
-        guard CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: formatDesc,
-            sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer
-        ) == noErr, let sampleBuffer else { notifyError(frame); return }
-
-        let startNs = DispatchTime.now().uptimeNanoseconds
-        let fid = frame.frameID
-        let tsUs = frame.timestampUs
-        let w = Int(frame.width)
-        let h = Int(frame.height)
-        var infoFlags = VTDecodeInfoFlags()
-        let st = VTDecompressionSessionDecodeFrame(
-            session, sampleBuffer: sampleBuffer, flags: [._1xRealTimePlayback], infoFlagsOut: &infoFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
-            guard status == noErr, imageBuffer != nil else {
-                self?.notifyError(frame)
-                return
-            }
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
-            self?.onDecoded?(fid, tsUs, ms, w, h)
-        }
-        if st != noErr { notifyError(frame) }
-    }
-
-    private func recreateSession(codec: VideoCodec, paramSets: [Data]) -> Bool {
-        if let s = session { VTDecompressionSessionInvalidate(s); session = nil }
-        guard !paramSets.isEmpty else { return false }
-        var newDesc: CMVideoFormatDescription?
-        let sizes = paramSets.map(\.count)
-        let st: OSStatus = withUnsafePointers(to: paramSets) { ptrs in
-            if codec == .hevc {
-                return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                    allocator: kCFAllocatorDefault, parameterSetCount: ptrs.count,
-                    parameterSetPointers: ptrs, parameterSetSizes: sizes,
-                    nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &newDesc
-                )
-            } else {
-                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: kCFAllocatorDefault, parameterSetCount: ptrs.count,
-                    parameterSetPointers: ptrs, parameterSetSizes: sizes,
-                    nalUnitHeaderLength: 4, formatDescriptionOut: &newDesc
-                )
-            }
-        }
-        guard st == noErr, let desc = newDesc else { return false }
-        let destAttrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
-        ]
-        var created: VTDecompressionSession?
-        guard VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault, formatDescription: desc,
-            decoderSpecification: nil, imageBufferAttributes: destAttrs as CFDictionary,
-            outputCallback: nil, decompressionSessionOut: &created
-        ) == noErr, let created else { return false }
-        VTSessionSetProperty(created, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        self.formatDesc = desc
-        self.session = created
-        self.currentCodec = codec
-        self.lastParamSets = paramSets
-        return true
-    }
-
-    private func withUnsafePointers<R>(to datas: [Data], body: ([UnsafePointer<UInt8>]) -> R) -> R {
-        var pointers: [UnsafePointer<UInt8>] = []
-        pointers.reserveCapacity(datas.count)
-        func recurse(_ i: Int) -> R {
-            if i == datas.count { return body(pointers) }
-            return datas[i].withUnsafeBytes { raw in
-                pointers.append(raw.baseAddress!.assumingMemoryBound(to: UInt8.self))
-                return recurse(i + 1)
-            }
-        }
-        return recurse(0)
     }
 }

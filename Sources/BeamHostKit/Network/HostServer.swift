@@ -66,7 +66,6 @@ public protocol HostServerDelegate: AnyObject, Sendable {
 /// - UDP-only video streaming (starts ONLY after encrypted UDP path probe is verified; never falls back to TCP).
 /// - Strict single ordered UDP video shard queue (`OrderedVideoSendQueue`) so P-frames never overtake paced keyframes.
 public final class HostServer: @unchecked Sendable {
-    private let mediaSendQueue = DispatchQueue(label: "com.beamdesk.host.media.tx", qos: .userInteractive)
     private let controlSender = SerializedControlSender(label: "com.beamdesk.host.control.tx")
     private let sweepQueue = DispatchQueue(label: "com.beamdesk.host.capture.sweep", qos: .utility)
 
@@ -74,21 +73,14 @@ public final class HostServer: @unchecked Sendable {
     private let authCoordinator: HostAuthCoordinator
     private let idleDisconnectTracker = IdleDisconnectTracker(enabled: true, timeoutMinutes: IdleDisconnectTracker.defaultTimeoutMinutes)
     private let streamGate = HostStreamGate()
-    private let linkEstimator = LinkEstimator()
-    private let flowController: InFlightFrameController
-    private let qualityController: CodingQualityController
-    private let orderedSendQueue = OrderedVideoSendQueue()
+    private let mediaPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.host.media.tx")
     private let restartCoalescer = PipelineRestartCoalescer()
-    private let sharpener = StaticScreenSharpener()
-    private let latestFrameAnnouncer = LatestFrameAnnouncer()
     private let captureEngine = ScreenCaptureEngine()
     private let inputInjector = InputInjector()
     private let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
 
     private let stateLock = NSLock()
     private var noChangeSweepTimer: DispatchSourceTimer?
-    // Accessed exclusively on `mediaSendQueue`
-    private var orderedSendTimer: DispatchSourceTimer?
 
     private var hostID: String
     private var hostName: String
@@ -100,9 +92,6 @@ public final class HostServer: @unchecked Sendable {
     private var availableDisplays: [DisplayInfo] = []
     private var listenPort: UInt16 = BeamWire.defaultDirectPort
 
-    private var currentFECGroupSize: Int = 8
-    private var latestClientLossRate1s: Double = 0
-    private var latestClientLossSampleCount1s: Int = 0
     private var sessionGeneration: UInt64 = 0
     private var sweepTickCount: Int = 0
     private var currentBitrateBytesAccum: Int = 0
@@ -122,19 +111,42 @@ public final class HostServer: @unchecked Sendable {
     ) {
         self.hostID = hostID
         self.hostName = hostName
-        self.flowController = InFlightFrameController(
-            targetFPS: StreamLimits.maxFPS,
-            linkEstimator: linkEstimator
-        )
-        self.qualityController = CodingQualityController(
-            initialFPS: StreamLimits.maxFPS,
-            initialBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
-            maxBitrateKbps: StreamLimits.defaultCodingBitrateKbps,
-            linkEstimator: linkEstimator
-        )
         self.authCoordinator = HostAuthCoordinator(hostID: hostID, registeredDevice: registeredDevice)
         self.transport = transport
+        setupMediaPipelineCallbacks()
         setupTransportCallbacks()
+    }
+
+    private func setupMediaPipelineCallbacks() {
+        mediaPipeline.canTransmit = { [weak self] in
+            guard let self else { return false }
+            return self.streamGate.canSendVideoOverUDP && self.authCoordinator.currentActiveUDPConnID != nil
+        }
+        mediaPipeline.sessionProvider = { [weak self] in
+            self?.authCoordinator.currentSession
+        }
+        mediaPipeline.sendEncryptedUDP = { [weak self] packet in
+            guard let self, let udpID = self.authCoordinator.currentActiveUDPConnID else { return }
+            self.transport.sendUDP(packet, to: udpID)
+        }
+        mediaPipeline.onDrainPendingSlot = { [weak self] in
+            self?.captureEngine.drainPendingSlotIfReady()
+        }
+        mediaPipeline.onApplyQualityDecision = { [weak self] decision in
+            self?.applyQualityDecision(decision)
+        }
+        mediaPipeline.onRequestRecoveryKeyframe = { [weak self] in
+            self?.captureEngine.sendRecoveryKeyframe()
+        }
+        mediaPipeline.onEmitSharpeningPass = { [weak self] pass in
+            self?.captureEngine.emitSharpeningPass(pass)
+        }
+        mediaPipeline.onTelemetrySample = { [weak self] bytesSent, encodeMs, width, height in
+            self?.recordTelemetry(bytesSent: bytesSent, encodeMs: encodeMs, width: width, height: height)
+        }
+        mediaPipeline.onLog = { [weak self] msg, level in
+            self?.delegate?.hostServerDidLog(msg, level: level)
+        }
     }
 
     // MARK: - Step 5 Pairing, Device Registration & Idle Policy
@@ -178,7 +190,6 @@ public final class HostServer: @unchecked Sendable {
         let needsRestart = stateLock.withLock { () -> Bool in
             let prev = self.streamConfig
             self.streamConfig = sanitized
-            self.qualityController.syncFromUserConfig(sanitized)
             return self.isStreaming && (
                 prev.displayID != sanitized.displayID ||
                 prev.codec != sanitized.codec ||
@@ -187,6 +198,7 @@ public final class HostServer: @unchecked Sendable {
                 prev.showCursor != sanitized.showCursor
             )
         }
+        mediaPipeline.syncFromUserConfig(sanitized)
 
         captureEngine.updateFPS(sanitized.fps)
         captureEngine.updateBitrate(kbps: sanitized.targetBitrateKbps)
@@ -216,14 +228,11 @@ public final class HostServer: @unchecked Sendable {
             self.listenPort = port
             self.streamConfig = sanitized
             self.availableDisplays = displays
-            self.qualityController.reset(
-                fps: sanitized.fps,
-                bitrateKbps: sanitized.targetBitrateKbps,
-                maxBitrateKbps: sanitized.targetBitrateKbps,
-                nativeLongEdge: sanitized.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
-                fecEnabled: sanitized.fecEnabled
-            )
         }
+        mediaPipeline.resetForNewSession(
+            config: sanitized,
+            nativeLongEdge: sanitized.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
+        )
 
         try transport.start(port: port, bindAddresses: bindAddresses)
         startNoChangeSweepTimer()
@@ -389,24 +398,10 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerRegisteredDeviceUpdated(updatedDevice)
 
         let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? stateLock.withLock { self.availableDisplays }
-        resetOrderedSendQueue()
 
         let (cfg, port) = stateLock.withLock { () -> (StreamConfig, UInt16) in
             self.availableDisplays = displays
             self.sessionGeneration &+= 1
-            self.latestClientLossRate1s = 0
-            self.latestClientLossSampleCount1s = 0
-            self.flowController.reset()
-            self.flowController.updateTargetFPS(self.streamConfig.fps)
-            self.qualityController.reset(
-                fps: self.streamConfig.fps,
-                bitrateKbps: self.streamConfig.targetBitrateKbps,
-                maxBitrateKbps: self.streamConfig.targetBitrateKbps,
-                nativeLongEdge: self.streamConfig.resolutionPreset.maxLongEdge ?? CodingResolutionCalculator.iPadAir4MaxLongEdge,
-                fecEnabled: self.streamConfig.fecEnabled
-            )
-            self.sharpener.reset()
-            self.latestFrameAnnouncer.reset()
             self.inputInjector.releaseAllAndReset()
             self.inputCaptureTracker.reset()
             self.idleDisconnectTracker.onSessionConnected()
@@ -416,6 +411,10 @@ public final class HostServer: @unchecked Sendable {
             self.streamGate.markAuthenticatedAwaitingUDP()
             return (self.streamConfig, self.listenPort)
         }
+        mediaPipeline.resetForNewSession(
+            config: cfg,
+            nativeLongEdge: cfg.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
+        )
 
         delegate?.hostServerDidLog(
             "E2EE 상호 인증 완료 (\(verified.pathKind.rawValue)): \(verified.clientDeviceName) — UDP 경로 확인 대기 중",
@@ -504,25 +503,14 @@ public final class HostServer: @unchecked Sendable {
         case .frameAck:
             guard streamGate.canSendVideoOverUDP else { return }
             guard let ack = FrameAckPacket.decodeBody(body) else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            let result = flowController.onFrameAck(ack, now: now)
+            let adaptiveEnabled = stateLock.withLock { self.streamConfig.adaptiveBitrate }
+            let result = mediaPipeline.handleFrameAck(ack, adaptiveEnabled: adaptiveEnabled)
             if result.accepted {
                 stateLock.withLock {
                     self.telemetry.inFlightFrames = result.inFlightCount
                     if let rtt = result.measuredRTTMs {
                         self.telemetry.rttMs = (self.telemetry.rttMs == 0) ? rtt : (self.telemetry.rttMs * 0.7 + rtt * 0.3)
                     }
-                }
-                if result.recoveredFromAckStall {
-                    delegate?.hostServerDidLog("UDP 회신 회복 확인 (프레임 #\(ack.latestProcessedFrameID)) → 정상 스트리밍 재개", level: "INFO")
-                }
-                evaluateAndApplyQuality(
-                    now: now,
-                    throughputBytesPerSec: result.measuredThroughputBytesPerSec,
-                    isAckStalled: false
-                )
-                if result.shouldDrainPendingSlot {
-                    captureEngine.drainPendingSlotIfReady()
                 }
             }
 
@@ -535,7 +523,7 @@ public final class HostServer: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         // NEVER log input keystrokes or unicode text (Spec 8.11)
         idleDisconnectTracker.onUserInput(at: now)
-        sharpener.onUserInput(now: now)
+        mediaPipeline.sharpener.onUserInput(now: now)
         inputInjector.handle(tracked.event)
         if tracked.inputID != 0 && tracked.event.isMeasurableClickOrKey {
             inputCaptureTracker.recordInjectedInput(inputID: tracked.inputID)
@@ -557,7 +545,7 @@ public final class HostServer: @unchecked Sendable {
 
         case let .ping(clientTs):
             let nowNs = DispatchTime.now().uptimeNanoseconds
-            let inFlight = flowController.inFlightCount
+            let inFlight = mediaPipeline.inFlightCount
             sendControlMessage(.pong(clientTimestampNs: clientTs, serverTimestampNs: nowNs, hostInFlightFrames: inFlight))
 
         case .requestKeyframe:
@@ -573,10 +561,8 @@ public final class HostServer: @unchecked Sendable {
             delegate?.hostServerDidUpdateConfig(newConfig)
 
         case let .abrFeedback(_, lossRate, receivedFPS, decodeMs, fecRecovered, _, lossSampleCount1s):
-            let inFlight = flowController.inFlightCount
+            let inFlight = mediaPipeline.inFlightCount
             let adaptiveEnabled = stateLock.withLock { () -> Bool in
-                self.latestClientLossRate1s = lossRate
-                self.latestClientLossSampleCount1s = lossSampleCount1s
                 self.telemetry.packetLossPercent = lossRate * 100.0
                 self.telemetry.decodeMs = decodeMs
                 self.telemetry.fecRecovered = fecRecovered
@@ -584,13 +570,11 @@ public final class HostServer: @unchecked Sendable {
                 if receivedFPS > 0 { self.telemetry.fps = receivedFPS }
                 return self.streamConfig.adaptiveBitrate
             }
-            if adaptiveEnabled && lossSampleCount1s >= 20 && lossRate >= 0.05 {
-                evaluateAndApplyQuality(
-                    lossRateOverride: lossRate,
-                    lossSampleCountOverride: lossSampleCount1s,
-                    isAckStalled: false
-                )
-            }
+            mediaPipeline.updateClientLossReport(
+                lossRate1s: lossRate,
+                sampleCount1s: lossSampleCount1s,
+                adaptiveEnabled: adaptiveEnabled
+            )
 
         case let .clipboardUpdate(text, originID):
             // NEVER log clipboard text (Spec 8.11)
@@ -612,40 +596,9 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    /// Single quality-evaluation entry point gathering all inputs for `CodingQualityController.evaluate`.
-    private func evaluateAndApplyQuality(
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        lossRateOverride: Double? = nil,
-        lossSampleCountOverride: Int? = nil,
-        throughputBytesPerSec: Double? = nil,
-        isAckStalled: Bool = false
-    ) {
-        let (adaptiveEnabled, loss1s, lossSamples) = stateLock.withLock { () -> (Bool, Double, Int) in
-            (
-                self.streamConfig.adaptiveBitrate,
-                lossRateOverride ?? self.latestClientLossRate1s,
-                lossSampleCountOverride ?? self.latestClientLossSampleCount1s
-            )
-        }
-        guard adaptiveEnabled else { return }
-        let decision = qualityController.evaluate(
-            now: now,
-            lossRate1s: loss1s,
-            lossSampleCount1s: lossSamples,
-            deferredCaptureRatio1s: flowController.deferredCaptureRatio1s(now: now),
-            throughputBytesPerSec: throughputBytesPerSec ?? linkEstimator.measuredThroughputBytesPerSec,
-            isAckStalled: isAckStalled
-        )
-        applyQualityDecision(decision)
-    }
-
     private func applyQualityDecision(_ decision: CodingQualityDecision) {
         let shouldRestartResolution = stateLock.withLock { () -> Bool in
-            self.currentFECGroupSize = decision.fecGroupSize
-            if decision.resolutionChanged {
-                return self.isStreaming
-            }
-            return false
+            decision.resolutionChanged && self.isStreaming
         }
         if decision.fpsChanged {
             captureEngine.updateFPS(decision.targetFPS)
@@ -678,7 +631,7 @@ public final class HostServer: @unchecked Sendable {
         let (baseCfg, clientPx, startSessionGen) = stateLock.withLock {
             (self.streamConfig, self.clientPixelSize, self.sessionGeneration)
         }
-        let (effectiveCfg, longEdgeOverride) = qualityController.effectiveConfig(from: baseCfg)
+        let (effectiveCfg, longEdgeOverride) = mediaPipeline.qualityController.effectiveConfig(from: baseCfg)
 
         do {
             let started = try await captureEngine.start(
@@ -686,24 +639,19 @@ public final class HostServer: @unchecked Sendable {
                 clientPixelSize: clientPx,
                 overrideMaxLongEdge: longEdgeOverride,
                 inputCaptureTracker: inputCaptureTracker,
-                flowController: flowController,
-                sharpener: sharpener,
+                flowController: mediaPipeline.flowController,
+                sharpener: mediaPipeline.sharpener,
                 isSendingKeyframeProvider: { [weak self] in
-                    self?.orderedSendQueue.isSendingKeyframe() ?? false
+                    self?.mediaPipeline.isSendingKeyframe() ?? false
                 },
                 keyframeBudgetProvider: { [weak self] in
-                    guard let self else { return 64_000 }
-                    let fallbackKbps = self.qualityController.currentBitrateKbps
-                    return self.flowController.keyframeBudgetBytes(
-                        isCongested: self.qualityController.isCurrentlyCongested,
-                        fallbackKbps: fallbackKbps
-                    )
+                    self?.mediaPipeline.keyframeBudgetBytes() ?? 64_000
                 },
                 onVideoFrame: { [weak self] frame, encodeMs in
-                    self?.transmitVideoFrameOverUDP(frame, encodeMs: encodeMs)
+                    self?.mediaPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
                 },
                 onAudioPacket: { [weak self] audioPkt in
-                    self?.transmitAudioPacketOverUDP(audioPkt)
+                    self?.mediaPipeline.sendAudioPacket(audioPkt)
                 },
                 onFrameCaptured: { [weak self] frameID, _, capturedIDs, expiredIDs in
                     guard let self else { return }
@@ -742,118 +690,6 @@ public final class HostServer: @unchecked Sendable {
             )
         } catch {
             delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: "ERROR")
-        }
-    }
-
-    private func transmitVideoFrameOverUDP(_ frame: EncodedVideoFrame, encodeMs: Double) {
-        if frame.isKeyframe {
-            orderedSendQueue.reservePendingKeyframe()
-        }
-        mediaSendQueue.async { [weak self] in
-            guard let self else { return }
-            defer {
-                if frame.isKeyframe {
-                    self.orderedSendQueue.releasePendingKeyframe()
-                }
-            }
-            guard self.streamGate.canSendVideoOverUDP else { return }
-            guard let session = self.authCoordinator.currentSession,
-                  self.authCoordinator.currentActiveUDPConnID != nil else { return }
-            let (fecEnabled, fecGroup) = self.stateLock.withLock {
-                (self.qualityController.fecEnabled, self.currentFECGroupSize)
-            }
-
-            let effectiveFECGroup = frame.isKeyframe ? min(4, fecGroup) : fecGroup
-            let shards = FrameChunker.chunk(frame: frame, fecEnabled: fecEnabled, fecGroupSize: effectiveFECGroup)
-            var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
-            prepared.reserveCapacity(shards.count)
-            var bytesSent = 0
-
-            for shard in shards {
-                let inner = shard.encodeInner()
-                guard let encrypted = try? session.encryptMedia(inner) else { continue }
-                let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
-                let size = outer.encodedSize
-                bytesSent += size
-                prepared.append((outer, size))
-            }
-            guard !prepared.isEmpty else { return }
-
-            let now = ProcessInfo.processInfo.systemUptime
-            self.flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: bytesSent)
-
-            let pacingBps = self.flowController.pacingBandwidthBytesPerSec(
-                isCongested: self.qualityController.isCurrentlyCongested,
-                fallbackKbps: self.qualityController.currentBitrateKbps,
-                now: now
-            )
-
-            _ = self.orderedSendQueue.enqueueFrame(
-                frameID: frame.frameID,
-                isKeyframe: frame.isKeyframe,
-                packets: prepared,
-                bandwidthBytesPerSec: pacingBps,
-                now: now
-            )
-            self.pumpOrderedSendQueueOnMediaQueue()
-            self.recordTelemetry(bytesSent: bytesSent, encodeMs: encodeMs, width: Int(frame.width), height: Int(frame.height))
-        }
-    }
-
-    private func pumpOrderedSendQueueOnMediaQueue() {
-        guard streamGate.canSendVideoOverUDP,
-              let udpID = authCoordinator.currentActiveUDPConnID else {
-            orderedSendTimer?.cancel()
-            orderedSendTimer = nil
-            orderedSendQueue.reset()
-            return
-        }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        let pop = orderedSendQueue.popDueShards(upTo: now)
-        for item in pop.shards {
-            transport.sendUDP(item.packet, to: udpID)
-            if item.isLastShardOfFrame {
-                latestFrameAnnouncer.noteFrameSent(frameID: item.frameID, at: now)
-            }
-        }
-
-        if !pop.completedKeyframeFrameIDs.isEmpty {
-            captureEngine.drainPendingSlotIfReady()
-        }
-
-        if let nextDue = pop.nextDueTime {
-            let delay = max(0.0005, nextDue - ProcessInfo.processInfo.systemUptime)
-            orderedSendTimer?.cancel()
-            let timer = DispatchSource.makeTimerSource(queue: mediaSendQueue)
-            timer.schedule(deadline: .now() + delay, leeway: .microseconds(500))
-            timer.setEventHandler { [weak self] in
-                self?.pumpOrderedSendQueueOnMediaQueue()
-            }
-            orderedSendTimer = timer
-            timer.resume()
-        } else {
-            orderedSendTimer?.cancel()
-            orderedSendTimer = nil
-        }
-    }
-
-    private func resetOrderedSendQueue() {
-        mediaSendQueue.sync {
-            orderedSendTimer?.cancel()
-            orderedSendTimer = nil
-            orderedSendQueue.reset()
-        }
-    }
-
-    private func transmitAudioPacketOverUDP(_ packet: AudioFramePacket) {
-        mediaSendQueue.async { [weak self] in
-            guard let self, self.streamGate.canSendVideoOverUDP else { return }
-            guard let session = self.authCoordinator.currentSession,
-                  let udpID = self.authCoordinator.currentActiveUDPConnID else { return }
-            let inner = packet.encodeInner()
-            guard let encrypted = try? session.encryptMedia(inner) else { return }
-            self.transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted), to: udpID)
         }
     }
 
@@ -897,54 +733,17 @@ public final class HostServer: @unchecked Sendable {
 
             guard self.streamGate.canSendVideoOverUDP else { return }
 
-            // 1. Announce latest sent frameID on static screens (bypasses ordered video queue!)
-            if let notice = self.latestFrameAnnouncer.nextNoticeIfDue(now: now) {
-                self.sendLatestFrameNoticeOverUDP(notice)
+            let (adaptiveEnabled, maxKbps) = self.stateLock.withLock {
+                (self.streamConfig.adaptiveBitrate, self.streamConfig.targetBitrateKbps)
             }
-
-            // 2. ACK blackout detection & low-frequency recovery keyframe
-            let sendingKey = self.orderedSendQueue.isSendingKeyframe(at: now)
-            if self.flowController.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendingKey) {
-                self.delegate?.hostServerDidLog("UDP 회신 중단 감지 → 저빈도 회복 키프레임 전송", level: "WARN")
-                self.evaluateAndApplyQuality(
-                    now: now,
-                    lossRateOverride: 1.0,
-                    lossSampleCountOverride: 20,
-                    isAckStalled: true
-                )
-                self.captureEngine.sendRecoveryKeyframe()
-                return
-            }
-
-            // 3. Progressive static-screen sharpening
-            guard !sendingKey else { return }
-            let maxKbps = self.stateLock.withLock { self.streamConfig.targetBitrateKbps }
-            let bwBps = self.flowController.pacingBandwidthBytesPerSec(
-                isCongested: self.qualityController.isCurrentlyCongested,
-                fallbackKbps: self.qualityController.currentBitrateKbps,
-                now: now
-            )
-            if let pass = self.sharpener.nextPassIfDue(
+            self.mediaPipeline.tickMaintenance(
                 now: now,
-                bandwidthBytesPerSec: bwBps,
-                inFlightCount: self.flowController.inFlightCount,
+                adaptiveEnabled: adaptiveEnabled,
                 maxBitrateKbps: maxKbps
-            ) {
-                self.captureEngine.emitSharpeningPass(pass)
-            }
+            )
         }
         timer.resume()
         stateLock.withLock { noChangeSweepTimer = timer }
-    }
-
-    private func sendLatestFrameNoticeOverUDP(_ notice: LatestFrameNoticePacket) {
-        mediaSendQueue.async { [weak self] in
-            guard let self, self.streamGate.canSendVideoOverUDP else { return }
-            guard let session = self.authCoordinator.currentSession,
-                  let udpID = self.authCoordinator.currentActiveUDPConnID else { return }
-            guard let encrypted = try? session.encryptMedia(notice.encodeInner()) else { return }
-            self.transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted), to: udpID)
-        }
     }
 
     private func stopNoChangeSweepTimer() {
@@ -976,7 +775,7 @@ public final class HostServer: @unchecked Sendable {
             telemetry.encodeMs = lastEncodeMs
             telemetry.width = width
             telemetry.height = height
-            telemetry.inFlightFrames = flowController.inFlightCount
+            telemetry.inFlightFrames = mediaPipeline.inFlightCount
             return telemetry
         }
 
@@ -1034,17 +833,12 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func disconnectClient(reason: String) async {
-        resetOrderedSendQueue()
+        mediaPipeline.resetOnDisconnect()
         let prevTCP = authCoordinator.clearActiveSession()
         let hadSession = stateLock.withLock { () -> Bool in
             let was = (prevTCP != nil || isStreaming)
             isStreaming = false
             sessionGeneration &+= 1
-            latestClientLossRate1s = 0
-            latestClientLossSampleCount1s = 0
-            flowController.reset()
-            sharpener.reset()
-            latestFrameAnnouncer.reset()
             restartCoalescer.cancelPending()
             streamGate.reset()
             inputCaptureTracker.reset()
