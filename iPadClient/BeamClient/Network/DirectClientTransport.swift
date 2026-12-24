@@ -154,13 +154,10 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
 
             if let data, !data.isEmpty {
                 self.onBytesTransferred?(data.count, 0)
-                switch OuterPacket.decodeDetailed(data) {
-                case let .packet(outer):
+                // Anyone can send a datagram, so one from another app version must not end the session.
+                // A real mismatch is reported on the TCP connection.
+                if let outer = OuterPacket.decode(data) {
                     self.onUDPDatagram?(outer)
-                case let .versionMismatch(received, _):
-                    self.onProtocolVersionMismatch?(received)
-                case .invalid:
-                    break
                 }
             }
             if error == nil {

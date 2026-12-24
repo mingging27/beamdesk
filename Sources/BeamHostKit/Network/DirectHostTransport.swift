@@ -407,16 +407,10 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private func receiveUDPLoop(_ conn: NWConnection, udpID: ObjectIdentifier, pathKind: TransportPathKind) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
-            if let data {
-                switch OuterPacket.decodeDetailed(data) {
-                case let .packet(pkt):
-                    self.onUDPDatagram?(pkt, pathKind, udpID)
-                case let .versionMismatch(received, expected):
-                    self.onLog?("\(BeamWire.versionMismatchUserMessage) (UDP 수신 v\(received) / 호스트 v\(expected))", .error)
-                    self.onProtocolVersionMismatch?(received, nil)
-                case .invalid:
-                    break
-                }
+            // Anyone can send a datagram, so one from another app version is dropped silently.
+            // A real mismatch is reported once, on the TCP connection.
+            if let data, let pkt = OuterPacket.decode(data) {
+                self.onUDPDatagram?(pkt, pathKind, udpID)
             }
             if error == nil {
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
