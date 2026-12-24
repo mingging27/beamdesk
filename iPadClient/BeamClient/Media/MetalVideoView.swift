@@ -139,12 +139,12 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     public let transformState: ViewportTransformState
     private let onFramePresented: @Sendable (DecodedFrameMetadata, TimeInterval) -> Void
-    private let onFrameSuperseded: @Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void
+    private let onFrameSuperseded: @Sendable (_ frameID: UInt32) -> Void
 
     public init(
         transformState: ViewportTransformState,
         onFramePresented: @escaping @Sendable (DecodedFrameMetadata, TimeInterval) -> Void,
-        onFrameSuperseded: @escaping @Sendable (_ frameID: UInt32, _ hostTimestampUs: UInt64) -> Void
+        onFrameSuperseded: @escaping @Sendable (_ frameID: UInt32) -> Void
     ) throws {
         guard let dev = MTLCreateSystemDefaultDevice() else {
             throw MetalRendererError.noMetalDevice
@@ -241,12 +241,11 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let outcome = drawGate.submit(
             payload: payload,
             frameID: metadata.frameID,
-            hostTimestampUs: metadata.hostTimestampUs,
             ackedInputID: metadata.ackedInputID
         )
 
         if let supersededID = outcome.supersededFrameID {
-            onFrameSuperseded(supersededID, outcome.supersededHostTimestampUs)
+            onFrameSuperseded(supersededID)
         }
 
         if outcome.shouldScheduleDraw {
@@ -270,7 +269,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         } else {
             let (freshSlot, _) = drawGate.consumeForDraw()
             if let freshSlot {
-                onFrameSuperseded(freshSlot.frameID, freshSlot.hostTimestampUs)
+                onFrameSuperseded(freshSlot.frameID)
             }
         }
     }
@@ -287,7 +286,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
               let cmdBuf = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: renderPassDesc) else {
             if let freshSlot {
-                onFrameSuperseded(freshSlot.frameID, freshSlot.hostTimestampUs)
+                onFrameSuperseded(freshSlot.frameID)
             }
             return
         }

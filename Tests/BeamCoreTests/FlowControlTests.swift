@@ -7,22 +7,14 @@ final class FlowControlTests: XCTestCase {
     // MARK: - 1. FrameAckPacket Binary Round-Trip
 
     func testFrameAckPacketBinaryRoundTrip() {
-        let ack = FrameAckPacket(
-            latestProcessedFrameID: 42_199,
-            echoedHostTimestampUs: 9_876_543_210,
-            flags: [.abandoned, .decodeError],
-            decodeQueueDepth: 2
-        )
+        let ack = FrameAckPacket(latestProcessedFrameID: 42_199, flags: [.abandoned, .decodeError])
         let inner = ack.encodeInner()
-        XCTAssertEqual(inner.count, FrameAckPacket.encodedSize)
+        XCTAssertEqual(inner.count, 6)
         XCTAssertEqual(inner.first, InnerPayloadType.frameAck.rawValue)
-
-        let decodedFull = FrameAckPacket.decodeInner(inner)
-        XCTAssertEqual(decodedFull, ack)
-
-        let body = inner.subdata(in: 1..<inner.count)
-        let decodedBody = FrameAckPacket.decodeBody(body)
-        XCTAssertEqual(decodedBody, ack)
+        XCTAssertEqual(FrameAckPacket.decodeBody(inner.dropFirst()), ack)
+        for length in 0..<5 {
+            XCTAssertNil(FrameAckPacket.decodeBody(inner.dropFirst().prefix(length)), "잘린 회신은 버려야 합니다. (\(length)바이트)")
+        }
     }
 
     // MARK: - 2. In-Flight Formula, 10s Median, and 200ms Cap
@@ -157,7 +149,7 @@ final class FlowControlTests: XCTestCase {
         XCTAssertEqual(res2.droppedFrameIDs, [1], "포기한 프레임 번호가 droppedFrameIDs로 반환되어야 합니다.")
 
         // Client sends cumulative UDP ACK for abandoned frame 1
-        let dropAck = clientAck.markProcessed(frameID: 1, hostTimestampUs: 0, flags: [.abandoned])
+        let dropAck = clientAck.markProcessed(frameID: 1, flags: [.abandoned])
         XCTAssertNotNil(dropAck)
         let hostRes = hostFlow.onFrameAck(dropAck!, now: 1.050)
         XCTAssertTrue(hostRes.accepted)
@@ -242,34 +234,34 @@ final class FlowControlTests: XCTestCase {
 
     func testDroppingThePendingFrameKeepsThePictureOnScreenRedrawable() {
         let gate = CoalescingDrawGate<String>()
-        _ = gate.submit(payload: "shown", frameID: 1, hostTimestampUs: 0, ackedInputID: 0)
+        _ = gate.submit(payload: "shown", frameID: 1, ackedInputID: 0)
         XCTAssertEqual(gate.consumeForDraw().freshSlot?.payload, "shown")
-        _ = gate.submit(payload: "from the old session", frameID: 2, hostTimestampUs: 0, ackedInputID: 0)
+        _ = gate.submit(payload: "from the old session", frameID: 2, ackedInputID: 0)
 
         gate.dropPending()
 
         let draw = gate.consumeForDraw()
         XCTAssertNil(draw.freshSlot, "이전 세션의 프레임을 새 세션의 회신으로 세면 안 됩니다.")
         XCTAssertEqual(draw.fallbackPayload, "shown", "재연결하는 동안에도 마지막 화면을 다시 그릴 수 있어야 합니다.")
-        XCTAssertTrue(gate.submit(payload: "new", frameID: 1, hostTimestampUs: 0, ackedInputID: 0).shouldScheduleDraw)
+        XCTAssertTrue(gate.submit(payload: "new", frameID: 1, ackedInputID: 0).shouldScheduleDraw)
     }
 
     func testCoalescingDrawGateLimitsPendingDrawToOneAndPreservesClickID() {
         let gate = CoalescingDrawGate<String>()
 
-        let s1 = gate.submit(payload: "frame-1", frameID: 1, hostTimestampUs: 1000, ackedInputID: 7)
+        let s1 = gate.submit(payload: "frame-1", frameID: 1, ackedInputID: 7)
         XCTAssertTrue(s1.shouldScheduleDraw)
         XCTAssertNil(s1.supersededFrameID)
         XCTAssertEqual(s1.effectiveAckedInputID, 7)
 
         // Frame 2 arrives before main thread runs draw -> must NOT schedule a 2nd draw; supersedes Frame 1 and keeps ackedInputID 7
-        let s2 = gate.submit(payload: "frame-2", frameID: 2, hostTimestampUs: 2000, ackedInputID: 0)
+        let s2 = gate.submit(payload: "frame-2", frameID: 2, ackedInputID: 0)
         XCTAssertFalse(s2.shouldScheduleDraw, "그리기 요청은 최대 1개만 대기시켜야 합니다.")
         XCTAssertEqual(s2.supersededFrameID, 1)
         XCTAssertEqual(s2.effectiveAckedInputID, 7)
 
         // Frame 3 arrives before draw -> supersedes Frame 2 and keeps latest ackedInputID 9
-        let s3 = gate.submit(payload: "frame-3", frameID: 3, hostTimestampUs: 3000, ackedInputID: 9)
+        let s3 = gate.submit(payload: "frame-3", frameID: 3, ackedInputID: 9)
         XCTAssertFalse(s3.shouldScheduleDraw)
         XCTAssertEqual(s3.supersededFrameID, 2)
         XCTAssertEqual(s3.effectiveAckedInputID, 9)
@@ -285,7 +277,7 @@ final class FlowControlTests: XCTestCase {
         XCTAssertFalse(gate.isDrawScheduled)
 
         // Next frame after draw schedules exactly 1 new draw
-        let s4 = gate.submit(payload: "frame-4", frameID: 4, hostTimestampUs: 4000, ackedInputID: 0)
+        let s4 = gate.submit(payload: "frame-4", frameID: 4, ackedInputID: 0)
         XCTAssertTrue(s4.shouldScheduleDraw)
     }
 
@@ -469,7 +461,7 @@ final class FlowControlTests: XCTestCase {
         transport.startUDP(address: "100.64.0.1", port: BeamWire.defaultDirectPort)
 
         // Client sends UDP ACK -> Host receives via link
-        let ackInner = FrameAckPacket(latestProcessedFrameID: 9, echoedHostTimestampUs: 12345).encodeInner()
+        let ackInner = FrameAckPacket(latestProcessedFrameID: 9).encodeInner()
         transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: ackInner))
         XCTAssertGreaterThan(collector.lock.withLock { collector.totalTx }, 0)
 
@@ -602,11 +594,10 @@ private final class SimulatedStreamingScenario {
                 let drawOut = drawGate.submit(
                     payload: frame,
                     frameID: frame.frameID,
-                    hostTimestampUs: frame.timestampUs,
                     ackedInputID: frame.ackedInputID
                 )
                 if let supersededID = drawOut.supersededFrameID {
-                    sendClientAck(frameID: supersededID, hostTimestampUs: drawOut.supersededHostTimestampUs, flags: [.superseded], at: now)
+                    sendClientAck(frameID: supersededID, flags: [.superseded], at: now)
                 }
             }
             if let slot = drawGate.consumeForDraw().freshSlot {
@@ -615,7 +606,7 @@ private final class SimulatedStreamingScenario {
                 if let capAt = captureTimesByFrameID.removeValue(forKey: frame.frameID) {
                     samples.append(PresentedSample(frameID: frame.frameID, capturedAt: capAt, presentedAt: presentedAt))
                 }
-                sendClientAck(frameID: frame.frameID, hostTimestampUs: frame.timestampUs, flags: [], at: presentedAt)
+                sendClientAck(frameID: frame.frameID, flags: [], at: presentedAt)
             }
 
             // 4. Client -> Host 0.1s periodic ACK retransmit & UDP ACK delivery
@@ -695,12 +686,12 @@ private final class SimulatedStreamingScenario {
         clientAck.noteFrameObserved(shard.frameID)
         let res = reassembler.ingest(shard, now: arrivalTime)
         if let maxDropped = res.allAbandonedFrameIDs.max() {
-            sendClientAck(frameID: maxDropped, hostTimestampUs: 0, flags: [.abandoned], at: arrivalTime)
+            sendClientAck(frameID: maxDropped, flags: [.abandoned], at: arrivalTime)
         }
         if let frame = res.completedFrame {
             let outcome = decodeGate.enqueue(frameID: frame.frameID, isKeyframe: frame.isKeyframe, item: frame)
             if let maxFlushed = outcome.flushedFrameIDs.max() {
-                sendClientAck(frameID: maxFlushed, hostTimestampUs: frame.timestampUs, flags: [.abandoned, .decodeQueueOverflow], at: arrivalTime)
+                sendClientAck(frameID: maxFlushed, flags: [.abandoned, .decodeQueueOverflow], at: arrivalTime)
             }
             if outcome.shouldRequestKeyframe {
                 forceNextKeyframe = true
@@ -711,8 +702,8 @@ private final class SimulatedStreamingScenario {
         }
     }
 
-    private func sendClientAck(frameID: UInt32, hostTimestampUs: UInt64, flags: FrameAckFlags, at time: TimeInterval) {
-        guard let ack = clientAck.markProcessed(frameID: frameID, hostTimestampUs: hostTimestampUs, flags: flags) else {
+    private func sendClientAck(frameID: UInt32, flags: FrameAckFlags, at time: TimeInterval) {
+        guard let ack = clientAck.markProcessed(frameID: frameID, flags: flags) else {
             return
         }
         if let enc = try? clientSession.encryptMedia(ack.encodeInner()) {
@@ -726,7 +717,7 @@ private final class SimulatedStreamingScenario {
               let plain = try? hostSession.decryptMedia(packet.payload),
               let first = plain.first,
               InnerPayloadType(rawValue: first) == .frameAck,
-              let ack = FrameAckPacket.decodeInner(plain) else {
+              let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else {
             return
         }
         let res = flowController.onFrameAck(ack, now: arrivalTime)

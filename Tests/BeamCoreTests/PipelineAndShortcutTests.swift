@@ -307,7 +307,7 @@ final class PipelineAndShortcutTests: XCTestCase {
                 }
             }
             for arr in downlink.drainArrivals(upTo: now) {
-                if let ack = clientAck.markProcessed(frameID: arr.packet, hostTimestampUs: UInt64(arr.deliverAt * 1_000_000)) {
+                if let ack = clientAck.markProcessed(frameID: arr.packet) {
                     uplink.enqueue(ack, sizeBytes: 48, at: arr.deliverAt + 0.003)
                 }
             }

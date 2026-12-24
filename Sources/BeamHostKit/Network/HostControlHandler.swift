@@ -80,7 +80,7 @@ extension HostServer {
             updateStreamConfig(merged)
             delegate?.hostServerDidUpdateConfig(merged)
 
-        case let .abrFeedback(_, lossRate, receivedFPS, _, _, _, lossSampleCount1s):
+        case let .abrFeedback(lossRate, lossSampleCount1s, receivedFPS):
             let inFlight = mediaPipeline.inFlightCount
             let adaptiveEnabled = stateLock.withLock { () -> Bool in
                 self.telemetry.packetLossPercent = lossRate * 100.0

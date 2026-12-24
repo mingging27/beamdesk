@@ -99,7 +99,6 @@ public final class HostServer: @unchecked Sendable {
         StreamLimits.defaultClientHeightPx
     )
     private var availableDisplays: [DisplayInfo] = []
-    private var listenPort: UInt16 = BeamWire.defaultDirectPort
 
     private var sweepTickCount: Int = 0
     private var currentBitrateBytesAccum: Int = 0
@@ -227,7 +226,6 @@ public final class HostServer: @unchecked Sendable {
         let displays = (try? await captureEngine.availableDisplays()) ?? []
 
         stateLock.withLock {
-            self.listenPort = port
             self.streamConfig = sanitized
             self.availableDisplays = displays
         }
@@ -401,9 +399,9 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerRegisteredDeviceUpdated(updatedDevice)
 
         let displays = try? await captureEngine.availableDisplays()
-        let (cfg, port, knownDisplays) = stateLock.withLock { () -> (StreamConfig, UInt16, [DisplayInfo]) in
+        let (cfg, knownDisplays) = stateLock.withLock { () -> (StreamConfig, [DisplayInfo]) in
             if let displays { availableDisplays = displays }
-            return (streamConfig, listenPort, availableDisplays)
+            return (streamConfig, availableDisplays)
         }
         guard authCoordinator.currentSession === commit.session else { return }
 
@@ -419,8 +417,6 @@ public final class HostServer: @unchecked Sendable {
             activeConfig: cfg,
             audioSampleRate: 48_000,
             audioChannels: 2,
-            directUDPPort: port,
-            pathKind: verified.pathKind,
             grantedDeviceKey: commit.grantedDeviceKeyBase64URL
         ))
     }

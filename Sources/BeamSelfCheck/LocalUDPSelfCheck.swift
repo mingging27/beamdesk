@@ -252,7 +252,7 @@ public enum LocalUDPSelfCheck {
                 st.lastDecodedFrameID = meta.frameID
                 st.lastDecodedSize = (meta.width, meta.height)
             }
-            clientReceiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
+            clientReceiver.markFramePresented(frameID: meta.frameID)
         }
 
         let clientRead = DispatchSource.makeReadSource(fileDescriptor: pair.clientSock.fd, queue: clientRxQueue)
@@ -272,7 +272,7 @@ public enum LocalUDPSelfCheck {
                       let plain = try? pair.hostE2EE.decryptMedia(outer.payload),
                       let first = plain.first,
                       InnerPayloadType(rawValue: first) == .frameAck,
-                      let ack = FrameAckPacket.decodeInner(plain) else { continue }
+                      let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
                 _ = hostPipeline.handleFrameAck(ack, adaptiveEnabled: false)
             }
         }
@@ -606,7 +606,7 @@ public enum LocalUDPSelfCheck {
                     st.e2eLatencyMsList.append(max(0, (presentedSec - submitSec) * 1_000.0))
                 }
             }
-            clientReceiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
+            clientReceiver.markFramePresented(frameID: meta.frameID)
         }
 
         // Client UDP RX
@@ -628,7 +628,7 @@ public enum LocalUDPSelfCheck {
                       let plain = try? pair.hostE2EE.decryptMedia(outer.payload),
                       let first = plain.first,
                       InnerPayloadType(rawValue: first) == .frameAck,
-                      let ack = FrameAckPacket.decodeInner(plain) else { continue }
+                      let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
                 let now = ProcessInfo.processInfo.systemUptime
                 let (loss1s, samples1s) = clientReceiver.recentLossStats(now: now)
                 _ = hostPipeline.handleFrameAck(

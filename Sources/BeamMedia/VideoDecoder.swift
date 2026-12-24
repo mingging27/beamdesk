@@ -46,7 +46,7 @@ public struct DecodedFrameMetadata: Sendable {
 /// Enforces a bounded decode queue (> 3 pending frames flushes and requests keyframe) and reports all decode errors.
 public final class VideoDecoder: @unchecked Sendable {
     public typealias DecodedFrameHandler = @Sendable (CVPixelBuffer, DecodedFrameMetadata) -> Void
-    public typealias DecodeAbortHandler = @Sendable (_ abandonedFrameIDs: [UInt32], _ hostTimestampUs: UInt64, _ flags: FrameAckFlags, _ shouldRequestKeyframe: Bool) -> Void
+    public typealias DecodeAbortHandler = @Sendable (_ abandonedFrameIDs: [UInt32], _ flags: FrameAckFlags, _ shouldRequestKeyframe: Bool) -> Void
 
     private struct PendingDecodeFrame {
         let frame: EncodedVideoFrame
@@ -69,10 +69,6 @@ public final class VideoDecoder: @unchecked Sendable {
 
     deinit {
         reset()
-    }
-
-    public var pendingQueueDepth: Int {
-        queueGate.pendingCount
     }
 
     public var isAwaitingKeyframe: Bool {
@@ -116,7 +112,7 @@ public final class VideoDecoder: @unchecked Sendable {
 
         if !outcome.flushedFrameIDs.isEmpty {
             let abortHandler = handlerLock.withLock { self.onDecodeAborted }
-            abortHandler?(outcome.flushedFrameIDs, frame.timestampUs, [.abandoned, .decodeQueueOverflow], outcome.shouldRequestKeyframe)
+            abortHandler?(outcome.flushedFrameIDs, [.abandoned, .decodeQueueOverflow], outcome.shouldRequestKeyframe)
         }
 
         if outcome.shouldScheduleDrain {
@@ -136,17 +132,17 @@ public final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    private func notifyDecodeError(frameID: UInt32, hostTimestampUs: UInt64) {
-        let (droppedQueued, needKey) = queueGate.markDecodeError()
-        let allAbandoned = ([frameID] + droppedQueued).sorted()
+    /// Every later frame refers to the broken one, so a keyframe is always needed.
+    private func notifyDecodeError(frameID: UInt32) {
+        let droppedQueued = queueGate.markDecodeError().droppedFrameIDs
         let abortHandler = handlerLock.withLock { self.onDecodeAborted }
-        abortHandler?(allAbandoned, hostTimestampUs, [.abandoned, .decodeError], needKey || true)
+        abortHandler?([frameID] + droppedQueued, [.abandoned, .decodeError], true)
     }
 
     private func decodeLocked(_ frame: EncodedVideoFrame, reassemblyMs: Double, completedAt: TimeInterval) {
         let payload = frame.payload
         guard !payload.isEmpty else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
@@ -159,12 +155,12 @@ public final class VideoDecoder: @unchecked Sendable {
             paramSets.reserveCapacity(paramSetCount)
             for _ in 0..<paramSetCount {
                 guard let len = payload.readBigEndianUInt16(at: offset) else {
-                    notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+                    notifyDecodeError(frameID: frame.frameID)
                     return
                 }
                 let nextOffset = offset + 2 + Int(len)
                 guard nextOffset <= payload.count else {
-                    notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+                    notifyDecodeError(frameID: frame.frameID)
                     return
                 }
                 paramSets.append(payload.subdata(in: (s + offset + 2)..<(s + nextOffset)))
@@ -173,20 +169,20 @@ public final class VideoDecoder: @unchecked Sendable {
 
             if paramSets != lastParamSets || currentCodec != frame.codec || session == nil {
                 if !recreateSession(codec: frame.codec, paramSets: paramSets) {
-                    notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+                    notifyDecodeError(frameID: frame.frameID)
                     return
                 }
             }
         }
 
         guard let session, let formatDesc, offset < payload.count else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
         let sampleData = payload.subdata(in: (s + offset)..<payload.endIndex)
         guard !sampleData.isEmpty else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
@@ -203,7 +199,7 @@ public final class VideoDecoder: @unchecked Sendable {
             blockBufferOut: &blockBuffer
         )
         guard statusCreate == kCMBlockBufferNoErr, let blockBuffer else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
@@ -217,7 +213,7 @@ public final class VideoDecoder: @unchecked Sendable {
             )
         }
         guard copyStatus == kCMBlockBufferNoErr else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
@@ -240,12 +236,12 @@ public final class VideoDecoder: @unchecked Sendable {
             sampleBufferOut: &sampleBuffer
         )
         guard sampleStatus == noErr, let sampleBuffer else {
-            notifyDecodeError(frameID: frame.frameID, hostTimestampUs: frame.timestampUs)
+            notifyDecodeError(frameID: frame.frameID)
             return
         }
 
         let decodeStartNs = DispatchTime.now().uptimeNanoseconds
-        let (handler, abortHandler) = handlerLock.withLock { (self.onDecodedFrame, self.onDecodeAborted) }
+        let handler = handlerLock.withLock { self.onDecodedFrame }
         let encodeMs = Double(frame.encodeTimeUs) / 1_000.0
         let frameID = frame.frameID
         let ackedInputID = frame.ackedInputID
@@ -261,9 +257,7 @@ public final class VideoDecoder: @unchecked Sendable {
             infoFlagsOut: &infoFlags
         ) { [weak self] status, _, imageBuffer, _, _ in
             guard status == noErr, let pixelBuffer = imageBuffer else {
-                let extraDropped = self?.queueGate.markDecodeError().droppedFrameIDs ?? []
-                let allAbandoned = ([frameID] + extraDropped).sorted()
-                abortHandler?(allAbandoned, hostTsUs, [.abandoned, .decodeError], true)
+                self?.notifyDecodeError(frameID: frameID)
                 return
             }
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000.0
@@ -287,7 +281,7 @@ public final class VideoDecoder: @unchecked Sendable {
             if decodeStatus == kVTInvalidSessionErr {
                 invalidateLocked()
             }
-            notifyDecodeError(frameID: frameID, hostTimestampUs: hostTsUs)
+            notifyDecodeError(frameID: frameID)
         }
     }
 

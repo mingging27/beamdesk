@@ -404,7 +404,7 @@ public final class ClientSession: ObservableObject {
 
     private func handleControlMessage(_ msg: ControlMessage) {
         switch msg {
-        case let .hostInfo(_, displayList, cfg, audioSR, audioCh, _, _, _):
+        case let .hostInfo(_, displayList, cfg, audioSR, audioCh, _):
             displays = displayList
             let nativeBounds = UIScreen.main.nativeBounds
             connection.send(.clientDisplayMetrics(
@@ -492,7 +492,7 @@ public final class ClientSession: ObservableObject {
             if let renderer {
                 renderer.render(pixelBuffer: pixelBuffer, metadata: meta)
             } else {
-                receiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs, flags: [.abandoned])
+                receiver.markFramePresented(frameID: meta.frameID, flags: [.abandoned])
             }
         }
     }
@@ -522,11 +522,9 @@ public final class ClientSession: ObservableObject {
                     counters.latestWidth = meta.width
                     counters.latestHeight = meta.height
                 }
-                receiver.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs)
+                receiver.markFramePresented(frameID: meta.frameID)
             },
-            onFrameSuperseded: { frameID, hostTimestampUs in
-                receiver.markFrameSuperseded(frameID: frameID, hostTimestampUs: hostTimestampUs)
-            }
+            onFrameSuperseded: { receiver.markFrameSuperseded(frameID: $0) }
         )
     }
 
@@ -571,8 +569,6 @@ public final class ClientSession: ObservableObject {
             return (f, b)
         }
         let lossStats = streamReceiver.recentLossStats(now: nowUptime)
-        let fecCount = streamReceiver.totalFECRecoveries
-        let presentedID = streamReceiver.latestProcessedFrameID
 
         latestFPS = Double(frames) / elapsed
         latestBitrateMbps = (Double(bytes) * 8.0) / (elapsed * 1_000_000.0)
@@ -580,13 +576,9 @@ public final class ClientSession: ObservableObject {
         refreshHUDSnapshot()
 
         connection.send(.abrFeedback(
-            rttMs: hudState.snapshot.rttMs,
             lossRate: lossStats.lossRate,
-            receivedFPS: latestFPS,
-            decodeMs: hudState.snapshot.decodeMs,
-            fecRecovered: fecCount,
-            lastPresentedFrameID: presentedID,
-            lossSampleCount1s: lossStats.sampleCount
+            lossSampleCount1s: lossStats.sampleCount,
+            receivedFPS: latestFPS
         ))
     }
 

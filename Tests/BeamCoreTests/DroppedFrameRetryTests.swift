@@ -137,7 +137,7 @@ final class DroppedFrameRetryTests: XCTestCase {
         XCTAssertEqual(flow.onCaptureArrival(now: 1.055), .deferToWaitingSlot)
 
         // Once an ACK arrives, `canEncodeNow` becomes true and the single waiting slot drains!
-        let ack = FrameAckPacket(latestProcessedFrameID: 1, echoedHostTimestampUs: 0, flags: [], decodeQueueDepth: 0)
+        let ack = FrameAckPacket(latestProcessedFrameID: 1)
         let ackRes = flow.onFrameAck(ack, now: 1.060)
         XCTAssertTrue(ackRes.shouldDrainPendingSlot)
         XCTAssertTrue(flow.canEncodeNow(now: 1.060))

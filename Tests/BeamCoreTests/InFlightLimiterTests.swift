@@ -32,7 +32,7 @@ final class InFlightLimiterTests: XCTestCase {
             for shard in FrameChunker.chunk(frame: frame, fecEnabled: false) {
                 let res = reassembler.ingest(shard, now: t + 0.010)
                 if let done = res.completedFrame, done.frameID <= 598 {
-                    if let ack = clientAck.markProcessed(frameID: done.frameID, hostTimestampUs: done.timestampUs) {
+                    if let ack = clientAck.markProcessed(frameID: done.frameID) {
                         _ = hostFlow.onFrameAck(ack, now: t + 0.020)
                     }
                 }
@@ -63,7 +63,7 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertTrue(lateAck599.accepted)
 
         // Client finishes frame #601 and sends cumulative ACK #601 -> MUST NOT be blocked by late ACK #599/#600!
-        let ack601 = clientAck.markProcessed(frameID: 601, hostTimestampUs: fAfter.timestampUs)
+        let ack601 = clientAck.markProcessed(frameID: 601)
         XCTAssertEqual(ack601?.latestProcessedFrameID, 601)
         let hostAck601 = hostFlow.onFrameAck(ack601!, now: 10.020)
         XCTAssertTrue(hostAck601.accepted, "옛 회신(599)이 새 프레임 회신(601)을 막으면 안 됩니다.")
@@ -209,18 +209,18 @@ final class InFlightLimiterTests: XCTestCase {
 
         // Frame 1 delivered cleanly -> RTT = 20ms
         hostFlow.didSubmitFrame(frameID: 1, wireBytes: 5_000, now: 1.000)
-        let ack1 = clientAck.markProcessed(frameID: 1, hostTimestampUs: 1_000_000)!
+        let ack1 = clientAck.markProcessed(frameID: 1)!
         let r1 = hostFlow.onFrameAck(ack1, now: 1.020)
         XCTAssertEqual(r1.measuredRTTMs ?? 0, 20.0, accuracy: 0.5)
 
         // Frame 2 delivered, client creates ACK #2, BUT ACK #2 is lost on UDP!
         hostFlow.didSubmitFrame(frameID: 2, wireBytes: 5_000, now: 1.040)
-        let lostAck2 = clientAck.markProcessed(frameID: 2, hostTimestampUs: 1_040_000)!
+        let lostAck2 = clientAck.markProcessed(frameID: 2)!
         XCTAssertEqual(lostAck2.latestProcessedFrameID, 2)
         XCTAssertEqual(hostFlow.inFlightCount, 1)
 
         // 0.1s later, iPad retransmits latest cumulative ACK #2 (tagged .retransmit)
-        let retransmitAck = clientAck.latestAckForRetransmit(decodeQueueDepth: 0)
+        let retransmitAck = clientAck.latestAckForRetransmit()
         XCTAssertNotNil(retransmitAck)
         XCTAssertEqual(retransmitAck?.latestProcessedFrameID, 2)
         XCTAssertTrue(retransmitAck!.flags.contains(.retransmit))

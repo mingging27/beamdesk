@@ -38,7 +38,7 @@ public struct EncodedVideoFrame: Sendable, Equatable {
     }
 }
 
-/// Wire shard header (32 bytes, protocolVersion 3, with 16-bit `groupIndex` for large keyframes).
+/// One UDP piece of a frame: a 32-byte header (with a 16-bit `groupIndex` for large keyframes) and its payload.
 public struct VideoShardPacket: Sendable, Equatable {
     public let frameID: UInt32
     public let timestampUs: UInt64

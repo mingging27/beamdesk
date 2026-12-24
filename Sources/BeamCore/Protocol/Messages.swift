@@ -486,8 +486,6 @@ public enum ControlMessage: Codable, Sendable, Equatable {
         activeConfig: StreamConfig,
         audioSampleRate: Int,
         audioChannels: Int,
-        directUDPPort: UInt16,
-        pathKind: TransportPathKind,
         grantedDeviceKey: String?
     )
     case clientDisplayMetrics(widthPx: Int, heightPx: Int)
@@ -500,15 +498,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     /// The iPad app went to the background or came back.
     case pauseStream
     case resumeStream
-    case abrFeedback(
-        rttMs: Double,
-        lossRate: Double,
-        receivedFPS: Double,
-        decodeMs: Double,
-        fecRecovered: Int,
-        lastPresentedFrameID: UInt32,
-        lossSampleCount1s: Int = 0
-    )
+    /// What arrived on the iPad during the last second.
+    case abrFeedback(lossRate: Double, lossSampleCount1s: Int, receivedFPS: Double)
     case clipboardUpdate(text: String, originID: String)
     /// Insert `text` at the Mac's cursor in one piece. The same `id` again means that the answer got lost, not that the
     /// text should be inserted twice.

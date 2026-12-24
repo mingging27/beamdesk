@@ -7,13 +7,11 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public struct Slot {
         public let payload: Payload
         public let frameID: UInt32
-        public let hostTimestampUs: UInt64
         public let ackedInputID: UInt32
 
-        public init(payload: Payload, frameID: UInt32, hostTimestampUs: UInt64, ackedInputID: UInt32) {
+        public init(payload: Payload, frameID: UInt32, ackedInputID: UInt32) {
             self.payload = payload
             self.frameID = frameID
-            self.hostTimestampUs = hostTimestampUs
             self.ackedInputID = ackedInputID
         }
     }
@@ -21,18 +19,15 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public struct SubmitOutcome {
         public let shouldScheduleDraw: Bool
         public let supersededFrameID: UInt32?
-        public let supersededHostTimestampUs: UInt64
         public let effectiveAckedInputID: UInt32
 
         public init(
             shouldScheduleDraw: Bool,
             supersededFrameID: UInt32?,
-            supersededHostTimestampUs: UInt64,
             effectiveAckedInputID: UInt32
         ) {
             self.shouldScheduleDraw = shouldScheduleDraw
             self.supersededFrameID = supersededFrameID
-            self.supersededHostTimestampUs = supersededHostTimestampUs
             self.effectiveAckedInputID = effectiveAckedInputID
         }
     }
@@ -51,24 +46,20 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public func submit(
         payload: Payload,
         frameID: UInt32,
-        hostTimestampUs: UInt64,
         ackedInputID: UInt32
     ) -> SubmitOutcome {
         lock.withLock {
             var supersededID: UInt32? = nil
-            var supersededHostTs: UInt64 = 0
             var mergedAckedInputID = ackedInputID
 
             if let existing = pendingSlot {
                 supersededID = existing.frameID
-                supersededHostTs = existing.hostTimestampUs
                 mergedAckedInputID = max(existing.ackedInputID, ackedInputID)
             }
 
             pendingSlot = Slot(
                 payload: payload,
                 frameID: frameID,
-                hostTimestampUs: hostTimestampUs,
                 ackedInputID: mergedAckedInputID
             )
 
@@ -77,7 +68,6 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
             return SubmitOutcome(
                 shouldScheduleDraw: schedule,
                 supersededFrameID: supersededID,
-                supersededHostTimestampUs: supersededHostTs,
                 effectiveAckedInputID: mergedAckedInputID
             )
         }

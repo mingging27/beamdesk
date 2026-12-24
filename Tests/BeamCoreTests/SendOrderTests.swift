@@ -178,7 +178,7 @@ final class SendOrderTests: XCTestCase {
                     let shard = try XCTUnwrap(VideoShardPacket.decodeInner(plain))
                     let res = reassembler.ingest(shard, now: arrived.deliverAt)
                     if let maxAb = res.allAbandonedFrameIDs.max(),
-                       let ack = clientAck.markProcessed(frameID: maxAb, hostTimestampUs: 0, flags: [.abandoned]) {
+                       let ack = clientAck.markProcessed(frameID: maxAb, flags: [.abandoned]) {
                         let enc = try clientE2EE.encryptMedia(ack.encodeInner())
                         let outer = OuterPacket(type: .encryptedMedia, payload: enc)
                         link.clientToHostUDP.enqueue(outer, sizeBytes: outer.encode().count, at: arrived.deliverAt)
@@ -186,7 +186,7 @@ final class SendOrderTests: XCTestCase {
                     if let done = res.completedFrame {
                         let presAt = arrived.deliverAt + 0.004
                         presentedTimes.append(presAt)
-                        if let ack = clientAck.markProcessed(frameID: done.frameID, hostTimestampUs: done.timestampUs) {
+                        if let ack = clientAck.markProcessed(frameID: done.frameID) {
                             let enc = try clientE2EE.encryptMedia(ack.encodeInner())
                             let outer = OuterPacket(type: .encryptedMedia, payload: enc)
                             link.clientToHostUDP.enqueue(outer, sizeBytes: outer.encode().count, at: presAt)
@@ -199,7 +199,7 @@ final class SendOrderTests: XCTestCase {
 
                 for arrived in link.clientToHostUDP.drainArrivals(upTo: now) {
                     let plain = try hostE2EE.decryptMedia(arrived.packet.payload)
-                    let ack = try XCTUnwrap(FrameAckPacket.decodeInner(plain))
+                    let ack = try XCTUnwrap(FrameAckPacket.decodeBody(plain.dropFirst()))
                     let res = flow.onFrameAck(ack, now: arrived.deliverAt)
                     if res.accepted {
                         if let rtt = res.measuredRTTMs, let sentAt = res.ackedFrameSentAt {

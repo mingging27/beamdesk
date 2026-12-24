@@ -211,7 +211,7 @@ public final class ClientConnection {
 
     private func received(_ message: ControlMessage, on link: ClientLinkID) {
         switch message {
-        case let .hostInfo(_, _, _, _, _, _, _, grantedKey):
+        case let .hostInfo(_, _, _, _, _, grantedKey):
             if let key = secureSession.confirmHostInfoAuthenticated(hostID: hostID, grantedDeviceKey: grantedKey) {
                 onDeviceKeyGranted?(key)
             }

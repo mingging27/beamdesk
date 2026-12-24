@@ -35,11 +35,11 @@ public final class ClientStreamReceiver: @unchecked Sendable {
                 handler(pixelBuffer, meta)
             } else {
                 // No renderer attached: still advance cumulative UDP ACK so host does not stall.
-                self.markFramePresented(frameID: meta.frameID, hostTimestampUs: meta.hostTimestampUs, flags: [.abandoned])
+                self.markFramePresented(frameID: meta.frameID, flags: [.abandoned])
             }
         }
 
-        videoDecoder.setAbortHandler { [weak self] abandonedIDs, hostTs, flags, shouldReqKey in
+        videoDecoder.setAbortHandler { [weak self] abandonedIDs, flags, shouldReqKey in
             guard let self else { return }
             if flags.contains(.decodeError) {
                 self.onDecodeError?()
@@ -50,12 +50,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
                 }
             }
             if let maxID = abandonedIDs.max() {
-                self.sendCumulativeUDPFrameAck(
-                    frameID: maxID,
-                    hostTimestampUs: hostTs,
-                    flags: flags,
-                    decodeQueueDepth: self.videoDecoder.pendingQueueDepth
-                )
+                self.sendCumulativeUDPFrameAck(frameID: maxID, flags: flags)
             }
             if shouldReqKey {
                 self.requestKeyframeThrottled(now: ProcessInfo.processInfo.systemUptime)
@@ -86,12 +81,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
             let result = lock.withLock { reassembler.ingest(shard, now: now) }
 
             if let maxAbandoned = result.allAbandonedFrameIDs.max() {
-                sendCumulativeUDPFrameAck(
-                    frameID: maxAbandoned,
-                    hostTimestampUs: 0,
-                    flags: [.abandoned],
-                    decodeQueueDepth: videoDecoder.pendingQueueDepth
-                )
+                sendCumulativeUDPFrameAck(frameID: maxAbandoned, flags: [.abandoned])
             }
             if let completedFrame = result.completedFrame {
                 videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
@@ -107,12 +97,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
                 reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now)
             }
             if let maxDropped = res.allAbandonedFrameIDs.max() {
-                sendCumulativeUDPFrameAck(
-                    frameID: maxDropped,
-                    hostTimestampUs: 0,
-                    flags: [.abandoned],
-                    decodeQueueDepth: videoDecoder.pendingQueueDepth
-                )
+                sendCumulativeUDPFrameAck(frameID: maxDropped, flags: [.abandoned])
             }
             if res.shouldRequestKeyframe {
                 requestKeyframeThrottled(now: now)
@@ -134,23 +119,13 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     }
 
     /// Marks a decoded frame as presented (or abandoned when no renderer is available) and sends cumulative UDP ACK.
-    public func markFramePresented(frameID: UInt32, hostTimestampUs: UInt64, flags: FrameAckFlags = []) {
-        sendCumulativeUDPFrameAck(
-            frameID: frameID,
-            hostTimestampUs: hostTimestampUs,
-            flags: flags,
-            decodeQueueDepth: videoDecoder.pendingQueueDepth
-        )
+    public func markFramePresented(frameID: UInt32, flags: FrameAckFlags = []) {
+        sendCumulativeUDPFrameAck(frameID: frameID, flags: flags)
     }
 
     /// Marks a decoded frame superseded by a newer frame before display and advances cumulative UDP ACK.
-    public func markFrameSuperseded(frameID: UInt32, hostTimestampUs: UInt64) {
-        sendCumulativeUDPFrameAck(
-            frameID: frameID,
-            hostTimestampUs: hostTimestampUs,
-            flags: [.superseded],
-            decodeQueueDepth: videoDecoder.pendingQueueDepth
-        )
+    public func markFrameSuperseded(frameID: UInt32) {
+        sendCumulativeUDPFrameAck(frameID: frameID, flags: [.superseded])
     }
 
     /// Periodic 0.1s maintenance: re-sends latest cumulative ACK, abandons stalled partial frames, and retries keyframe requests.
@@ -161,23 +136,12 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         guard isPathVerified else { return }
 
         // 1. Re-send latest cumulative UDP ACK so a single lost ACK never triggers a 1s host stall
-        if let session = sessionProvider?() {
-            let depth = UInt8(min(255, max(0, videoDecoder.pendingQueueDepth)))
-            if let ack = ackAccumulator.latestAckForRetransmit(decodeQueueDepth: depth),
-               let encrypted = try? session.encryptMedia(ack.encodeInner()) {
-                sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
-            }
-        }
+        if let ack = ackAccumulator.latestAckForRetransmit() { send(ack) }
 
         // 2. Abandon partial frames whose shards stopped arriving while other traffic continued
         let stallRes = lock.withLock { reassembler.pollStalledFrames(now: now) }
         if let maxDropped = stallRes.allAbandonedFrameIDs.max() {
-            sendCumulativeUDPFrameAck(
-                frameID: maxDropped,
-                hostTimestampUs: 0,
-                flags: [.abandoned],
-                decodeQueueDepth: videoDecoder.pendingQueueDepth
-            )
+            sendCumulativeUDPFrameAck(frameID: maxDropped, flags: [.abandoned])
         }
         if stallRes.shouldRequestKeyframe {
             requestKeyframeThrottled(now: now)
@@ -211,10 +175,6 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         lock.withLock { reassembler.totalFramesDropped }
     }
 
-    public var latestProcessedFrameID: UInt32 {
-        ackAccumulator.latestProcessedFrameID
-    }
-
     public var localPendingCount: Int {
         ackAccumulator.localPendingCount
     }
@@ -241,25 +201,12 @@ public final class ClientStreamReceiver: @unchecked Sendable {
 
     // MARK: - Private Helpers
 
-    private func sendCumulativeUDPFrameAck(
-        frameID: UInt32,
-        hostTimestampUs: UInt64,
-        flags: FrameAckFlags,
-        decodeQueueDepth: Int
-    ) {
-        let depth = UInt8(min(255, max(0, decodeQueueDepth)))
-        guard let ack = ackAccumulator.markProcessed(
-            frameID: frameID,
-            hostTimestampUs: hostTimestampUs,
-            flags: flags,
-            decodeQueueDepth: depth
-        ) else {
-            return
-        }
-        guard let session = sessionProvider?(),
-              let encrypted = try? session.encryptMedia(ack.encodeInner()) else {
-            return
-        }
+    private func sendCumulativeUDPFrameAck(frameID: UInt32, flags: FrameAckFlags) {
+        if let ack = ackAccumulator.markProcessed(frameID: frameID, flags: flags) { send(ack) }
+    }
+
+    private func send(_ ack: FrameAckPacket) {
+        guard let encrypted = try? sessionProvider?()?.encryptMedia(ack.encodeInner()) else { return }
         sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 

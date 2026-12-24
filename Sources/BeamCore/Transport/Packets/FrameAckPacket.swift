@@ -20,66 +20,26 @@ public struct FrameAckFlags: OptionSet, Sendable, Equatable {
     public static let retransmit = FrameAckFlags(rawValue: 1 << 4)
 }
 
-/// Compact 15-byte cumulative UDP acknowledgement sent per processed/abandoned frame (`InnerPayloadType.frameAck = 0x36`).
-/// Layout: `[type:1][latestProcessedFrameID:4][echoedHostTimestampUs:8][flags:1][decodeQueueDepth:1]`
+/// Compact 6-byte cumulative UDP acknowledgement sent per processed/abandoned frame (`InnerPayloadType.frameAck = 0x36`).
+/// Layout: `[type:1][latestProcessedFrameID:4][flags:1]`
 public struct FrameAckPacket: Sendable, Equatable {
-    public static let encodedSize = 15
-
     public let latestProcessedFrameID: UInt32
-    public let echoedHostTimestampUs: UInt64
     public let flags: FrameAckFlags
-    public let decodeQueueDepth: UInt8
 
-    public init(
-        latestProcessedFrameID: UInt32,
-        echoedHostTimestampUs: UInt64 = 0,
-        flags: FrameAckFlags = [],
-        decodeQueueDepth: UInt8 = 0
-    ) {
+    public init(latestProcessedFrameID: UInt32, flags: FrameAckFlags = []) {
         self.latestProcessedFrameID = latestProcessedFrameID
-        self.echoedHostTimestampUs = echoedHostTimestampUs
         self.flags = flags
-        self.decodeQueueDepth = decodeQueueDepth
     }
 
     public func encodeInner() -> Data {
-        var out = Data(capacity: Self.encodedSize)
-        out.append(InnerPayloadType.frameAck.rawValue)
+        var out = Data([InnerPayloadType.frameAck.rawValue])
         out.appendBigEndian(latestProcessedFrameID)
-        out.appendBigEndian(echoedHostTimestampUs)
         out.append(flags.rawValue)
-        out.append(decodeQueueDepth)
         return out
     }
 
-    public static func decodeInner(_ data: Data) -> FrameAckPacket? {
-        guard data.count >= Self.encodedSize else { return nil }
-        let s = data.startIndex
-        guard data[s] == InnerPayloadType.frameAck.rawValue,
-              let frameID = data.readBigEndianUInt32(at: 1),
-              let hostTs = data.readBigEndianUInt64(at: 5) else {
-            return nil
-        }
-        return FrameAckPacket(
-            latestProcessedFrameID: frameID,
-            echoedHostTimestampUs: hostTs,
-            flags: FrameAckFlags(rawValue: data[s + 13]),
-            decodeQueueDepth: data[s + 14]
-        )
-    }
-
     public static func decodeBody(_ body: Data) -> FrameAckPacket? {
-        guard body.count >= Self.encodedSize - 1 else { return nil }
-        let s = body.startIndex
-        guard let frameID = body.readBigEndianUInt32(at: 0),
-              let hostTs = body.readBigEndianUInt64(at: 4) else {
-            return nil
-        }
-        return FrameAckPacket(
-            latestProcessedFrameID: frameID,
-            echoedHostTimestampUs: hostTs,
-            flags: FrameAckFlags(rawValue: body[s + 12]),
-            decodeQueueDepth: body[s + 13]
-        )
+        guard let frameID = body.readBigEndianUInt32(at: 0), let flags = body.dropFirst(4).first else { return nil }
+        return FrameAckPacket(latestProcessedFrameID: frameID, flags: FrameAckFlags(rawValue: flags))
     }
 }

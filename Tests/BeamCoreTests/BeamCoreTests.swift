@@ -59,7 +59,7 @@ final class BeamCoreTests: XCTestCase {
     }
 
     func testProtocolVersionBumpedForStep1WireChanges() {
-        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 5)
+        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 7, "회신과 제어 메시지에서 필드를 뺐으므로 버전을 7 이상으로 올려야 합니다.")
     }
 
     func testProtocolVersionMismatchIsReportedOnBothPacketAndTCPDeframerAndBuildInfoIncludesProtocolVersion() {

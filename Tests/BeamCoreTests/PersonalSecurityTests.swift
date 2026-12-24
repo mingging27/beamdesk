@@ -1104,8 +1104,6 @@ final class PersonalSecurityTests: XCTestCase {
             activeConfig: StreamConfig.codingDefault(),
             audioSampleRate: 48_000,
             audioChannels: 2,
-            directUDPPort: BeamWire.defaultDirectPort,
-            pathKind: .homeWiFi,
             grantedDeviceKey: commit.grantedDeviceKeyBase64URL
         )
         let hostInfoInner = try hostInfoMsg.encodeInner()
@@ -1117,7 +1115,7 @@ final class PersonalSecurityTests: XCTestCase {
         let decryptedInner = try clientSession.decryptControl(hostInfoCipher)
         let jsonBody = decryptedInner.subdata(in: (decryptedInner.startIndex + 1)..<decryptedInner.endIndex)
         let decodedMsg = try ControlMessage.decodeJSON(jsonBody)
-        guard case let .hostInfo(decodedMacName, _, _, _, _, _, _, grantedKey) = decodedMsg else {
+        guard case let .hostInfo(decodedMacName, _, _, _, _, grantedKey) = decodedMsg else {
             return XCTFail("Expected decrypted hostInfo")
         }
         XCTAssertEqual(decodedMacName, secretMacName)

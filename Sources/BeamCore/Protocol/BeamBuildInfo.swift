@@ -25,12 +25,12 @@ public enum BeamBuildInfo {
         BeamWire.protocolVersion
     }
 
-    /// Full version summary for Settings screens (e.g. `v1.0.0 (abc1234 · 2026-12-24 · proto v5)`).
+    /// Full version summary for Settings screens (e.g. `v1.0.0 (abc1234 · 2026-12-24 · proto v7)`).
     public static var displaySummary: String {
         "v\(appVersion) (\(gitCommit) · \(buildDate) · proto v\(protocolVersion))"
     }
 
-    /// Compact version badge for the iPad measurement HUD (e.g. `abc1234 · 2026-12-24 · v5`).
+    /// Compact version badge for the iPad measurement HUD (e.g. `abc1234 · 2026-12-24 · v7`).
     public static var compactBadge: String {
         "\(gitCommit) · \(buildDate) · v\(protocolVersion)"
     }
