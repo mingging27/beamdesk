@@ -465,30 +465,22 @@ final class SendOrderTests: XCTestCase {
         let seq = EncoderOutputSequencer()
 
         // Frame 1 (forced initial keyframe) succeeds -> allocates wire frameID 1
-        let s1 = seq.beginSubmit()
-        XCTAssertTrue(s1.shouldForceKeyframe)
+        XCTAssertTrue(seq.beginSubmit())
         XCTAssertEqual(seq.allocateOutputFrameID(), 1)
 
         // Frame 2 is DROPPED by encoder -> NO wire frameID allocated!
-        let s2 = seq.beginSubmit()
-        XCTAssertFalse(s2.shouldForceKeyframe)
-        seq.markDroppedOrFailed(wasForcedKeyframe: s2.shouldForceKeyframe)
-        XCTAssertEqual(seq.currentFrameID, 1, "인코더가 버린 프레임에는 번호를 매기면 안 됩니다.")
+        XCTAssertFalse(seq.beginSubmit())
+        seq.markDroppedOrFailed(wasForcedKeyframe: false)
 
         // Frame 3 succeeds -> gets strictly contiguous frameID 2 (so iPad NEVER sees a false loss gap!)
-        let s3 = seq.beginSubmit()
-        XCTAssertFalse(s3.shouldForceKeyframe)
-        XCTAssertEqual(seq.allocateOutputFrameID(), 2)
+        XCTAssertFalse(seq.beginSubmit())
+        XCTAssertEqual(seq.allocateOutputFrameID(), 2, "인코더가 버린 프레임에는 번호를 매기면 안 됩니다.")
 
-        // Now a forced keyframe is requested, submitted, and DROPS -> MUST re-arm forceNextKeyframe!
+        // Now a forced keyframe is requested, submitted, and DROPS -> the next frame has to be one instead!
         seq.requestKeyframe()
-        let s4 = seq.beginSubmit()
-        XCTAssertTrue(s4.shouldForceKeyframe)
-        seq.markDroppedOrFailed(wasForcedKeyframe: s4.shouldForceKeyframe)
-        XCTAssertTrue(seq.isKeyframeForcedNext, "강제 키프레임 인코딩이 실패하면 다음 프레임에서 다시 시도해야 합니다.")
-
-        let s5 = seq.beginSubmit()
-        XCTAssertTrue(s5.shouldForceKeyframe)
+        XCTAssertTrue(seq.beginSubmit())
+        seq.markDroppedOrFailed(wasForcedKeyframe: true)
+        XCTAssertTrue(seq.beginSubmit(), "강제 키프레임 인코딩이 실패하면 다음 프레임에서 다시 시도해야 합니다.")
         XCTAssertEqual(seq.allocateOutputFrameID(), 3)
     }
 

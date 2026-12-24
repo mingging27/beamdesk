@@ -1,6 +1,6 @@
 import Foundation
 
-/// Schedules 33ms retries of `lastCapturedBuffer` whenever the hardware encoder drops a frame
+/// Schedules 33ms retries of the newest picture whenever the hardware encoder drops a frame
 /// and no newer capture arrives, preserving attached input IDs and respecting the 1-frame waiting slot.
 public final class DroppedFrameRetryController: @unchecked Sendable {
     public struct RetryAction: Equatable, Sendable {

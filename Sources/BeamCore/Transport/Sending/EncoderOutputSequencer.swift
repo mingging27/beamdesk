@@ -6,16 +6,9 @@ import Foundation
 public final class EncoderOutputSequencer: @unchecked Sendable {
     private let lock = NSLock()
     private let sequence = MonotonicFrameSequence()
-    private var nextToken: UInt64 = 0
     private var forceNextKeyframe: Bool = true
 
     public init() {}
-
-    public var currentFrameID: UInt32 { sequence.current }
-
-    public var isKeyframeForcedNext: Bool {
-        lock.withLock { forceNextKeyframe }
-    }
 
     public func requestKeyframe() {
         lock.withLock {
@@ -23,13 +16,11 @@ public final class EncoderOutputSequencer: @unchecked Sendable {
         }
     }
 
-    /// Called before submitting a frame to the encoder. Consumes `forceNextKeyframe` but does NOT allocate a wire `frameID`.
-    public func beginSubmit(forceKeyframe: Bool = false) -> (token: UInt64, shouldForceKeyframe: Bool) {
+    /// Call before submitting a frame to the encoder. Returns whether it has to be a keyframe, and allocates no wire `frameID`.
+    public func beginSubmit(forceKeyframe: Bool = false) -> Bool {
         lock.withLock {
-            nextToken &+= 1
-            let shouldForce = forceNextKeyframe || forceKeyframe
-            forceNextKeyframe = false
-            return (nextToken, shouldForce)
+            defer { forceNextKeyframe = false }
+            return forceNextKeyframe || forceKeyframe
         }
     }
 

@@ -91,10 +91,10 @@ public enum LocalUDPSelfCheck {
         let pState = PeriodicState()
         let encoder = VideoEncoder()
         do {
-            try encoder.configure(width: widthA, height: heightA, fps: 60, codec: .hevc, bitrateKbps: 12_000) { frame, _, _, _, _ in
+            try encoder.configure(width: widthA, height: heightA, fps: 60, codec: .hevc, bitrateKbps: 12_000) { output in
                 lock.withLock {
                     pState.totalEncoded += 1
-                    if frame.isKeyframe { pState.keyframeIDs.append(frame.frameID) }
+                    if output.frame.isKeyframe { pState.keyframeIDs.append(output.frame.frameID) }
                 }
             }
         } catch {
@@ -109,7 +109,7 @@ public enum LocalUDPSelfCheck {
 
         for i in 0..<300 {
             canvas.fillFrame(into: pb, scrollY: (i * 6) % heightA)
-            encoder.encode(pixelBuffer: pb, presentationTimeStamp: CMTime(value: CMTimeValue(i * 16_667), timescale: 1_000_000))
+            encoder.encode(.init(pixelBuffer: pb, presentationTime: CMTime(value: CMTimeValue(i * 16_667), timescale: 1_000_000)))
         }
         encoder.flush()
         encoder.invalidate()
@@ -132,8 +132,8 @@ public enum LocalUDPSelfCheck {
             let box = Box()
             let encoder = VideoEncoder()
             do {
-                try encoder.configure(width: widthA, height: heightA, fps: 60, codec: .hevc, bitrateKbps: 1_500) { frame, _, _, _, _ in
-                    lock.withLock { box.sizes.append(frame.payload.count) }
+                try encoder.configure(width: widthA, height: heightA, fps: 60, codec: .hevc, bitrateKbps: 1_500) { output in
+                    lock.withLock { box.sizes.append(output.frame.payload.count) }
                 }
             } catch {
                 fputs("[FAIL] [Check 2] VideoEncoder.configure(\(mode)) 실패: \(error)\n", stderr)
@@ -143,7 +143,7 @@ public enum LocalUDPSelfCheck {
 
             for i in 0..<15 {
                 canvas.fillFrame(into: pb, scrollY: (i * 12) % heightA)
-                encoder.encode(pixelBuffer: pb, presentationTimeStamp: CMTime(value: CMTimeValue(i * 33_333), timescale: 1_000_000))
+                encoder.encode(.init(pixelBuffer: pb, presentationTime: CMTime(value: CMTimeValue(i * 33_333), timescale: 1_000_000)))
             }
             encoder.flush()
             let preCount = lock.withLock { box.sizes.count }
@@ -151,11 +151,7 @@ public enum LocalUDPSelfCheck {
             canvas.fillFrame(into: pb, scrollY: (14 * 12) % heightA)
             for p in 0..<3 {
                 let pts = CMTime(value: CMTimeValue((15 + p) * 100_000), timescale: 1_000_000)
-                encoder.encode(
-                    pixelBuffer: pb,
-                    presentationTimeStamp: pts,
-                    rateBudget: .sharpening(maxFrameBytes: 100_000)
-                )
+                encoder.encode(.init(pixelBuffer: pb, presentationTime: pts, rateBudget: .sharpening(maxFrameBytes: 100_000)))
                 if mode == "immediateRestore" {
                     encoder.updateBitrate(kbps: 1_500)
                 }

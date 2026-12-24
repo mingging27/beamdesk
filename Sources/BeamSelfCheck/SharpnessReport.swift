@@ -111,9 +111,9 @@ private final class EncodedLink: @unchecked Sendable {
             self.decodedFrames.signal()
         }
         do {
-            try encoder.configure(width: width, height: height, fps: fps, codec: .hevc, bitrateKbps: kbps) { [weak self] frame, _, _, _, _ in
+            try encoder.configure(width: width, height: height, fps: fps, codec: .hevc, bitrateKbps: kbps) { [weak self] output in
                 guard let self else { return }
-                self.lock.withLock { self.encoded = frame }
+                self.lock.withLock { self.encoded = output.frame }
             }
         } catch {
             return nil
@@ -129,11 +129,11 @@ private final class EncodedLink: @unchecked Sendable {
     func show(_ screen: CVPixelBuffer, after seconds: TimeInterval, budget: VideoEncoder.EncodeRateBudget? = nil) -> String {
         clock += seconds
         lock.withLock { encoded = nil }
-        encoder.encode(
+        encoder.encode(.init(
             pixelBuffer: screen,
-            presentationTimeStamp: CMTime(seconds: clock, preferredTimescale: 1_000_000),
+            presentationTime: CMTime(seconds: clock, preferredTimescale: 1_000_000),
             rateBudget: budget
-        )
+        ))
         encoder.flush()
         guard let frame = lock.withLock({ encoded }) else {
             lastFrameBytes = 0
