@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import SwiftUI
 import AppKit
 import Network
@@ -105,6 +106,7 @@ public final class HostViewModel: ObservableObject {
     private var pairingCountdownTimer: Timer?
     private var approvalTimeoutTask: Task<Void, Never>?
     private var isApplyingServerConfig: Bool = false
+    private var permissionsCancellable: AnyCancellable?
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
@@ -169,6 +171,9 @@ public final class HostViewModel: ObservableObject {
         self.server = srv
         self.bridgeDelegate = bridge
 
+        permissionsCancellable = permissions.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         permissions.startMonitoring()
         refreshSystemInfo()
         startNetworkMonitor()

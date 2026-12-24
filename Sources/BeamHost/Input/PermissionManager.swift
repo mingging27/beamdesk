@@ -35,8 +35,10 @@ public final class PermissionManager: ObservableObject {
     }
 
     public func refresh() {
-        hasScreenRecording = CGPreflightScreenCaptureAccess()
-        hasAccessibility = AXIsProcessTrusted()
+        let sr = CGPreflightScreenCaptureAccess()
+        let ax = AXIsProcessTrusted()
+        if hasScreenRecording != sr { hasScreenRecording = sr }
+        if hasAccessibility != ax { hasAccessibility = ax }
     }
 
     public func requestScreenRecording() {
