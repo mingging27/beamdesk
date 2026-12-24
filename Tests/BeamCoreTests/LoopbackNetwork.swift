@@ -213,7 +213,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
-    var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
+    var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     var onProtocolVersionMismatch: (@Sendable () -> Void)?
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
@@ -282,7 +282,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
 
     fileprivate func receivedUDP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket, kind: TransportPathKind) {
         lock.withLock { udp[ObjectIdentifier(socket)] = socket }
-        onUDPDatagram?(packet, kind, ObjectIdentifier(socket))
+        onUDPDatagram?(packet, kind, Self.iPadAddress, ObjectIdentifier(socket))
     }
 
     fileprivate func peerClosed(_ socket: LoopbackNetwork.Socket) {

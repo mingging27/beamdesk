@@ -49,7 +49,7 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     /// Called exactly once per control connection, whichever side closed it, so the receiver has a single place
     /// to release everything tied to that connection.
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
-    var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
+    var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
     var onProtocolVersionMismatch: (@Sendable () -> Void)? { get set }
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)? { get set }
 

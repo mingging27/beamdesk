@@ -17,7 +17,11 @@ final class DirectHostTransportTests: XCTestCase {
 
     func testPacketsGoBothWaysOverTCPAndUDP() async throws {
         transport.onControlPacket = { [weak transport] packet, _, _, id in transport?.sendControl(packet, to: id) }
-        transport.onUDPDatagram = { [weak transport] packet, _, id in transport?.sendUDP(packet, to: id) }
+        let sender = Sender()
+        transport.onUDPDatagram = { [weak transport] packet, _, address, id in
+            sender.set(address)
+            transport?.sendUDP(packet, to: id)
+        }
         try transport.start(port: port, bindAddresses: [("127.0.0.1", .homeWiFi)])
         let packet = OuterPacket(type: .clientHello, payload: Data("안녕".utf8))
 
@@ -28,6 +32,7 @@ final class DirectHostTransportTests: XCTestCase {
         let udp = try await connect(using: .udp)
         let udpAnswer = await answer(to: packet.encode(), over: udp)
         XCTAssertEqual(udpAnswer, packet.encode())
+        XCTAssertEqual(sender.address, "127.0.0.1", "맥은 이 주소를 TCP로 로그인한 iPad의 주소와 비교합니다.")
     }
 
     /// The Mac app runs for weeks and may only have a few hundred sockets open.
@@ -84,6 +89,13 @@ final class DirectHostTransportTests: XCTestCase {
         private var value = 0
         var count: Int { lock.withLock { value } }
         func increment() { lock.withLock { value += 1 } }
+    }
+
+    private final class Sender: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        var address: String? { lock.withLock { value } }
+        func set(_ address: String) { lock.withLock { value = address } }
     }
 
     private struct NoAnswer: Error {}

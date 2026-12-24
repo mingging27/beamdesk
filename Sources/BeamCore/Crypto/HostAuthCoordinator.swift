@@ -430,12 +430,11 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         return (plaintext, session)
     }
 
-    /// Decrypts a UDP datagram ONLY using the active authenticated E2EE session (unauthenticated UDP cannot hijack or alter the session).
-    public func decryptActiveUDP(_ ciphertext: Data) -> (plaintext: Data, session: E2EESession)? {
-        guard let session = currentSession,
-              let plaintext = try? session.decryptMedia(ciphertext) else {
-            return nil
-        }
+    /// Decrypts a datagram ONLY if it comes from the address that logged in over TCP. Somebody on the way could otherwise
+    /// hold one back, send it on from elsewhere, and have the video sent there.
+    public func decryptActiveUDP(_ ciphertext: Data, from address: String) -> (plaintext: Data, session: E2EESession)? {
+        guard let session = lock.withLock({ active?.address == address ? active?.e2ee : nil }),
+              let plaintext = try? session.decryptMedia(ciphertext) else { return nil }
         return (plaintext, session)
     }
 

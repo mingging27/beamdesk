@@ -231,14 +231,14 @@ final class PersonalSecurityTests: XCTestCase {
         let badConfirm = AuthConfirmPayload(clientAuthTag: E2EESession.randomBytes(32))
         let res3 = host.verifyAuthConfirm(badConfirm, connID: spoofConnID, nowDate: t0.addingTimeInterval(12))
         guard case .reject = res3 else { return XCTFail("위조된 AuthConfirm은 거절되어야 합니다.") }
-        XCTAssertNil(host.decryptActiveUDP(E2EESession.randomBytes(64)), "인증되지 않은 UDP 패킷은 무시되어야 합니다.")
+        XCTAssertNil(host.decryptActiveUDP(E2EESession.randomBytes(64), from: "192.168.0.50"), "인증되지 않은 UDP 패킷은 무시되어야 합니다.")
         XCTAssertFalse(host.onTCPDisconnected(connID: spoofConnID), "비인증 소켓 종료가 활성 세션 종료로 이어지면 안 됩니다.")
 
         // 5. Legitimate owner's control & media encryption STILL works uninterrupted!
         XCTAssertEqual(host.currentActiveTCPConnID, legitTCPID)
         XCTAssertEqual(host.currentActiveUDPConnID, legitUDPID)
         let encMedia = try legitClientSession.encryptMedia(Data([0x36, 1, 2, 3]))
-        let dec = host.decryptActiveUDP(encMedia)
+        let dec = host.decryptActiveUDP(encMedia, from: "192.168.0.50")
         XCTAssertEqual(dec?.plaintext, Data([0x36, 1, 2, 3]), "공격 시도 후에도 기존 활성 화면/UDP 세션이 끊기지 않아야 합니다.")
     }
 

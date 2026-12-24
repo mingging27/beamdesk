@@ -109,4 +109,30 @@ final class AttackSurfaceTests: XCTestCase {
         XCTAssertEqual(closed, other.prefix(68).map(ObjectIdentifier.init), "가장 오래된 것부터 닫습니다.")
         XCTAssertEqual(reaper.trackedCount, 33)
     }
+
+    // MARK: - The iPad's own packets in other hands
+
+    /// Somebody on the way can hold back a packet of the iPad and send it on from his own address without being able to
+    /// read it. The Mac must not take that for the iPad and send the video there.
+    @MainActor
+    func testTheVideoStaysWithTheIPadWhoeverSendsItsPackets() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        let session = try XCTUnwrap(rig.connection.secureSession.currentSession)
+        let heldBack = OuterPacket(type: .encryptedMedia, payload: try session.encryptMedia(UDPProbeCodec.encodeProbe(nonce: 1)))
+        func arrives(from address: String, on socket: Socket) {
+            rig.network.host.onUDPDatagram?(heldBack, .homeWiFi, address, ObjectIdentifier(socket))
+        }
+
+        let stranger = Socket()
+        arrives(from: "192.168.35.66", on: stranger)
+        XCTAssertNotEqual(rig.server.authCoordinator.currentActiveUDPConnID, ObjectIdentifier(stranger))
+        await rig.waitForPicture("남이 패킷을 보낸 뒤의 화면")
+
+        // The iPad itself may come from another port than before.
+        let samePlace = Socket()
+        arrives(from: LoopbackHostTransport.iPadAddress, on: samePlace)
+        XCTAssertEqual(rig.server.authCoordinator.currentActiveUDPConnID, ObjectIdentifier(samePlace))
+        await rig.tearDown()
+    }
 }

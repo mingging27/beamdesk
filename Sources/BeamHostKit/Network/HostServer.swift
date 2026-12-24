@@ -257,8 +257,8 @@ public final class HostServer: @unchecked Sendable {
                 self.authCoordinator.onTCPDisconnected(connID: connID) ? connID : nil
             }
         }
-        transport.onUDPDatagram = { [weak self] packet, pathKind, udpID in
-            self?.handleUDPDatagram(packet, pathKind: pathKind, udpID: udpID)
+        transport.onUDPDatagram = { [weak self] packet, pathKind, address, udpID in
+            self?.handleUDPDatagram(packet, pathKind: pathKind, address: address, udpID: udpID)
         }
         transport.onProtocolVersionMismatch = { [weak self] in
             self?.delegate?.hostServerDidEncounterVersionMismatch(BeamWire.versionMismatchUserMessage)
@@ -409,10 +409,9 @@ public final class HostServer: @unchecked Sendable {
         }
     }
 
-    private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, udpID: ObjectIdentifier) {
+    private func handleUDPDatagram(_ packet: OuterPacket, pathKind: TransportPathKind, address: String, udpID: ObjectIdentifier) {
         guard packet.type == .encryptedMedia else { return }
-        // Unauthenticated UDP packets cannot decrypt under the active E2EE session and never alter activeUDPConnID.
-        guard let decrypted = authCoordinator.decryptActiveUDP(packet.payload),
+        guard let decrypted = authCoordinator.decryptActiveUDP(packet.payload, from: address),
               let typeByte = decrypted.plaintext.first,
               let innerType = InnerPayloadType(rawValue: typeByte) else {
             return

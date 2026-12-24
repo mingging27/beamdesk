@@ -37,7 +37,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     public var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
-    public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
+    public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onProtocolVersionMismatch: (@Sendable () -> Void)?
     public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
@@ -219,12 +219,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
 
     private func handleIncomingTCP(_ conn: NWConnection, boundIP: String) {
         let connID = ObjectIdentifier(conn)
-        let remoteDesc: String = {
-            if case let .hostPort(host, _) = conn.endpoint {
-                return HostBindPolicy.stripInterfaceZone("\(host)")
-            }
-            return HostBindPolicy.extractRemoteIP(from: "\(conn.endpoint)")
-        }()
+        let address = Self.remoteAddress(of: conn)
 
         lock.withLock {
             tcpConnections[connID] = conn
@@ -244,8 +239,8 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     return
                 }
                 self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", .info)
-                self.onControlConnected?(connID, remoteDesc)
-                self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
+                self.onControlConnected?(connID, address)
+                self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, address: address)
 
             case let .failed(err):
                 self.closeTCP(connID, reason: "TCP 오류: \(err.localizedDescription)")
@@ -258,7 +253,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         conn.start(queue: netQueue)
     }
 
-    private func receiveTCPLoop(_ conn: NWConnection, connID: ObjectIdentifier, pathKind: TransportPathKind, remoteKey: String) {
+    private func receiveTCPLoop(_ conn: NWConnection, connID: ObjectIdentifier, pathKind: TransportPathKind, address: String) {
         let isAuthedNow = lock.withLock { authenticatedTCPConnIDs.contains(connID) }
         let readLimit = isAuthedNow ? 65_536 : (BeamWire.maxPreAuthTCPBytes + 1)
         conn.receive(minimumIncompleteLength: 1, maximumLength: readLimit) { [weak self] data, _, isComplete, error in
@@ -295,14 +290,14 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     return
                 }
                 for pkt in result.packets {
-                    self.onControlPacket?(pkt, pathKind, remoteKey, connID)
+                    self.onControlPacket?(pkt, pathKind, address, connID)
                 }
             }
             if isComplete || error != nil {
                 self.closeTCP(connID, reason: "클라이언트 TCP 연결이 종료되었습니다.")
                 return
             }
-            self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteKey)
+            self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, address: address)
         }
     }
 
@@ -328,7 +323,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     self.closeUDP(udpID)
                     return
                 }
-                self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
+                self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind, address: Self.remoteAddress(of: conn))
             case .failed, .cancelled:
                 self.closeUDP(udpID)
             default:
@@ -338,20 +333,27 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         conn.start(queue: netQueue)
     }
 
-    private func receiveUDPLoop(_ conn: NWConnection, udpID: ObjectIdentifier, pathKind: TransportPathKind) {
+    private func receiveUDPLoop(_ conn: NWConnection, udpID: ObjectIdentifier, pathKind: TransportPathKind, address: String) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             // Anyone can send a datagram, so one from another app version is dropped silently.
             // A real mismatch is reported once, on the TCP connection.
             if let data, let pkt = OuterPacket.decode(data) {
-                self.onUDPDatagram?(pkt, pathKind, udpID)
+                self.onUDPDatagram?(pkt, pathKind, address, udpID)
             }
             if error == nil {
-                self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
+                self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind, address: address)
             } else {
                 self.closeUDP(udpID)
             }
         }
+    }
+
+    private static func remoteAddress(of connection: NWConnection) -> String {
+        if case let .hostPort(host, _) = connection.endpoint {
+            return HostBindPolicy.stripInterfaceZone("\(host)")
+        }
+        return HostBindPolicy.extractRemoteIP(from: "\(connection.endpoint)")
     }
 
     private func extractLocalIP(from conn: NWConnection) -> String? {
