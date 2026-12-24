@@ -164,28 +164,30 @@ public final class UDPConnectionReaper: @unchecked Sendable {
     }
 }
 
-/// Serializes E2EE control-channel encryption (monotonic nonce allocation) and TCP send on a single FIFO queue
-/// so concurrent senders can never invert wire order and trigger receiver replay-window rejections.
+/// Encrypts the Mac's control messages and hands them on, one after the other. The iPad counts them, so it can only read them in
+/// the order in which they were encrypted, and only on the connection that they were encrypted for.
 public final class SerializedControlSender: @unchecked Sendable {
+    public typealias Target = (session: E2EESession, connID: ObjectIdentifier)
+
     private let queue: DispatchQueue
 
     public init(label: String = "com.beamdesk.control.tx") {
         self.queue = DispatchQueue(label: label, qos: .userInteractive)
     }
 
+    /// - Parameter target: asked when it is the turn of this message. `nil` means that nobody is connected.
     public func encryptAndSend(
-        sessionProvider: @escaping @Sendable () -> E2EESession?,
-        innerData: Data,
-        send: @escaping @Sendable (OuterPacket) -> Void,
+        _ innerData: Data,
+        to target: @escaping @Sendable () -> Target?,
+        send: @escaping @Sendable (OuterPacket, ObjectIdentifier) -> Void,
         onSkipped: (@Sendable () -> Void)? = nil
     ) {
         queue.async {
-            guard let session = sessionProvider(),
-                  let encrypted = try? session.encryptControl(innerData) else {
+            guard let (session, connID) = target(), let encrypted = try? session.encryptControl(innerData) else {
                 onSkipped?()
                 return
             }
-            send(OuterPacket(type: .encryptedControl, payload: encrypted))
+            send(OuterPacket(type: .encryptedControl, payload: encrypted), connID)
         }
     }
 

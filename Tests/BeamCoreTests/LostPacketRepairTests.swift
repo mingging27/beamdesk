@@ -1,4 +1,3 @@
-import CryptoKit
 import XCTest
 @testable import BeamCore
 @testable import BeamHostKit
@@ -223,10 +222,7 @@ final class LostPacketRepairTests: XCTestCase {
         var sent: [(packet: VideoShardPacket, at: TimeInterval)] { lock.withLock { _sent } }
 
         init() throws {
-            let macKey = Curve25519.KeyAgreement.PrivateKey(), iPadKey = Curve25519.KeyAgreement.PrivateKey()
-            let salt = Data("repair".utf8)
-            let mac = E2EESession(role: .host, sharedSecret: try macKey.sharedSecretFromKeyAgreement(with: iPadKey.publicKey), transcriptSalt: salt)
-            let iPad = E2EESession(role: .client, sharedSecret: try iPadKey.sharedSecretFromKeyAgreement(with: macKey.publicKey), transcriptSalt: salt)
+            let (mac, iPad) = try E2EESession.pair()
             pipeline.canTransmit = { true }
             pipeline.sessionProvider = { mac }
             pipeline.sendEncryptedUDP = { [weak self] outer in

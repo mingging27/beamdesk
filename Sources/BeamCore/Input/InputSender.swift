@@ -51,11 +51,11 @@ final class InputSender {
 
     func send(_ input: TrackedInputPacket, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard routes.route(for: input.event) == .numbered else {
-            session.sendInputPacket(input.encodeInner(), overUDP: true)
+            session.sendDatagram(input.encodeInner())
             return
         }
         let numbered = NumberedInputs(first: nextNumber, inputs: [input]).encodeInner()
-        guard session.sendInputPacket(numbered, overUDP: false) else { return }
+        guard session.sendControl(numbered) else { return }
         nextNumber &+= 1
         if isNextOnlyOverTCP || numbered.count > Self.mostBytesInOnePacket / Self.mostRepeated {
             // The Mac holds back later ones until this one arrives.
@@ -77,7 +77,7 @@ final class InputSender {
         recent = recent.suffix(Self.mostRepeated)
         guard !recent.isEmpty else { return }
         let numbered = NumberedInputs(first: nextNumber &- UInt32(recent.count), inputs: recent.map(\.input))
-        session.sendInputPacket(numbered.encodeInner(), overUDP: true)
+        session.sendDatagram(numbered.encodeInner())
     }
 }
 

@@ -17,11 +17,16 @@ extension HostServer {
     }
 
     internal func handleEncryptedControl(_ ciphertext: Data, connID: ObjectIdentifier) {
-        guard let (plaintext, session) = authCoordinator.decryptActiveControl(ciphertext, from: connID),
-              let typeByte = plaintext.first,
-              let innerType = InnerPayloadType(rawValue: typeByte) else {
+        let decrypted: (plaintext: Data, session: E2EESession)?
+        do {
+            decrypted = try authCoordinator.decryptActiveControl(ciphertext, from: connID)
+        } catch {
+            endSession(reason: "iPad가 보낸 내용이 오는 길에 바뀌어 연결을 닫았습니다.") {
+                authCoordinator.onTCPDisconnected(connID: connID) ? connID : nil
+            }
             return
         }
+        guard let (plaintext, session) = decrypted, let innerType = plaintext.first.flatMap(InnerPayloadType.init(rawValue:)) else { return }
         let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
 
         switch innerType {
@@ -138,15 +143,9 @@ extension HostServer {
             let once = OnceContinuation(continuation)
             let finish: @Sendable () -> Void = { once.resume(returning: ()) }
             controlSender.encryptAndSend(
-                sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
-                innerData: inner,
-                send: { [weak self] packet in
-                    guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else {
-                        finish()
-                        return
-                    }
-                    self.transport.sendControl(packet, to: connID, completion: finish)
-                },
+                inner,
+                to: { [authCoordinator] in authCoordinator.activeControl },
+                send: { [transport] packet, connID in transport.sendControl(packet, to: connID, completion: finish) },
                 onSkipped: finish
             )
             DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.3, execute: finish)
@@ -156,12 +155,9 @@ extension HostServer {
     internal func sendControlMessage(_ msg: ControlMessage) {
         guard let inner = try? msg.encodeInner() else { return }
         controlSender.encryptAndSend(
-            sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
-            innerData: inner,
-            send: { [weak self] packet in
-                guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else { return }
-                self.transport.sendControl(packet, to: connID)
-            }
+            inner,
+            to: { [authCoordinator] in authCoordinator.activeControl },
+            send: { [transport] packet, connID in transport.sendControl(packet, to: connID) }
         )
     }
 }

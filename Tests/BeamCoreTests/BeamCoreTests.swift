@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 @testable import BeamHostKit
 
@@ -351,20 +350,7 @@ final class BeamCoreTests: XCTestCase {
     }
 
     func testE2EEAndUDPProbeRoundtrip() throws {
-        let cPriv = Curve25519.KeyAgreement.PrivateKey()
-        let sPriv = Curve25519.KeyAgreement.PrivateKey()
-        let cShared = try cPriv.sharedSecretFromKeyAgreement(with: sPriv.publicKey)
-        let sShared = try sPriv.sharedSecretFromKeyAgreement(with: cPriv.publicKey)
-        let transcript = E2EESession.buildTranscript(
-            clientPubKey: cPriv.publicKey.rawRepresentation,
-            serverPubKey: sPriv.publicKey.rawRepresentation,
-            clientNonce: E2EESession.randomBytes(16),
-            serverNonce: E2EESession.randomBytes(16),
-            clientDeviceID: "ipad",
-            hostID: "mac"
-        )
-        let host = E2EESession(role: .host, sharedSecret: sShared, transcriptSalt: transcript)
-        let client = E2EESession(role: .client, sharedSecret: cShared, transcriptSalt: transcript)
+        let (host, client) = try E2EESession.pair()
 
         let probe = UDPProbeCodec.encodeProbe(nonce: 0x1234_5678_9ABC_DEF0)
         let encProbe = try client.encryptMedia(probe)

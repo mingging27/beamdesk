@@ -110,7 +110,7 @@ final class InputDeliveryTests: XCTestCase {
     /// ⌘V must not overtake the text that it is supposed to paste.
     func testAKeyAfterAClipboardUpdateWaitsForIt() async {
         rig.network.holdTCP(for: 0.4)
-        XCTAssertTrue(rig.connection.sendClipboard(text: "붙여넣을 글", originID: "ipad"))
+        XCTAssertTrue(rig.connection.send(.clipboardUpdate(text: "붙여넣을 글", originID: "ipad")))
         await press(1...3)
         await rig.pause(0.2)
         XCTAssertEqual(pressedKeys, [])

@@ -164,7 +164,7 @@ final class FakeViewer: @unchecked Sendable {
     private func act(on result: ReassemblyResult, for connection: ClientConnection) {
         if let dropped = result.abandonedFrameIDs.last { acknowledge(dropped, flags: .abandoned, on: connection) }
         if !result.missing.isEmpty {
-            connection.secureSession.sendEncryptedUDP(RepairRequest(frames: result.missing).encodeInner())
+            connection.secureSession.sendDatagram(RepairRequest(frames: result.missing).encodeInner())
         }
         for frame in result.completed.map(\.frame) {
             lock.withLock {
@@ -181,7 +181,7 @@ final class FakeViewer: @unchecked Sendable {
 
     private func acknowledge(_ frameID: UInt32, flags: FrameAckFlags = [], on connection: ClientConnection) {
         guard let ack = acks.markProcessed(frameID: frameID, flags: flags) else { return }
-        connection.secureSession.sendEncryptedUDP(ack.encodeInner())
+        connection.secureSession.sendDatagram(ack.encodeInner())
     }
 }
 

@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 
 /// Tests verifying monotonic frame numbering, p10 RTT in-flight bounding, PTS monotonicity, and decode queue recovery.

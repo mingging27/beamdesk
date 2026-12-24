@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import BeamCore
 
 /// Host session orchestrator cleanly separated from `HostTransportLayer`.
@@ -68,7 +67,7 @@ public final class HostServer: @unchecked Sendable {
     ) {
         self.hostID = hostID
         self.hostName = hostName
-        self.authCoordinator = HostAuthCoordinator(hostID: hostID, registeredDevice: registeredDevice)
+        self.authCoordinator = HostAuthCoordinator(registeredDevice: registeredDevice)
         self.transport = transport
         self.captureEngine = captureEngine
         self.inputInjector = inputInjector
@@ -206,21 +205,14 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerDidLog("BeamDesk 호스트 서버 중지됨", level: .info)
     }
 
+    /// The iPad is told why, and does not come back by itself.
     public func disconnectActiveClient(reason: String = "맥에서 연결을 끊었습니다") {
-        Task { [weak self] in
-            await self?.disconnectActiveClientGracefully(reason: reason, recordManualCooldown: true)
+        guard authCoordinator.currentActiveTCPConnID != nil else { return }
+        authCoordinator.recordManualHostDisconnect()
+        Task { [self] in
+            await sendControlMessageAndWait(.disconnect(reason: reason))
+            endSession(reason: reason) { authCoordinator.clearActiveSession() }
         }
-    }
-
-    /// Sends `.disconnect(reason:)` before closing TCP (waiting up to 0.3s for flush) and applies a 10s
-    /// reconnect cooldown so iPad does not auto-reconnect after an explicit host disconnect or idle timeout.
-    func disconnectActiveClientGracefully(reason: String, recordManualCooldown: Bool = true) async {
-        let deviceID = authCoordinator.currentActiveClientID
-        if recordManualCooldown {
-            authCoordinator.recordManualHostDisconnect(deviceID: deviceID)
-        }
-        await sendControlMessageAndWait(.disconnect(reason: reason))
-        endSession(reason: reason) { authCoordinator.clearActiveSession() }
     }
 
     public func sendLocalClipboard(_ text: String) {
@@ -262,18 +254,11 @@ public final class HostServer: @unchecked Sendable {
 
     // MARK: - E2EE Mutual Handshake (Strict Pre-Auth Isolation)
 
-    internal func handleClientHello(_ payload: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
-        guard let hello = try? JSONDecoder().decode(ClientHelloPayload.self, from: payload) else {
-            refuse(connID, .failed)
-            return
-        }
-
+    internal func handleClientHello(_ hello: Data, pathKind: TransportPathKind, remoteKey: String, connID: ObjectIdentifier) {
         // Nothing about the active session may change before mutual auth completes.
         switch authCoordinator.handleClientHello(hello, pathKind: pathKind, remoteKey: remoteKey, connID: connID) {
-        case let .sendServerHello(serverHello):
-            if let json = try? JSONEncoder().encode(serverHello) {
-                transport.sendControl(OuterPacket(type: .serverHello, payload: json), to: connID)
-            }
+        case let .sendServerHello(answer):
+            transport.sendControl(OuterPacket(type: .serverHello, payload: answer), to: connID)
         case let .reject(refusal):
             refuse(connID, refusal)
         }
@@ -285,12 +270,7 @@ public final class HostServer: @unchecked Sendable {
         transport.disconnectControl(connectionID: connID)
     }
 
-    internal func handleAuthConfirm(_ payload: Data, connID: ObjectIdentifier) {
-        guard let confirm = try? JSONDecoder().decode(AuthConfirmPayload.self, from: payload) else {
-            transport.disconnectControl(connectionID: connID)
-            return
-        }
-
+    internal func handleAuthConfirm(_ confirm: Data, connID: ObjectIdentifier) {
         switch authCoordinator.verifyAuthConfirm(confirm, connID: connID) {
         case let .reject(refusal):
             refuse(connID, refusal)

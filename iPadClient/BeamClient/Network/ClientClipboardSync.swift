@@ -16,7 +16,7 @@ final class ClientClipboardSync {
         // Reading the clipboard makes iPadOS show a notice, so not without a reason.
         guard connection.secureSession.isAuthenticated,
               let text = UIPasteboard.general.string, !text.isEmpty,
-              connection.sendClipboard(text: text, originID: clientDeviceID) else { return nil }
+              connection.send(.clipboardUpdate(text: text, originID: clientDeviceID)) else { return nil }
         lastClipboardHash = ClipboardSyncHelper.contentHash(text)
         return "iPad 클립보드 → 맥북 전송됨"
     }

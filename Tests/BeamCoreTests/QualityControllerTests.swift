@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 
 final class QualityControllerTests: XCTestCase {
@@ -16,7 +15,7 @@ final class QualityControllerTests: XCTestCase {
 
     private func assertLargeKeyframeCompletesAt5Mbps(payloadBytes: Int) throws {
         let link = SimulatedNetworkLink(downlinkMbps: 5.0, uplinkMbps: 5.0, rttSeconds: 0.060, udpLossRate: 0.0)
-        let (hostE2EE, clientE2EE) = try makeE2EEPair()
+        let (hostE2EE, clientE2EE) = try E2EESession.pair()
         let reassembler = FrameReassembler()
 
         let payload = Data((0..<payloadBytes).map { UInt8($0 & 0xFF) })
@@ -77,7 +76,7 @@ final class QualityControllerTests: XCTestCase {
         // Test BOTH whole-last-frame loss and partial-shard loss before screen goes completely static!
         for dropEntireLastFrame in [true, false] {
             let link = SimulatedNetworkLink(downlinkMbps: 8.0, uplinkMbps: 8.0, rttSeconds: 0.050, udpLossRate: 0.0)
-            let (hostE2EE, clientE2EE) = try makeE2EEPair()
+            let (hostE2EE, clientE2EE) = try E2EESession.pair()
             let seq = MonotonicFrameSequence()
             let ptsAdjuster = MonotonicPTSAdjuster()
             let announcer = LatestFrameAnnouncer()
@@ -292,7 +291,7 @@ final class QualityControllerTests: XCTestCase {
 
     func testStallBurstHotspotLinkDoesNotCollapseQualityAndShowsLatestWithin0_2sAfterStall() throws {
         let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.050, udpLossRate: 0.0)
-        let (hostE2EE, clientE2EE) = try makeE2EEPair()
+        let (hostE2EE, clientE2EE) = try E2EESession.pair()
         let estimator = LinkEstimator(defaultInitialRTTMs: 50)
         let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator, ackStallTimeoutSeconds: 2.0)
         let qc = CodingQualityController(config: StreamConfig(targetBitrateKbps: 8_000), linkEstimator: estimator)
@@ -567,7 +566,7 @@ final class QualityControllerTests: XCTestCase {
     func testBandwidthDropWith150KBAnd300KBKeyframesAndUDPQualityController() throws {
         for keyframeBytes in [150_000, 300_000] {
             let link = SimulatedNetworkLink(downlinkMbps: 10.0, uplinkMbps: 10.0, rttSeconds: 0.040)
-            let (hostE2EE, clientE2EE) = try makeE2EEPair()
+            let (hostE2EE, clientE2EE) = try E2EESession.pair()
             let estimator = LinkEstimator(defaultInitialRTTMs: 40)
             let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
             let qc = CodingQualityController(linkEstimator: estimator)
@@ -763,19 +762,5 @@ final class QualityControllerTests: XCTestCase {
         }
         XCTAssertTrue(congested, "공유 LinkEstimator의 RTT 상승을 CodingQualityController가 별도 기록 없이 바로 감지해야 합니다.")
         XCTAssertLessThan(qc.currentFPS, 60)
-    }
-
-    // MARK: - Helpers
-
-    private func makeE2EEPair() throws -> (host: E2EESession, client: E2EESession) {
-        let hostPriv = Curve25519.KeyAgreement.PrivateKey()
-        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
-        let hostSecret = try hostPriv.sharedSecretFromKeyAgreement(with: clientPriv.publicKey)
-        let clientSecret = try clientPriv.sharedSecretFromKeyAgreement(with: hostPriv.publicKey)
-        let salt = Data("step3-test-salt".utf8)
-        return (
-            E2EESession(role: .host, sharedSecret: hostSecret, transcriptSalt: salt),
-            E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt)
-        )
     }
 }

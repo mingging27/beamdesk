@@ -48,7 +48,7 @@ public final class ClientConnection {
     public func connect(to target: ConnectTarget, hostID: UUID, clientDeviceID: String, authKey: Data) {
         self.hostID = hostID
         self.clientDeviceID = clientDeviceID
-        secureSession.configureCredentials(authMode: target.isPairing ? .pairing : .registered, authKeyData: authKey)
+        secureSession.configureCredentials(authKeyData: authKey)
         handle(.start(target, network))
     }
 
@@ -82,17 +82,15 @@ public final class ClientConnection {
         return false
     }
 
-    public func send(_ message: ControlMessage) {
-        guard let inner = try? message.encodeInner() else { return }
-        secureSession.sendEncryptedControl(inner)
-        if case .pasteText = message { inputSender.holdBehindTCP() }
-        if case .releaseAllInputs = message { inputSender.buttonsWereReleased() }
-    }
-
-    /// Returns `false` when the Mac has not proved who it is yet.
-    public func sendClipboard(text: String, originID: String) -> Bool {
-        guard secureSession.sendClipboardUpdate(text: text, originID: originID) else { return false }
-        inputSender.holdBehindTCP()
+    /// Returns `false`, without having sent anything, while the Mac has not accepted this iPad.
+    @discardableResult
+    public func send(_ message: ControlMessage) -> Bool {
+        guard let inner = try? message.encodeInner(), secureSession.sendControl(inner) else { return false }
+        switch message {
+        case .pasteText, .clipboardUpdate: inputSender.holdBehindTCP()
+        case .releaseAllInputs: inputSender.buttonsWereReleased()
+        default: break
+        }
         return true
     }
 
@@ -149,12 +147,12 @@ public final class ClientConnection {
         case .beginHandshake:
             inputSender.reset()
             onSessionReset?()
-            secureSession.beginHandshake(clientDeviceID: clientDeviceID)
+            secureSession.beginHandshake()
         case let .startUDP(route):
-            probeNonce = E2EESession.randomNonZeroUInt64()
+            probeNonce = .random(in: 1 ... .max)
             transport.startUDP(address: route.address, port: route.port)
         case .sendUDPProbe:
-            secureSession.sendEncryptedUDP(UDPProbeCodec.encodeProbe(nonce: probeNonce))
+            secureSession.sendDatagram(UDPProbeCodec.encodeProbe(nonce: probeNonce))
         case .pauseStream:
             send(.pauseStream)
         case .resumeStream:
@@ -168,7 +166,7 @@ public final class ClientConnection {
             sentAtUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000),
             lastRTTUs: UInt32(clamping: Int(pulse.lastRTT * 1_000_000))
         )
-        secureSession.sendEncryptedUDP(ping.encodeInner())
+        secureSession.sendDatagram(ping.encodeInner())
     }
 
     /// The radios on the way, in the iPad, the phone and the network, doze off after 0.04-0.1 s without a packet, and the
@@ -220,19 +218,21 @@ public final class ClientConnection {
         switch packet.type {
         case .serverHello:
             guard secureSession.currentPhase == .awaitingServerHello else { return }
-            switch secureSession.handleServerHello(packet.payload, clientDeviceName: deviceName) {
-            case .sentAuthConfirm:
+            if secureSession.handleServerHello(packet.payload, introducing: DeviceIntroduction(id: clientDeviceID, name: deviceName)) {
                 handle(.hostProved(link))
-            case let .abortedKeepStoredKey(reason):
-                handle(.routeFailed(link, .notOurMac(reason)))
+            } else {
+                handle(.routeFailed(link, .notOurMac("이 맥의 키를 모르는 기기가 대신 답했습니다.")))
             }
         case .authError:
             // Not encrypted, so it means nothing once the session is.
             guard !secureSession.isAuthenticated else { return }
             handle(.routeFailed(link, .refused(LoginRefusal(payload: packet.payload).message)))
         case .encryptedControl:
-            guard let message = secureSession.decryptControlMessage(packet.payload) else { return }
-            received(message, on: link)
+            do {
+                if let message = try secureSession.decryptControl(packet.payload) { received(message, on: link) }
+            } catch {
+                handle(.routeFailed(link, .unreachable("맥이 보낸 내용이 오는 길에 바뀌었습니다.")))
+            }
         default:
             break
         }

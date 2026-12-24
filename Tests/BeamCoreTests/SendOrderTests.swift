@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 
 /// Tests verifying strict ordered UDP shard transmission, keyframe pacing, loss gating, and pipeline restart behavior.
@@ -82,7 +81,7 @@ final class SendOrderTests: XCTestCase {
 
     func test100MbpsZeroLossFECONLargeKeyframes10SecondsContinuousScrollNoStallOver0_3s() throws {
         let keyframeSizes = [60_000, 150_000, 300_000, 566_000]
-        let (hostE2EE, clientE2EE) = try makeE2EEPair()
+        let (hostE2EE, clientE2EE) = try E2EESession.pair()
 
         for keyBytes in keyframeSizes {
             let link = SimulatedNetworkLink(downlinkMbps: 100.0, uplinkMbps: 100.0, rttSeconds: 0.020, udpLossRate: 0.0)
@@ -511,19 +510,5 @@ final class SendOrderTests: XCTestCase {
         _ = reassembler.somethingElseArrived(now: 2.100)
         let f3Res = reassembler.ingest(FrameChunker.chunk(frame: f3, fecEnabled: false)[0], now: 2.200)
         XCTAssertEqual(f3Res.abandonedFrameIDs, [2, 3], "다른 패킷은 오는데 특정 프레임만 0.16초 이상 진행이 없으면 만료해야 합니다. 3은 2를 참조합니다.")
-    }
-
-    // MARK: - Helpers
-
-    private func makeE2EEPair() throws -> (host: E2EESession, client: E2EESession) {
-        let hostPriv = Curve25519.KeyAgreement.PrivateKey()
-        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
-        let hostSecret = try hostPriv.sharedSecretFromKeyAgreement(with: clientPriv.publicKey)
-        let clientSecret = try clientPriv.sharedSecretFromKeyAgreement(with: hostPriv.publicKey)
-        let salt = Data("step3-1-test-salt".utf8)
-        return (
-            E2EESession(role: .host, sharedSecret: hostSecret, transcriptSalt: salt),
-            E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt)
-        )
     }
 }

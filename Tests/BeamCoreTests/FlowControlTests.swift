@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 
 final class FlowControlTests: XCTestCase {
@@ -527,13 +526,7 @@ private final class SimulatedStreamingScenario {
             rttSeconds: initialRTTSeconds,
             udpLossRate: 0.0
         )
-        let hostPriv = Curve25519.KeyAgreement.PrivateKey()
-        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
-        let hostSecret = try hostPriv.sharedSecretFromKeyAgreement(with: clientPriv.publicKey)
-        let clientSecret = try clientPriv.sharedSecretFromKeyAgreement(with: hostPriv.publicKey)
-        let salt = Data("step2-sim-salt".utf8)
-        self.hostSession = E2EESession(role: .host, sharedSecret: hostSecret, transcriptSalt: salt)
-        self.clientSession = E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt)
+        (hostSession, clientSession) = try E2EESession.pair()
 
         self.initialFPS = fps
         let estimator = LinkEstimator(defaultInitialRTTMs: initialRTTSeconds * 1_000.0)

@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import BeamCore
@@ -92,19 +91,11 @@ struct LoopbackPair {
     let clientSock: LocalUDPSocket
 
     static func make() -> LoopbackPair? {
-        let host = Curve25519.KeyAgreement.PrivateKey(), client = Curve25519.KeyAgreement.PrivateKey()
-        guard let hostSecret = try? host.sharedSecretFromKeyAgreement(with: client.publicKey),
-              let clientSecret = try? client.sharedSecretFromKeyAgreement(with: host.publicKey),
+        guard let e2ee = try? E2EESession.pair(),
               let hostSock = LocalUDPSocket.createBoundLoopback(),
               let clientSock = LocalUDPSocket.createBoundLoopback() else {
             return nil
         }
-        let salt = Data("beamdesk-local-selfcheck".utf8)
-        return LoopbackPair(
-            hostE2EE: E2EESession(role: .host, sharedSecret: hostSecret, transcriptSalt: salt),
-            clientE2EE: E2EESession(role: .client, sharedSecret: clientSecret, transcriptSalt: salt),
-            hostSock: hostSock,
-            clientSock: clientSock
-        )
+        return LoopbackPair(hostE2EE: e2ee.host, clientE2EE: e2ee.client, hostSock: hostSock, clientSock: clientSock)
     }
 }

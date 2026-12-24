@@ -136,6 +136,50 @@ final class AttackSurfaceTests: XCTestCase {
         await rig.tearDown()
     }
 
+    /// Without being able to read them, somebody on the way could still leave out the messages that he does not like, such as
+    /// the one that a key came up.
+    @MainActor
+    func testAControlMessageThatWasTakenOutIsNoticedByEitherSide() async throws {
+        for lane in [LoopbackNetwork.Lane.tcpUp, .tcpDown] {
+            let rig = LoopbackRig()
+            try await rig.startStreaming()
+            await rig.pause(0.1)
+            let connections = rig.network.client.openedAddresses.count
+            rig.network.takeOut(oneFrom: lane)
+            for _ in 0..<2 {
+                if lane == .tcpUp { rig.connection.send(.requestKeyframe) } else { rig.server.sendLocalClipboard("글") }
+            }
+            await rig.wait("연결을 다시 엶 (\(lane))") { rig.network.client.openedAddresses.count > connections }
+            await rig.waitForPicture("다시 연결한 화면 (\(lane))")
+            await rig.tearDown()
+        }
+    }
+
+    /// The iPad comes back again and again while the Mac has a lot to say. Nothing meant for the last connection may end up on
+    /// the new one, where it would look like an attack.
+    @MainActor
+    func testWhatTheMacSaysStaysOnTheConnectionItWasMeantFor() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        let text = String(repeating: "가", count: 300_000)
+        let talking = Task.detached { [server = rig.server] in
+            while !Task.isCancelled {
+                server.sendLocalClipboard(text)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        for round in 1...15 {
+            let connections = rig.network.client.openedAddresses.count
+            // The goodbye gets lost, so on the Mac the new session takes the place of the old one.
+            rig.network.takeOut(oneFrom: .tcpUp)
+            rig.connect()
+            await rig.waitForPicture("\(round)번째 다시 연결")
+            XCTAssertEqual(rig.network.client.openedAddresses.count, connections + 1, "한 번에 연결되어야 합니다.")
+        }
+        talking.cancel()
+        await rig.tearDown()
+    }
+
     // MARK: - What the iPad believes before the login
 
     /// A refusal is not encrypted, so anybody on the way could have written it.

@@ -1,28 +1,32 @@
 import Foundation
-import CryptoKit
 
-/// Host-side mutual authentication & pre-auth session-isolation state machine used by `HostServer` and security tests.
-/// Guarantees:
-/// - Unauthenticated connections NEVER touch the active session.
-/// - 6-digit PIN is completely absent; accepts ONLY a valid 2-min single-use 256-bit QR key (with Mac approval)
-///   OR the single Keychain-registered iPad's 256-bit key.
-/// - Replays are rejected via fresh 32B CSPRNG nonces, ephemeral X25519 keys, and single-use pending handshake consumption.
-/// - Constant-time HMAC comparison via `E2EESession.constantTimeEqual`.
+/// Decides who may use the Mac: whoever has the key of the one registered iPad, or the key from the QR code on the Mac's screen
+/// and a click on the Mac.
+///
+/// - A login changes nothing about the active session until it is complete.
+/// - `NoiseHandshake` proves on both sides who has the key, and that nobody repeats an old login.
+/// - The key from a QR code works once and for two minutes. The iPad gets another one for later.
 public final class HostAuthCoordinator: @unchecked Sendable {
+    /// Which of the Mac's keys somebody used.
+    enum LoginKey: Equatable, Sendable {
+        case registered(RegisteredDevice)
+        case pairing(id: String)
+    }
+
+    /// Somebody who has proved to have the key.
     public struct VerifiedPendingSession: Sendable {
         public let connID: ObjectIdentifier
         public let pathKind: TransportPathKind
-        public let clientDeviceID: String
         public let clientDeviceName: String
-        let remoteKey: String
-        let authMode: HandshakeAuthMode
-        let sharedSecret: SharedSecret
-        let transcript: Data
+        public let clientDeviceID: String
+        let address: String
+        let key: LoginKey
+        let session: E2EESession
     }
 
     /// Whoever is rejected is told why and disconnected.
     public enum ClientHelloOutcome: Sendable {
-        case sendServerHello(ServerHelloPayload)
+        case sendServerHello(Data)
         case reject(LoginRefusal)
     }
 
@@ -51,45 +55,35 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         let tcpConnID: ObjectIdentifier
         var udpConnID: ObjectIdentifier?
         let e2ee: E2EESession
-        let deviceID: String
         let deviceName: String
         let address: String
     }
 
-    private struct PendingHandshake {
+    /// Between the two messages of the iPad.
+    private struct PendingLogin {
         let pathKind: TransportPathKind
-        let clientDeviceID: String
-        let authMode: HandshakeAuthMode
-        let pairingID: String?
-        let authKeyData: Data
-        let sharedSecret: SharedSecret
-        let transcript: Data
-        let expectedClientAuthTag: Data
-        let remoteKey: String
-        let createdAt: TimeInterval
+        let address: String
+        let key: LoginKey
+        let session: E2EESession
     }
 
     private let lock = NSLock()
-    let hostID: String
     public let pairingManager: PairingSessionManager
     let preAuthGuard: PreAuthConnectionGuard
     let rateLimiter: AuthRateLimiter
 
     private var registeredDevice: RegisteredDevice?
-    private var pendingHandshakes: [ObjectIdentifier: PendingHandshake] = [:]
+    private var pendingLogins: [ObjectIdentifier: PendingLogin] = [:]
     private var liveTCPConnIDs: Set<ObjectIdentifier> = []
     private var active: ActiveSession?
-    private let maxConcurrentPendingHandshakes = 8
-    private var manualDisconnectCooldowns: [String: Date] = [:]
+    private var noReconnectBefore: Date?
 
     public init(
-        hostID: String,
         registeredDevice: RegisteredDevice? = nil,
         pairingManager: PairingSessionManager = PairingSessionManager(),
         preAuthGuard: PreAuthConnectionGuard = PreAuthConnectionGuard(),
         rateLimiter: AuthRateLimiter = AuthRateLimiter(maxFailuresBeforeLock: 5)
     ) {
-        self.hostID = hostID
         self.registeredDevice = registeredDevice
         self.pairingManager = pairingManager
         self.preAuthGuard = preAuthGuard
@@ -120,8 +114,9 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         lock.withLock { active?.address }
     }
 
-    public var currentActiveClientID: String? {
-        lock.withLock { active?.deviceID }
+    /// Where a control message goes and which session it belongs to. They change together, so ask for both at once.
+    public var activeControl: (session: E2EESession, connID: ObjectIdentifier)? {
+        lock.withLock { active.map { ($0.e2ee, $0.tcpConnID) } }
     }
 
     /// Revokes the registered device immediately and returns any active TCP connection ID that must be disconnected.
@@ -129,7 +124,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     public func revokeRegisteredDevice() -> ObjectIdentifier? {
         lock.withLock {
             registeredDevice = nil
-            pendingHandshakes.removeAll()
+            pendingLogins.removeAll()
             defer { active = nil }
             return active?.tcpConnID
         }
@@ -155,7 +150,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         let allowed = preAuthGuard.recordIncomingBytes(connID: connID, byteCount: byteCount, now: now)
         if !allowed {
             lock.withLock {
-                _ = pendingHandshakes.removeValue(forKey: connID)
+                _ = pendingLogins.removeValue(forKey: connID)
                 _ = liveTCPConnIDs.remove(connID)
             }
         }
@@ -168,7 +163,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         if !expired.isEmpty {
             lock.withLock {
                 for id in expired {
-                    pendingHandshakes.removeValue(forKey: id)
+                    pendingLogins.removeValue(forKey: id)
                     liveTCPConnIDs.remove(id)
                 }
             }
@@ -176,185 +171,74 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         return expired
     }
 
-    /// Handles an unauthenticated `ClientHelloPayload` in complete isolation from any active session!
+    /// The first message of a login. Whoever does not have a key learns nothing but that.
     public func handleClientHello(
-        _ hello: ClientHelloPayload,
+        _ hello: Data,
         pathKind: TransportPathKind,
         remoteKey: String,
         connID: ObjectIdentifier,
-        nowDate: Date = Date(),
-        nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+        nowDate: Date = Date()
     ) -> ClientHelloOutcome {
-        // Reject automatic reconnects for 10 seconds after Mac user explicitly disconnected this device
-        let inManualCooldown = lock.withLock {
-            manualDisconnectCooldowns = manualDisconnectCooldowns.filter { $0.value > nowDate }
-            return manualDisconnectCooldowns[hello.clientDeviceID] != nil
-        }
-        if inManualCooldown {
-            return .reject(.endedOnMac)
-        }
-
-        // Rate-limit strictly by remote IP (ignoring changing ephemeral port and attacker-supplied clientDeviceID)
-        let rateKey = HostBindPolicy.extractRemoteIP(from: remoteKey)
-        if let remaining = rateLimiter.lockoutRemainingSeconds(for: rateKey, now: nowDate) {
+        // Without the port, which is another one every time.
+        let address = HostBindPolicy.extractRemoteIP(from: remoteKey)
+        if let remaining = rateLimiter.lockoutRemainingSeconds(for: address, now: nowDate) {
             return .reject(.tooManyAttempts(retryAfter: Int(ceil(remaining))))
         }
-
-        guard hello.clientNonce.count >= 16,
-              let clientPubKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: hello.clientEphemeralPublicKey) else {
-            return .reject(.failed)
-        }
-
-        let resolvedAuthKey: Data
-        let pairingID: String?
-
-        switch hello.authMode {
-        case .pairing:
-            guard let activePairing = pairingManager.peekActive(now: nowDate) else {
-                return .reject(.unknownKey)
+        for (key, secret) in acceptedKeys(at: nowDate) {
+            var handshake = NoiseHandshake(presharedKey: secret)
+            guard let (answer, session) = try? handshake.answer(hello) else { continue }
+            return lock.withLock {
+                if case .registered = key, let noReconnectBefore, nowDate < noReconnectBefore { return .reject(.endedOnMac) }
+                liveTCPConnIDs.insert(connID)
+                pendingLogins[connID] = PendingLogin(pathKind: pathKind, address: address, key: key, session: session)
+                return .sendServerHello(answer)
             }
-            resolvedAuthKey = activePairing.keyData
-            pairingID = activePairing.pairingID
-
-        case .registered:
-            guard let device = currentRegisteredDevice,
-                  device.id == hello.clientDeviceID,
-                  let keyData = device.authKeyData else {
-                _ = rateLimiter.recordFailure(for: rateKey, now: nowDate)
-                return .reject(.unknownKey)
-            }
-            resolvedAuthKey = keyData
-            pairingID = nil
         }
-
-        let serverPrivKey = Curve25519.KeyAgreement.PrivateKey()
-        guard let sharedSecret = try? serverPrivKey.sharedSecretFromKeyAgreement(with: clientPubKey) else {
-            return .reject(.failed)
-        }
-
-        let serverNonce = E2EESession.randomBytes(32)
-        let transcript = E2EESession.buildTranscript(
-            clientPubKey: hello.clientEphemeralPublicKey,
-            serverPubKey: serverPrivKey.publicKey.rawRepresentation,
-            clientNonce: hello.clientNonce,
-            serverNonce: serverNonce,
-            clientDeviceID: hello.clientDeviceID,
-            hostID: hostID,
-            authMode: hello.authMode
-        )
-
-        let serverTag = E2EESession.computeAuthTag(
-            sharedSecret: sharedSecret,
-            authKey: resolvedAuthKey,
-            transcript: transcript,
-            label: "Server"
-        )
-        let expectedClientTag = E2EESession.computeAuthTag(
-            sharedSecret: sharedSecret,
-            authKey: resolvedAuthKey,
-            transcript: transcript,
-            label: "Client"
-        )
-
-        // Store ONLY in per-connection `pendingHandshakes`! Never touch active session before auth finishes.
-        lock.withLock {
-            _ = liveTCPConnIDs.insert(connID)
-            if pendingHandshakes.count >= maxConcurrentPendingHandshakes,
-               let oldest = pendingHandshakes.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
-                pendingHandshakes.removeValue(forKey: oldest)
-            }
-            pendingHandshakes[connID] = PendingHandshake(
-                pathKind: pathKind,
-                clientDeviceID: hello.clientDeviceID,
-                authMode: hello.authMode,
-                pairingID: pairingID,
-                authKeyData: resolvedAuthKey,
-                sharedSecret: sharedSecret,
-                transcript: transcript,
-                expectedClientAuthTag: expectedClientTag,
-                remoteKey: rateKey,
-                createdAt: nowUptime
-            )
-        }
-
-        // Notice: ZERO plaintext hostName in ServerHelloPayload!
-        return .sendServerHello(
-            ServerHelloPayload(
-                serverEphemeralPublicKey: serverPrivKey.publicKey.rawRepresentation,
-                hostID: hostID,
-                serverNonce: serverNonce,
-                serverAuthTag: serverTag
-            )
-        )
+        return .reject(refusalOfUnknownKey(from: address, at: nowDate))
     }
 
-    /// Verifies `AuthConfirmPayload` in constant time and enforces single-use QR invalidation.
-    /// STILL does NOT touch any active session until `commitAuthenticatedSession(...)` runs!
+    private func acceptedKeys(at now: Date) -> [(key: LoginKey, secret: Data)] {
+        var keys: [(LoginKey, Data)] = []
+        if let device = currentRegisteredDevice, let secret = device.authKeyData { keys.append((.registered(device), secret)) }
+        if let pairing = pairingManager.peekActive(now: now) { keys.append((.pairing(id: pairing.pairingID), pairing.keyData)) }
+        return keys
+    }
+
+    private func refusalOfUnknownKey(from address: String, at now: Date) -> LoginRefusal {
+        rateLimiter.recordFailure(for: address, now: now).map { .tooManyAttempts(retryAfter: Int($0)) } ?? .unknownKey
+    }
+
+    /// The second message, with which the iPad proves that it understood the Mac's answer and introduces itself. Somebody who
+    /// only repeats the first message of an old login gets no further than this.
     public func verifyAuthConfirm(
-        _ confirm: AuthConfirmPayload,
+        _ confirm: Data,
         connID: ObjectIdentifier,
         nowDate: Date = Date(),
         nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> AuthConfirmOutcome {
-        // Consume pending handshake entry immediately so replaying AuthConfirm on the same connection ALWAYS fails
-        guard let pending = lock.withLock({ pendingHandshakes.removeValue(forKey: connID) }) else {
-            return .reject(.failed)
+        guard let pending = lock.withLock({ pendingLogins.removeValue(forKey: connID) }) else { return .reject(.failed) }
+        guard let plaintext = try? pending.session.decryptControl(confirm),
+              let device = try? JSONDecoder().decode(DeviceIntroduction.self, from: plaintext) else {
+            return .reject(refusalOfUnknownKey(from: pending.address, at: nowDate))
         }
-
-        guard E2EESession.constantTimeEqual(confirm.clientAuthTag, pending.expectedClientAuthTag) else {
-            if let lockedSeconds = rateLimiter.recordFailure(for: pending.remoteKey, now: nowDate) {
-                return .reject(.tooManyAttempts(retryAfter: Int(lockedSeconds)))
-            }
-            return .reject(.unknownKey)
-        }
-
-        // If this was a QR pairing attempt, atomically consume the single-use QR NOW so it can NEVER be reused!
-        if pending.authMode == .pairing {
-            guard pairingManager.consumeSingleUse(pairingID: pending.pairingID, now: nowDate) != nil else {
-                return .reject(.unknownKey)
-            }
-        } else {
-            // Re-verify registered device wasn't revoked between ClientHello and AuthConfirm
-            let stillValid: Bool = lock.withLock {
-                guard let reg = registeredDevice,
-                      reg.id == pending.clientDeviceID,
-                      let keyData = reg.authKeyData else { return false }
-                return E2EESession.constantTimeEqual(keyData, pending.authKeyData)
-            }
-            guard stillValid else { return .reject(.unknownKey) }
-        }
-
-        // Decrypt client's friendly name (sent encrypted inside AuthConfirmPayload, NEVER plaintext!)
-        let decryptedName: String = {
-            if let enc = confirm.encryptedDeviceName,
-               let name = E2EESession.openHandshakeDeviceName(
-                   enc,
-                   sharedSecret: pending.sharedSecret,
-                   authKey: pending.authKeyData,
-                   transcript: pending.transcript
-               ),
-               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return name
-            }
-            return "iPad (\(PairingPayload.shortFingerprint(for: pending.clientDeviceID)))"
-        }()
-
         let verified = VerifiedPendingSession(
             connID: connID,
             pathKind: pending.pathKind,
-            clientDeviceID: pending.clientDeviceID,
-            clientDeviceName: decryptedName,
-            remoteKey: pending.remoteKey,
-            authMode: pending.authMode,
-            sharedSecret: pending.sharedSecret,
-            transcript: pending.transcript
+            clientDeviceName: device.name,
+            clientDeviceID: device.id,
+            address: pending.address,
+            key: pending.key,
+            session: pending.session
         )
-
-        if pending.authMode == .pairing {
+        switch pending.key {
+        case .registered:
+            return .readyToCommit(verified)
+        case let .pairing(id):
+            // From now on nobody else can use the QR code, whatever is clicked on the Mac.
+            guard pairingManager.consumeSingleUse(pairingID: id, now: nowDate) != nil else { return .reject(.unknownKey) }
             preAuthGuard.markAwaitingUserApproval(connID, now: nowUptime)
             return .requiresManualApproval(verified)
         }
-        return .readyToCommit(verified)
     }
 
     /// Commits a verified (and, for QR pairing, Mac-approved) session as the active session.
@@ -370,17 +254,15 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         }
         guard approved else { return reject(.declinedOnMac) }
 
-        let session = E2EESession(role: .host, sharedSecret: verified.sharedSecret, transcriptSalt: verified.transcript)
         let outcome = lock.withLock { () -> CommitOutcome in
             guard liveTCPConnIDs.contains(verified.connID) else {
                 return reject(.failed)
             }
             let device: RegisteredDevice
             var grantedKey: String?
-            switch verified.authMode {
+            switch verified.key {
             case .pairing:
-                // Issue a fresh 256-bit persistent device key (distinct from the burned single-use QR key!)
-                // Registering a new device automatically replaces & revokes any previous device key (1 device max).
+                // A new key, because the one from the QR code was on a screen. It replaces the one of the last iPad.
                 let persistentKey = RegisteredDevice.generatePersistentKeyBase64URL()
                 device = RegisteredDevice(
                     id: verified.clientDeviceID,
@@ -390,10 +272,9 @@ public final class HostAuthCoordinator: @unchecked Sendable {
                     lastConnectedAt: nowDate
                 )
                 grantedKey = persistentKey
-            case .registered:
-                guard var existing = registeredDevice, existing.id == verified.clientDeviceID else {
-                    return reject(.unknownKey)
-                }
+            case let .registered(used):
+                // It may have been revoked or replaced since the login began.
+                guard var existing = registeredDevice, existing.authKeyBase64URL == used.authKeyBase64URL else { return reject(.unknownKey) }
                 existing.lastConnectedAt = nowDate
                 existing.name = verified.clientDeviceName
                 device = existing
@@ -405,27 +286,26 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             registeredDevice = device
             active = ActiveSession(
                 tcpConnID: verified.connID,
-                e2ee: session,
-                deviceID: verified.clientDeviceID,
+                e2ee: verified.session,
                 deviceName: verified.clientDeviceName,
-                address: verified.remoteKey
+                address: verified.address
             )
             return .activated(ActivatedSession(
-                session: session,
+                session: verified.session,
                 registeredDevice: device,
                 grantedDeviceKeyBase64URL: grantedKey,
                 previousTCPConnIDToClose: previous
             ))
         }
-        if case .activated = outcome { rateLimiter.recordSuccess(for: verified.remoteKey) }
+        if case .activated = outcome { rateLimiter.recordSuccess(for: verified.address) }
         return outcome
     }
 
-    /// Decrypts a control packet ONLY if it arrived on the active session's TCP connection.
-    public func decryptActiveControl(_ ciphertext: Data, from connID: ObjectIdentifier) -> (plaintext: Data, session: E2EESession)? {
-        guard let session = lock.withLock({ active?.tcpConnID == connID ? active?.e2ee : nil }),
-              let plaintext = try? session.decryptControl(ciphertext) else { return nil }
-        return (plaintext, session)
+    /// - Returns: `nil` when `connID` is not the connection of the active session.
+    /// - Throws: when this is not the next message of the iPad. Nothing that follows could be read either.
+    public func decryptActiveControl(_ ciphertext: Data, from connID: ObjectIdentifier) throws -> (plaintext: Data, session: E2EESession)? {
+        guard let active = activeControl, active.connID == connID else { return nil }
+        return (try active.session.decryptControl(ciphertext), active.session)
     }
 
     /// Decrypts a datagram ONLY if it comes from the address that logged in over TCP. Somebody on the way could otherwise
@@ -451,7 +331,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         preAuthGuard.remove(connID)
         return lock.withLock {
             _ = liveTCPConnIDs.remove(connID)
-            pendingHandshakes.removeValue(forKey: connID)
+            pendingLogins.removeValue(forKey: connID)
             guard active?.tcpConnID == connID else { return false }
             active = nil
             return true
@@ -469,12 +349,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Records a Mac-initiated manual disconnect so auto-reconnect attempts from the same device are rejected for 10s.
-    public func recordManualHostDisconnect(deviceID: String?, nowDate: Date = Date(), cooldownSeconds: TimeInterval = 10.0) {
-        guard let deviceID, !deviceID.isEmpty else { return }
-        lock.withLock {
-            manualDisconnectCooldowns = manualDisconnectCooldowns.filter { $0.value > nowDate }
-            manualDisconnectCooldowns[deviceID] = nowDate.addingTimeInterval(max(1.0, cooldownSeconds))
-        }
+    /// Call when somebody at the Mac ends the session. For ten seconds the iPad may not come back by itself.
+    public func recordManualHostDisconnect(nowDate: Date = Date()) {
+        lock.withLock { noReconnectBefore = nowDate.addingTimeInterval(10) }
     }
 }

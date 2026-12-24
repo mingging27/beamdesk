@@ -1,5 +1,4 @@
 import XCTest
-import CryptoKit
 @testable import BeamCore
 
 final class SessionLifecycleTests: XCTestCase {
@@ -9,7 +8,7 @@ final class SessionLifecycleTests: XCTestCase {
     // MARK: - S1: Pairing while server is OFF & QR invalidation on network-change restart
 
     func testS1PairingFromStoppedServerProducesValidAuthQRAndRestartClearsQR() async throws {
-        let host = HostAuthCoordinator(hostID: "mac-s1")
+        let host = HostAuthCoordinator()
         var serverRunning = false
         var displayedQR: PairingSessionManager.ActivePairing? = nil
 
@@ -32,19 +31,15 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertTrue(serverRunning)
 
         // Verify iPad can actually authenticate with that QR!
-        let clientAuth = ClientAuthCoordinator()
-        let hello = clientAuth.beginHandshake(clientDeviceID: "ipad-s1", authMode: .pairing)
+        var iPad = SteppingIPad(key: qr.keyData)
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
         host.onTCPConnected(connID: connID, from: "192.168.35.40")
-        let helloOut = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID)
-        guard case let .sendServerHello(serverHello) = helloOut else {
+        let helloOut = host.handleClientHello(try iPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID)
+        guard case let .sendServerHello(answer) = helloOut else {
             return XCTFail("꺼진 서버에서 만든 QR로 인증 시도가 성공해야 합니다 (실제: \(helloOut)).")
         }
-        guard case let .verified(confirm, _) = clientAuth.verifyServerHello(serverHello, authKeyData: qr.keyData, clientDeviceName: "Owner iPad") else {
-            return XCTFail("클라이언트가 QR 키로 ServerHello를 검증할 수 있어야 합니다.")
-        }
-        guard case .requiresManualApproval = host.verifyAuthConfirm(confirm, connID: connID) else {
+        guard case .requiresManualApproval = host.verifyAuthConfirm(try iPad.confirm(answer).message, connID: connID) else {
             return XCTFail("호스트가 QR 키로 AuthConfirm을 검증하고 승인 대기에 들어가야 합니다.")
         }
 
@@ -77,44 +72,45 @@ final class SessionLifecycleTests: XCTestCase {
 
     func testS2ManualDisconnectRejectsAutoReconnectFor10sThenAllowsManualConnectWhileNetworkDropStillReconnects() throws {
         let key = PairingKeyCodec.generate256BitKey()
-        let host = HostAuthCoordinator(
-            hostID: "mac-s2",
-            registeredDevice: RegisteredDevice(id: "ipad-s2", name: "Owner iPad", authKeyBase64URL: key.base64URL)
-        )
+        let host = HostAuthCoordinator(registeredDevice: RegisteredDevice(id: "ipad-s2", name: "Owner iPad", authKeyBase64URL: key.base64URL))
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-        func tryConnect(at date: Date) -> HostAuthCoordinator.ClientHelloOutcome {
-            let client = ClientAuthCoordinator()
-            let hello = client.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered)
+        func tryConnect(at date: Date, key: Data = key.raw) throws -> HostAuthCoordinator.ClientHelloOutcome {
+            var iPad = SteppingIPad(key: key)
             let conn = DummyConn()
             let connID = ObjectIdentifier(conn)
             host.onTCPConnected(connID: connID, from: "192.168.35.40")
-            return host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID, nowDate: date)
+            return host.handleClientHello(try iPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID, nowDate: date)
         }
 
         // 1. Accidental network drop (NOT manual disconnect): immediate auto-reconnect at +1s MUST succeed!
         _ = host.clearActiveSession()
-        if case .sendServerHello = tryConnect(at: t0.addingTimeInterval(1.0)) {
+        if case .sendServerHello = try tryConnect(at: t0.addingTimeInterval(1.0)) {
             // OK
         } else {
             return XCTFail("네트워크 끊김 직후 자동 재연결은 그대로 허용되어야 합니다.")
         }
 
         // 2. Mac-initiated manual disconnect at t0 + 5s:
-        host.recordManualHostDisconnect(deviceID: "ipad-s2", nowDate: t0.addingTimeInterval(5.0))
+        host.recordManualHostDisconnect(nowDate: t0.addingTimeInterval(5.0))
         _ = host.clearActiveSession()
 
         // Within 10s (at +6s and +14.5s): auto-reconnect MUST be rejected with "맥에서 연결을 끊었습니다"!
         for dt in [6.0, 14.5] {
-            let outcome = tryConnect(at: t0.addingTimeInterval(dt))
+            let outcome = try tryConnect(at: t0.addingTimeInterval(dt))
             guard case let .reject(refusal) = outcome else {
                 return XCTFail("맥에서 직접 끊은 뒤 10초 내(\(dt)s) 자동 재접속은 거절되어야 합니다.")
             }
             XCTAssertEqual(refusal, .endedOnMac)
         }
+        // Whoever scans a new QR code wants to connect.
+        let qr = host.pairingManager.beginPairing(now: t0.addingTimeInterval(6))
+        guard case .sendServerHello = try tryConnect(at: t0.addingTimeInterval(7), key: qr.keyData) else {
+            return XCTFail("맥에서 끊은 직후라도 QR을 새로 스캔하면 연결할 수 있어야 합니다.")
+        }
 
         // 3. After 10s (at +15.1s): user taps [다시 연결] -> MUST succeed (and rate limiter MUST NOT have locked out the user)!
-        let afterCooldown = tryConnect(at: t0.addingTimeInterval(15.1))
+        let afterCooldown = try tryConnect(at: t0.addingTimeInterval(15.1))
         guard case .sendServerHello = afterCooldown else {
             return XCTFail("10초가 지난 뒤 사용자가 수동으로 다시 연결하면 성공해야 합니다 (실제: \(afterCooldown)).")
         }
@@ -167,10 +163,7 @@ final class SessionLifecycleTests: XCTestCase {
 
     func testS3DisconnectBeforeApprovalKeepsOldKeyAndLeavesNoActiveSession() throws {
         let oldKey = PairingKeyCodec.generate256BitKey()
-        let host = HostAuthCoordinator(
-            hostID: "mac-s3",
-            registeredDevice: RegisteredDevice(id: "ipad-s3", name: "Existing iPad", authKeyBase64URL: oldKey.base64URL)
-        )
+        let host = HostAuthCoordinator(registeredDevice: RegisteredDevice(id: "ipad-s3", name: "Existing iPad", authKeyBase64URL: oldKey.base64URL))
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let qr = host.pairingManager.beginPairing(now: t0)
 
@@ -179,22 +172,13 @@ final class SessionLifecycleTests: XCTestCase {
         let connID = ObjectIdentifier(conn)
         host.onTCPConnected(connID: connID, from: "192.168.35.40", now: 100.0)
 
-        let clientAuth = ClientAuthCoordinator()
-        let hello = clientAuth.beginHandshake(clientDeviceID: "ipad-s3", authMode: .pairing)
-        guard case let .sendServerHello(serverHello) = host.handleClientHello(
-            hello,
-            pathKind: .homeWiFi,
-            remoteKey: "192.168.0.50",
-            connID: connID,
-            nowDate: t0.addingTimeInterval(5),
-            nowUptime: 100.0
+        var iPad = SteppingIPad(key: qr.keyData, id: "ipad-s3")
+        guard case let .sendServerHello(answer) = host.handleClientHello(
+            try iPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID, nowDate: t0.addingTimeInterval(5)
         ) else {
             return XCTFail("Expected ServerHello")
         }
-        guard case let .verified(confirm, _) = clientAuth.verifyServerHello(serverHello, authKeyData: qr.keyData, clientDeviceName: "Existing iPad") else {
-            return XCTFail("Expected verified ServerHello")
-        }
-        guard case let .requiresManualApproval(verified) = host.verifyAuthConfirm(confirm, connID: connID, nowDate: t0.addingTimeInterval(6)) else {
+        guard case let .requiresManualApproval(verified) = host.verifyAuthConfirm(try iPad.confirm(answer).message, connID: connID, nowDate: t0.addingTimeInterval(6)) else {
             return XCTFail("Expected requiresManualApproval")
         }
 
@@ -213,22 +197,13 @@ final class SessionLifecycleTests: XCTestCase {
         let reconnectConn = DummyConn()
         let reconnectID = ObjectIdentifier(reconnectConn)
         host.onTCPConnected(connID: reconnectID, from: "192.168.35.40", now: 120.0)
-        let client2 = ClientAuthCoordinator()
-        let hello2 = client2.beginHandshake(clientDeviceID: "ipad-s3", authMode: .registered)
-        guard case let .sendServerHello(sh2) = host.handleClientHello(
-            hello2,
-            pathKind: .homeWiFi,
-            remoteKey: "192.168.0.50",
-            connID: reconnectID,
-            nowDate: t0.addingTimeInterval(20),
-            nowUptime: 120.0
+        var iPad2 = SteppingIPad(key: oldKey.raw, id: "ipad-s3")
+        guard case let .sendServerHello(answer2) = host.handleClientHello(
+            try iPad2.hello(), pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: reconnectID, nowDate: t0.addingTimeInterval(20)
         ) else {
             return XCTFail("기존 키로 다시 접속할 수 있어야 합니다.")
         }
-        guard case let .verified(cf2, _) = client2.verifyServerHello(sh2, authKeyData: oldKey.raw, clientDeviceName: "Existing iPad") else {
-            return XCTFail("기존 키 검증 성공해야 합니다.")
-        }
-        guard case let .readyToCommit(v2) = host.verifyAuthConfirm(cf2, connID: reconnectID, nowDate: t0.addingTimeInterval(20)) else {
+        guard case let .readyToCommit(v2) = host.verifyAuthConfirm(try iPad2.confirm(answer2).message, connID: reconnectID, nowDate: t0.addingTimeInterval(20)) else {
             return XCTFail("기존 키 AuthConfirm 성공해야 합니다.")
         }
         guard case .activated = host.commitAuthenticatedSession(v2, approved: true, nowDate: t0.addingTimeInterval(20)) else {
@@ -240,14 +215,13 @@ final class SessionLifecycleTests: XCTestCase {
         let slowConn = DummyConn()
         let slowID = ObjectIdentifier(slowConn)
         host.onTCPConnected(connID: slowID, from: "192.168.35.40", now: 200.0)
-        let client3 = ClientAuthCoordinator()
-        let hello3 = client3.beginHandshake(clientDeviceID: "ipad-slow", authMode: .pairing)
-        guard case let .sendServerHello(sh3) = host.handleClientHello(
-            hello3, pathKind: .homeWiFi, remoteKey: "192.168.0.51", connID: slowID,
-            nowDate: t0.addingTimeInterval(35), nowUptime: 200.0
+        var slowIPad = SteppingIPad(key: qr2.keyData, id: "ipad-slow")
+        guard case let .sendServerHello(answer3) = host.handleClientHello(
+            try slowIPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.0.51", connID: slowID, nowDate: t0.addingTimeInterval(35)
         ),
-        case let .verified(cf3, _) = client3.verifyServerHello(sh3, authKeyData: qr2.keyData, clientDeviceName: "Slow iPad"),
-        case .requiresManualApproval = host.verifyAuthConfirm(cf3, connID: slowID, nowDate: t0.addingTimeInterval(36), nowUptime: 200.0) else {
+        case .requiresManualApproval = host.verifyAuthConfirm(
+            try slowIPad.confirm(answer3).message, connID: slowID, nowDate: t0.addingTimeInterval(36), nowUptime: 200.0
+        ) else {
             return XCTFail("Expected slow pairing request")
         }
         XCTAssertTrue(host.drainExpiredPreAuthConnections(now: 259.0).isEmpty, "60초 미만에는 승인 대기가 만료되면 안 됩니다.")
@@ -365,16 +339,16 @@ final class SessionLifecycleTests: XCTestCase {
             }
         }
 
-        let host = HostAuthCoordinator(hostID: "mac-s6")
+        let host = HostAuthCoordinator()
         let qr = host.pairingManager.beginPairing()
         let client = ClientSecureSessionController(transport: RecordingClientTransport(), keyStore: FailingKeyStore())
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
         host.onTCPConnected(connID: connID, from: "192.168.35.40")
-        let hello = client.beginHandshake(clientDeviceID: "ipad-s6", authMode: .pairing, authKeyData: qr.keyData)
-        guard case let .sendServerHello(sh) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.70", connID: connID),
-              let shData = try? JSONEncoder().encode(sh),
-              case .sentAuthConfirm = client.handleServerHello(shData, clientDeviceName: "iPad") else {
+        client.configureCredentials(authKeyData: qr.keyData)
+        guard let hello = client.beginHandshake(),
+              case let .sendServerHello(answer) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.70", connID: connID),
+              client.handleServerHello(answer, introducing: DeviceIntroduction(id: "ipad-s6", name: "iPad")) else {
             return XCTFail("Expected pairing handshake to succeed")
         }
         let granted = PairingKeyCodec.generate256BitKey()
@@ -386,25 +360,21 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertFalse(errMsg.contains(granted.base64URL), "오류 메시지에 실제 키 내용이 절대 포함되면 안 됩니다.")
     }
 
-    // MARK: - S7: Auth rate limit keys strictly on remote IP (ignores changing port & clientDeviceID) and prunes stale records
+    // MARK: - S7: Auth rate limit keys strictly on remote IP (ignores changing port & key) and prunes stale records
 
-    func testS7AuthRateLimiterAccumulatesByIPOnlyAcrossChangingPortsAndDeviceIDsAndPrunesStaleEntries() {
+    func testS7AuthRateLimiterAccumulatesByIPOnlyAcrossChangingPortsAndPrunesStaleEntries() throws {
         let validKey = PairingKeyCodec.generate256BitKey()
-        let host = HostAuthCoordinator(
-            hostID: "mac-s7",
-            registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: validKey.base64URL)
-        )
+        let host = HostAuthCoordinator(registeredDevice: RegisteredDevice(id: "ipad-owner", name: "Owner iPad", authKeyBase64URL: validKey.base64URL))
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-        // Attacker connects 5 times from the SAME IP with DIFFERENT ephemeral ports and DIFFERENT clientDeviceIDs
+        // Attacker connects 5 times from the SAME IP with DIFFERENT ephemeral ports and DIFFERENT keys
         for attempt in 0..<5 {
             let conn = DummyConn()
             let connID = ObjectIdentifier(conn)
             host.onTCPConnected(connID: connID, from: "192.168.35.40")
-            let client = ClientAuthCoordinator()
-            let hello = client.beginHandshake(clientDeviceID: "attacker-\(attempt)", authMode: .registered)
+            var attacker = SteppingIPad(key: PairingKeyCodec.generate256BitKey().raw)
             let out = host.handleClientHello(
-                hello,
+                try attacker.hello(),
                 pathKind: .homeWiFi,
                 remoteKey: "192.168.0.200:\(50_000 + attempt)",
                 connID: connID,
@@ -415,21 +385,20 @@ final class SessionLifecycleTests: XCTestCase {
             }
         }
 
-        // 6th attempt from the SAME IP (even with yet another port & even guessing the real owner's deviceID) MUST be locked out!
+        // 6th attempt from the SAME IP (even with yet another port & even with the right key) MUST be locked out!
         let sixthConn = DummyConn()
         let sixthID = ObjectIdentifier(sixthConn)
         host.onTCPConnected(connID: sixthID, from: "192.168.35.40")
-        let client6 = ClientAuthCoordinator()
-        let hello6 = client6.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered)
+        var iPad = SteppingIPad(key: validKey.raw)
         let lockedOut = host.handleClientHello(
-            hello6,
+            try iPad.hello(),
             pathKind: .homeWiFi,
             remoteKey: "192.168.0.200:59999",
             connID: sixthID,
             nowDate: t0.addingTimeInterval(10.0)
         )
         guard case let .reject(refusal) = lockedOut else {
-            return XCTFail("같은 IP에서 포트·기기 ID를 바꿔 5회 실패하면 6번째는 보안 잠금으로 차단되어야 합니다.")
+            return XCTFail("같은 IP에서 포트·키를 바꿔 5회 실패하면 6번째는 보안 잠금으로 차단되어야 합니다.")
         }
         guard case .tooManyAttempts = refusal else {
             return XCTFail("보안 잠금이 반환되어야 합니다 (실제: \(refusal)).")
@@ -614,13 +583,8 @@ final class SessionLifecycleTests: XCTestCase {
     // MARK: - Other Bug #6: Control message encryption and TCP send execute atomically on one serial queue
 
     func testOtherBug6SerializedControlSenderPreservesMonotonicSequenceUnderHeavyConcurrentSenders() throws {
-        let hostPriv = Curve25519.KeyAgreement.PrivateKey()
-        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
-        let sharedHost = try hostPriv.sharedSecretFromKeyAgreement(with: clientPriv.publicKey)
-        let sharedClient = try clientPriv.sharedSecretFromKeyAgreement(with: hostPriv.publicKey)
-        let salt = Data("control-order-test-salt".utf8)
-        let hostSession = E2EESession(role: .host, sharedSecret: sharedHost, transcriptSalt: salt)
-        let clientSession = E2EESession(role: .client, sharedSecret: sharedClient, transcriptSalt: salt)
+        let (hostSession, clientSession) = try E2EESession.pair()
+        let connection = DummyConn(), connID = ObjectIdentifier(connection)
 
         final class WireRecorder: @unchecked Sendable {
             private let lock = NSLock()
@@ -636,9 +600,10 @@ final class SessionLifecycleTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: totalMessages) { i in
             let inner = Data("msg-\(i)".utf8)
             sender.encryptAndSend(
-                sessionProvider: { hostSession },
-                innerData: inner,
-                send: { pkt in
+                inner,
+                to: { (hostSession, connID) },
+                send: { pkt, target in
+                    XCTAssertEqual(target, connID)
                     // Inject a tiny delay on odd packets to maximize race pressure if not serialized
                     if i % 2 == 0 { Thread.sleep(forTimeInterval: 0.0001) }
                     recorder.append(pkt)

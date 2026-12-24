@@ -30,3 +30,22 @@ final class RecordingClientTransport: ClientTransportLayer, @unchecked Sendable 
     func sendTCP(_ packet: OuterPacket) { lock.withLock { _sentTCP.append(packet) } }
     func sendUDP(_ packet: OuterPacket) { lock.withLock { _sentUDP.append(packet) } }
 }
+
+/// An iPad that logs in one message at a time, so that a test can get in between.
+struct SteppingIPad {
+    private var handshake: NoiseHandshake
+    private let introduction: DeviceIntroduction
+
+    init(key: Data, id: String = "ipad", name: String = "iPad") {
+        handshake = NoiseHandshake(presharedKey: key)
+        introduction = DeviceIntroduction(id: id, name: name)
+    }
+
+    mutating func hello() throws -> Data { try handshake.hello() }
+
+    /// Its second message, and its end of the session. Fails when whoever answered does not have the key.
+    mutating func confirm(_ answer: Data) throws -> (message: Data, session: E2EESession) {
+        let session = try handshake.finish(answer)
+        return (try session.encryptControl(JSONEncoder().encode(introduction)), session)
+    }
+}
