@@ -452,9 +452,10 @@ final class Step3_1RedTests: XCTestCase {
         let sharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
         sharpener.onScreenChanged(now: 1.000, dirtyAreaRatio: 0.40)
 
-        // Pass #1 fires at 1.210
+        // Pass #1 fires at 1.210 and is actually encoded
         let p1 = sharpener.nextPassIfDue(now: 1.210, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
         XCTAssertEqual(p1?.passIndex, 1)
+        if let p1 { sharpener.markPassEncoded(p1, now: 1.215) }
 
         // Key-up arrives at 1.250 (produces NO screen change!)
         sharpener.onUserInput(now: 1.250)
@@ -465,8 +466,10 @@ final class Step3_1RedTests: XCTestCase {
         // After 0.2s deferral expires (1.460) with no screen change: Pass #2 & #3 MUST resume and complete!
         let p2 = sharpener.nextPassIfDue(now: 1.460, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
         XCTAssertEqual(p2?.passIndex, 2, "화면 변화가 없는 입력(키 뗌 등) 뒤에는 선명화를 취소하지 말고 0.2초 미뤘다가 재개해야 합니다.")
+        if let p2 { sharpener.markPassEncoded(p2, now: 1.465) }
         let p3 = sharpener.nextPassIfDue(now: 1.570, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
         XCTAssertEqual(p3?.passIndex, 3)
+        if let p3 { sharpener.markPassEncoded(p3, now: 1.575) }
 
         // Screen is now sharp! A tiny blinking cursor (0.05% of screen area) MUST NOT restart full sharpening!
         sharpener.onScreenChanged(now: 2.000, dirtyAreaRatio: 0.0005)

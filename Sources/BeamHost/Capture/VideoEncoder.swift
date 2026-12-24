@@ -266,6 +266,7 @@ public final class VideoEncoder: @unchecked Sendable {
         isRecoveryKeyframe: Bool = false,
         rateBudget: EncodeRateBudget? = nil,
         pipelineGeneration: UInt64? = nil,
+        onEncoded: (@Sendable () -> Void)? = nil,
         onDropped: EncodeDroppedHandler? = nil
     ) {
         let box = PixelBufferBox(pixelBuffer)
@@ -404,6 +405,7 @@ public final class VideoEncoder: @unchecked Sendable {
                     ackedInputID: ackedInputID,
                     capturedInputIDs: capturedInputIDs,
                     isRecoveryKeyframe: isRecoveryKeyframe,
+                    onEncoded: onEncoded,
                     onDropped: onDropped
                 )
             }
@@ -502,6 +504,7 @@ public final class VideoEncoder: @unchecked Sendable {
         ackedInputID: UInt32,
         capturedInputIDs: [UInt32],
         isRecoveryKeyframe: Bool,
+        onEncoded: (@Sendable () -> Void)?,
         onDropped: EncodeDroppedHandler?
     ) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
@@ -562,7 +565,10 @@ public final class VideoEncoder: @unchecked Sendable {
             return (self.onEncodedFrame, ms, us)
         }
 
-        guard let handler else { return }
+        guard let handler else {
+            onDropped?(capturedInputIDs, pipelineGeneration)
+            return
+        }
 
         // Allocate wire frameID ONLY now in actual encoded output order (zero false loss gaps on drops!)
         let frameID = sequencer.allocateOutputFrameID()
@@ -581,6 +587,7 @@ public final class VideoEncoder: @unchecked Sendable {
             encodeTimeUs: encodeUs,
             payload: payload
         )
+        onEncoded?()
         handler(frame, encodeMs, capturedInputIDs, isRecoveryKeyframe, pipelineGeneration)
     }
 

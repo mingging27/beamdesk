@@ -519,6 +519,7 @@ final class Step3LossAndQualityTests: XCTestCase {
         XCTAssertNotNil(pass1)
         XCTAssertEqual(pass1?.passIndex, 1)
         XCTAssertLessThanOrEqual(pass1?.maxFrameBytes ?? Int.max, 50_000, "선명화 한 장은 대역폭의 0.1초 분량 이내여야 합니다.")
+        if let pass1 { sharpener.markPassEncoded(pass1, now: 1.215) }
 
         // While pass #1 is still in flight (`inFlightCount == 1`), pass #2 MUST wait (never pile up)
         XCTAssertNil(sharpener.nextPassIfDue(now: 1.320, bandwidthBytesPerSec: 500_000, inFlightCount: 1))
@@ -534,8 +535,11 @@ final class Step3LossAndQualityTests: XCTestCase {
         // After new input's screen change arrives at t = 1.280 and then stops for 0.2s -> full 3 passes finish within 0.5s!
         sharpener.onScreenChanged(now: 1.280)
         let p1 = sharpener.nextPassIfDue(now: 1.485, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
+        if let p1 { sharpener.markPassEncoded(p1, now: 1.488) }
         let p2 = sharpener.nextPassIfDue(now: 1.590, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
+        if let p2 { sharpener.markPassEncoded(p2, now: 1.593) }
         let p3 = sharpener.nextPassIfDue(now: 1.695, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
+        if let p3 { sharpener.markPassEncoded(p3, now: 1.698) }
         let p4 = sharpener.nextPassIfDue(now: 1.850, bandwidthBytesPerSec: 500_000, inFlightCount: 0)
         XCTAssertEqual(p1?.passIndex, 1)
         XCTAssertEqual(p2?.passIndex, 2)

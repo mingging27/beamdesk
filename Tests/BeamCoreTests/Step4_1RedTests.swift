@@ -130,6 +130,7 @@ final class Step4_1RedTests: XCTestCase {
             }
             let inFlight = (now < inFlightUntil) ? 1 : 0
             if let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: 1_000_000, inFlightCount: inFlight) {
+                sharpener.markPassEncoded(pass, now: now + 0.005)
                 totalPassesFired += 1
                 if pass.passIndex == 1 { pass1Count += 1 }
                 inFlightUntil = now + rtt
@@ -138,6 +139,75 @@ final class Step4_1RedTests: XCTestCase {
 
         XCTAssertEqual(pass1Count, 1, "60초 동안 커서가 0.5초마다 깜빡여도 전체 선명화는 1회만 실행되어야 합니다 (실측: \(pass1Count)회).")
         XCTAssertEqual(totalPassesFired, 3, "전체 선명화 1회(3패스) 완료 후 더 이상 반복되면 안 됩니다 (실측: \(totalPassesFired)패스).")
+    }
+
+    func testSharpenerOnlyCountsPassesWhenActuallyEncodedNotWhenSkippedByCursorBlink() {
+        let sharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
+        sharpener.onScreenChanged(now: 0.000, dirtyAreaRatio: 0.50)
+
+        // 1. Pass #1 is proposed at t=0.210, but emitSharpeningPass skips it (cursor blink < 0.18s) -> cancelPendingPass!
+        let skipped1 = sharpener.nextPassIfDue(now: 0.210, bandwidthBytesPerSec: 1_000_000, inFlightCount: 0)
+        XCTAssertEqual(skipped1?.passIndex, 1)
+        // While pass #1 is reserved/in-flight, duplicate sweep poll MUST return nil (no duplicate dispatch)
+        XCTAssertNil(sharpener.nextPassIfDue(now: 0.230, bandwidthBytesPerSec: 1_000_000, inFlightCount: 0))
+        if let skipped1 { sharpener.cancelPendingPass(skipped1) }
+        XCTAssertEqual(sharpener.completedPassCount, 0, "건너뛴 패스는 완료 횟수에 포함되면 안 됩니다.")
+
+        // Repeated skips MUST NEVER advance completedPassCount or exhaust sharpening!
+        for i in 0..<5 {
+            let t = 0.250 + Double(i) * 0.030
+            let attempt = sharpener.nextPassIfDue(now: t, bandwidthBytesPerSec: 1_000_000, inFlightCount: 0)
+            XCTAssertEqual(attempt?.passIndex, 1, "실제로 인코딩하지 않고 넘어간 선명화 패스는 완료 횟수로 세어지면 안 됩니다.")
+            if let attempt { sharpener.cancelPendingPass(attempt) }
+        }
+        XCTAssertEqual(sharpener.completedPassCount, 0)
+
+        // 2. Full 60s cursor-blink simulation WITH exact ScreenCaptureEngine 0.18s live-capture skip guard:
+        //    Cursor blinks every 0.5s starting at t=0.25s (updating lastLiveCaptureAt even though dirtyAreaRatio < 0.005).
+        //    Verify ALL 3 passes actually get encoded (NOT 0, 1, or 2!) and NEVER more than 3!
+        let simSharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
+        simSharpener.onScreenChanged(now: 0.000, dirtyAreaRatio: 0.50)
+        var lastLiveCaptureAt: TimeInterval = 0.000
+        var nextCursorBlink: TimeInterval = 0.250
+        var inFlightUntil: TimeInterval = -.infinity
+        var actualEncodedPasses = 0
+        var skippedBy018Guard = 0
+        var now: TimeInterval = 0.000
+
+        while now < 60.0 {
+            now += 0.020
+            if now >= nextCursorBlink {
+                nextCursorBlink += 0.500
+                lastLiveCaptureAt = now
+                simSharpener.onScreenChanged(now: now, dirtyAreaRatio: 0.0004)
+            }
+            let inFlight = (now < inFlightUntil) ? 1 : 0
+            if let pass = simSharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: 1_000_000, inFlightCount: inFlight) {
+                if (now - lastLiveCaptureAt) < 0.18 {
+                    skippedBy018Guard += 1
+                    simSharpener.cancelPendingPass(pass)
+                } else {
+                    actualEncodedPasses += 1
+                    simSharpener.markPassEncoded(pass, now: now + 0.005)
+                    inFlightUntil = now + 0.080
+                }
+            }
+        }
+        XCTAssertGreaterThan(skippedBy018Guard, 0, "0.18초 커서 가드 건너뛰기 상황이 실제로 재현되어야 합니다.")
+        XCTAssertEqual(actualEncodedPasses, 3, "커서 깜빡임 0.18초 가드로 건너뛰기가 발생해도 3패스 모두 실제로 인코딩 완료되어야 합니다 (실측: \(actualEncodedPasses)).")
+        XCTAssertEqual(simSharpener.completedPassCount, 3)
+
+        // 3. Stale completion from an older sharpening generation after new motion MUST NOT increment new cycle!
+        let genSharpener = StaticScreenSharpener(idleTriggerSeconds: 0.20, passIntervalSeconds: 0.10, maxPasses: 3)
+        genSharpener.onScreenChanged(now: 1.000, dirtyAreaRatio: 0.40)
+        let oldPass = genSharpener.nextPassIfDue(now: 1.210, bandwidthBytesPerSec: 1_000_000, inFlightCount: 0)
+        XCTAssertEqual(oldPass?.passIndex, 1)
+        // New real scroll happens before oldPass finishes encoding
+        genSharpener.onScreenChanged(now: 1.215, dirtyAreaRatio: 0.40)
+        if let oldPass { genSharpener.markPassEncoded(oldPass, now: 1.220) }
+        XCTAssertEqual(genSharpener.completedPassCount, 0, "새 화면 변화 이후 도착한 이전 세대 선명화 완료는 새 사이클 횟수로 세어지면 안 됩니다.")
+        let freshPass = genSharpener.nextPassIfDue(now: 1.425, bandwidthBytesPerSec: 1_000_000, inFlightCount: 0)
+        XCTAssertEqual(freshPass?.passIndex, 1)
     }
 
     // MARK: - [A]#8: Shortcut Deduplication via Held Keys (Both Orders, Ignore Repeat UIKeyCommand, Ignore Caps Lock)

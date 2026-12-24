@@ -13,12 +13,25 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         public let totalPasses: Int
         public let maxFrameBytes: Int
         public let targetBitrateKbps: Int
+        /// Monotonic sharpening cycle generation so stale completions from prior motion never count toward a new cycle.
+        public let generation: UInt64
+        /// Unique reservation token for matching `markPassEncoded` / `cancelPendingPass`.
+        public let token: UInt64
 
-        public init(passIndex: Int, totalPasses: Int, maxFrameBytes: Int, targetBitrateKbps: Int) {
+        public init(
+            passIndex: Int,
+            totalPasses: Int,
+            maxFrameBytes: Int,
+            targetBitrateKbps: Int,
+            generation: UInt64 = 0,
+            token: UInt64 = 0
+        ) {
             self.passIndex = passIndex
             self.totalPasses = totalPasses
             self.maxFrameBytes = maxFrameBytes
             self.targetBitrateKbps = targetBitrateKbps
+            self.generation = generation
+            self.token = token
         }
     }
 
@@ -38,6 +51,14 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     private var completedPasses: Int = 0
     private var lastPassAt: TimeInterval? = nil
     private var inputDeferredUntil: TimeInterval = -.infinity
+    private var passGeneration: UInt64 = 0
+    private var nextPassToken: UInt64 = 0
+    private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)? = nil
+    private let pendingPassTimeoutSeconds: TimeInterval = 1.0
+
+    public var completedPassCount: Int {
+        lock.withLock { completedPasses }
+    }
 
     public init(
         idleTriggerSeconds: TimeInterval = 0.20,
@@ -61,6 +82,8 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             if !enabled {
                 needsSharpening = false
                 completedPasses = 0
+                pendingPass = nil
+                passGeneration &+= 1
             }
         }
     }
@@ -72,6 +95,8 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             completedPasses = 0
             lastPassAt = nil
             inputDeferredUntil = -.infinity
+            pendingPass = nil
+            passGeneration &+= 1
         }
     }
 
@@ -103,6 +128,8 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             needsSharpening = enabled
             completedPasses = 0
             lastPassAt = nil
+            pendingPass = nil
+            passGeneration &+= 1
         }
     }
 
@@ -114,6 +141,8 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             needsSharpening = true
             completedPasses = 0
             lastPassAt = nil
+            pendingPass = nil
+            passGeneration &+= 1
         }
     }
 
@@ -126,8 +155,10 @@ public final class StaticScreenSharpener: @unchecked Sendable {
         }
     }
 
-    /// Returns the next small high-quality P-frame pass if the screen has been static for >= 0.2s,
-    /// deferral has expired, and the pipe is free (`inFlightCount == 0`), else `nil`.
+    /// Proposes the next small high-quality P-frame pass if due and no pass is currently in-flight.
+    /// IMPORTANT ([A] 4.1 addendum #1): Does NOT increment `completedPasses` here!
+    /// Callers MUST call `markPassEncoded(_:now:)` ONLY when a frame was actually encoded,
+    /// or `cancelPendingPass(_:)` whenever the pass is skipped (e.g. cursor blink < 0.18s) or dropped.
     public func nextPassIfDue(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         bandwidthBytesPerSec: Double,
@@ -145,26 +176,74 @@ public final class StaticScreenSharpener: @unchecked Sendable {
                 return nil
             }
 
+            if let pending = pendingPass {
+                if pending.generation == passGeneration && (now - pending.claimedAt) < pendingPassTimeoutSeconds {
+                    return nil
+                }
+                pendingPass = nil
+            }
+
             if let prevPass = lastPassAt, (now - prevPass) < passIntervalSeconds {
                 return nil
             }
 
-            completedPasses += 1
-            lastPassAt = now
-            if completedPasses >= maxPasses {
-                needsSharpening = false
-            }
+            nextPassToken &+= 1
+            if nextPassToken == 0 { nextPassToken = 1 }
+            let token = nextPassToken
+            let gen = passGeneration
+            pendingPass = (token: token, generation: gen, claimedAt: now)
 
             let safeBps = max(125_000.0, bandwidthBytesPerSec) // at least 1 Mbps floor
             let frameCapBytes = max(4_000, Int(safeBps * maxFrameBandwidthSeconds))
             let kbps = min(max(3_000, maxBitrateKbps), max(2_000, Int((Double(frameCapBytes) * 8.0) / passIntervalSeconds / 1_000.0)))
 
             return SharpenPass(
-                passIndex: completedPasses,
+                passIndex: completedPasses + 1,
                 totalPasses: maxPasses,
                 maxFrameBytes: frameCapBytes,
-                targetBitrateKbps: kbps
+                targetBitrateKbps: kbps,
+                generation: gen,
+                token: token
             )
+        }
+    }
+
+    /// Records that `pass` was ACTUALLY encoded by VideoToolbox and advances `completedPasses`.
+    public func markPassEncoded(
+        _ pass: SharpenPass,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        lock.withLock {
+            if pendingPass?.token == pass.token {
+                pendingPass = nil
+            }
+            guard enabled, pass.generation == passGeneration else { return }
+            guard completedPasses < maxPasses else {
+                needsSharpening = false
+                return
+            }
+            completedPasses += 1
+            lastPassAt = now
+            if completedPasses >= maxPasses {
+                needsSharpening = false
+            }
+        }
+    }
+
+    /// Releases a reserved pass that was skipped (e.g. recent cursor capture < 0.18s) or dropped before output,
+    /// WITHOUT incrementing `completedPasses`.
+    public func cancelPendingPass(_ pass: SharpenPass) {
+        lock.withLock {
+            if pendingPass?.token == pass.token {
+                pendingPass = nil
+            }
+        }
+    }
+
+    /// Releases any in-flight pass reservation (e.g. on capture pipeline stop/reconfigure).
+    public func cancelAllPending() {
+        lock.withLock {
+            pendingPass = nil
         }
     }
 }

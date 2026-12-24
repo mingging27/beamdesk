@@ -226,6 +226,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         self.inputCaptureTracker = inputCaptureTracker
         self.flowController = flowController
         self.sharpener = sharpener
+        sharpener?.cancelAllPending()
         self.isSendingKeyframeProvider = isSendingKeyframeProvider
         self.keyframeBudgetProvider = keyframeBudgetProvider
         self.onVideoFrame = onVideoFrame
@@ -290,6 +291,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         }
         // 3. Synchronously invalidate VideoEncoder (drains serial `encodeQueue` with zero locks held!)
         videoEncoder.invalidate()
+        sharpener?.cancelAllPending()
         audioEncoder.stop()
     }
 
@@ -366,20 +368,27 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     /// Encodes one small progressive high-quality P-frame pass (<= 0.1s bandwidth budget) for static-screen sharpening.
+    /// Counts the pass toward `StaticScreenSharpener` ONLY when VideoToolbox actually emits an encoded frame;
+    /// any skip (e.g. cursor blink < 0.18s ago, pending slot, in-flight frame) or drop cancels the reservation without counting.
     public func emitSharpeningPass(_ pass: StaticScreenSharpener.SharpenPass) {
         videoQueue.async { [weak self] in
-            guard let self,
-                  self.isPipelineActive,
+            guard let self else { return }
+            guard self.isPipelineActive,
                   self.pendingSlot == nil,
                   !(self.isSendingKeyframeProvider?() ?? false),
                   let flow = self.flowController,
                   flow.inFlightCount == 0,
                   let last = self.lastCapturedBuffer else {
+                self.sharpener?.cancelPendingPass(pass)
                 return
             }
             let now = ProcessInfo.processInfo.systemUptime
-            guard (now - self.lastLiveCaptureAt) >= 0.18 else { return }
+            guard (now - self.lastLiveCaptureAt) >= 0.18 else {
+                self.sharpener?.cancelPendingPass(pass)
+                return
+            }
 
+            let sharpenerRef = self.sharpener
             self.encodeSlotOnVideoQueue(
                 pixelBuffer: last.pixelBuffer,
                 pts: last.pts,
@@ -388,7 +397,13 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 fromPendingSlot: false,
                 isRecoveryKeyframe: false,
                 forceKeyframeOverride: false,
-                rateBudget: .sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes)
+                rateBudget: .sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes),
+                onEncoded: {
+                    sharpenerRef?.markPassEncoded(pass, now: ProcessInfo.processInfo.systemUptime)
+                },
+                onNotEncoded: {
+                    sharpenerRef?.cancelPendingPass(pass)
+                }
             )
         }
     }
@@ -607,11 +622,14 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         fromPendingSlot: Bool,
         isRecoveryKeyframe: Bool,
         forceKeyframeOverride: Bool = false,
-        rateBudget: VideoEncoder.EncodeRateBudget? = nil
+        rateBudget: VideoEncoder.EncodeRateBudget? = nil,
+        onEncoded: (@Sendable () -> Void)? = nil,
+        onNotEncoded: (@Sendable () -> Void)? = nil
     ) {
         let gen = activePipelineGeneration
         let flow = self.flowController
         if let flow, !flow.didBeginEncoding(fromPendingSlot: fromPendingSlot, generation: gen) {
+            onNotEncoded?()
             return
         }
 
@@ -624,7 +642,9 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             isRecoveryKeyframe: isRecoveryKeyframe,
             rateBudget: rateBudget,
             pipelineGeneration: gen,
+            onEncoded: onEncoded,
             onDropped: { [weak self] droppedIDs, dropGen in
+                onNotEncoded?()
                 flow?.didDropBeforeOutput(generation: dropGen)
                 if !droppedIDs.isEmpty {
                     self?.videoQueue.async {
