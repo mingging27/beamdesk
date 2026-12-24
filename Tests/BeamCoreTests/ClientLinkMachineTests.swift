@@ -382,6 +382,28 @@ final class ClientLinkMachineTests: XCTestCase {
         guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
         XCTAssertTrue(text.contains("집 Wi-Fi: iPad가 지금 다른 네트워크에 있습니다."), text)
         XCTAssertTrue(text.contains("Tailscale: 응답이 없습니다."), text)
+        XCTAssertTrue(text.contains("스위치를 껐다가"), "켜져 있는데 답이 없으면 iPad의 Tailscale이 멈춘 경우가 많습니다: \(text)")
+    }
+
+    func testAMacWhoseAppIsOffIsNotBlamedOnTailscale() {
+        var rig = Rig()
+        rig.start(on: Self.hotspot)
+        while case .connecting = rig.machine.status {
+            if rig.opened.last?.pathKind == .tailscale { rig.send(.routeFailed(rig.link, .unreachable("맥에서 BeamDesk가 실행 중이 아닙니다."))) }
+            rig.run(0.1)
+        }
+        guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
+        XCTAssertTrue(text.contains("[호스트 시작]"), text)
+        XCTAssertFalse(text.contains("스위치를 껐다가"), text)
+    }
+
+    func testAtHomeSilenceOnBothRoutesPointsToTheMac() {
+        var rig = Rig()
+        rig.start(on: Self.home)
+        rig.run(20)
+        guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
+        XCTAssertTrue(text.contains("[호스트 시작]"), text)
+        XCTAssertFalse(text.contains("스위치를 껐다가"), text)
     }
 
     // MARK: - The Mac says no

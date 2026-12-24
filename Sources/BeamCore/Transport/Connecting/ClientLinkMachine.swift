@@ -359,18 +359,25 @@ public struct ClientLinkMachine: Sendable {
     }
 
     private var explanation: String {
+        let isAway = ConnectRoutePlanner.isAway(network, from: target)
         var lines = ["맥에 연결하지 못했습니다."]
         if let reason = failures[.homeWiFi] {
-            let isAway = ConnectRoutePlanner.isAway(network, from: target)
             lines.append("• 집 Wi-Fi: \(isAway ? "iPad가 지금 다른 네트워크에 있습니다." : reason)")
         }
         if let reason = failures[.tailscale] { lines.append("• Tailscale: \(reason)") }
-        if failures[.tailscale] != nil, !network.hasTailscaleAddress {
-            lines.append("iPad에서 Tailscale 앱을 켜고 다시 시도해 주세요.")
-        } else {
-            lines.append("맥의 BeamDesk 창에 [호스트 중지]가 보이는지 확인해 주세요. [호스트 시작]이 보이면 눌러 주세요.")
-        }
+        lines.append(advice(isAway: isAway))
         return lines.joined(separator: "\n")
+    }
+
+    private func advice(isAway: Bool) -> String {
+        if failures[.tailscale] != nil, !network.hasTailscaleAddress {
+            return "iPad에서 Tailscale 앱을 켜고 다시 시도해 주세요."
+        }
+        if isAway, failures[.tailscale] == Step.reaching.timeoutMessage {
+            // Seen after moving from Wi-Fi to a phone hotspot: Tailscale on the iPad said it was on, but answered nobody.
+            return "iPad의 Tailscale 앱에서 스위치를 껐다가 켜고 다시 시도해 주세요. 그래도 안 되면 맥이 켜져 있는지 확인해 주세요."
+        }
+        return "맥의 BeamDesk 창에 [호스트 중지]가 보이는지 확인해 주세요. [호스트 시작]이 보이면 눌러 주세요."
     }
 }
 
