@@ -91,7 +91,6 @@ public final class ClientSession: ObservableObject {
     private var isHUDVisible: Bool = false
     private var ackRetransmitTimer: DispatchSourceTimer?
     private let ackRetransmitQueue = DispatchQueue(label: "com.beamdesk.ipad.ackretransmit", qos: .userInteractive)
-    private var notificationObservers: [NSObjectProtocol] = []
 
     public init(
         transport: any ClientTransportLayer = DirectClientTransport(),
@@ -120,12 +119,6 @@ public final class ClientSession: ObservableObject {
         setupLifecycleObservers()
         networkWatcher = NetworkWatcher { [weak self] snapshot in
             self?.connection.networkChanged(snapshot)
-        }
-    }
-
-    deinit {
-        for obs in notificationObservers {
-            NotificationCenter.default.removeObserver(obs)
         }
     }
 
@@ -605,12 +598,13 @@ public final class ClientSession: ObservableObject {
     }
 
     private func setupLifecycleObservers() {
+        // They are never removed, because the session lives as long as the app.
         func observe(_ name: Notification.Name, _ handler: @escaping @MainActor @Sendable (ClientSession) -> Void) {
-            notificationObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if let self { handler(self) }
                 }
-            })
+            }
         }
         observe(UIApplication.willResignActiveNotification) { session in
             session.onResetLocalInputState?()

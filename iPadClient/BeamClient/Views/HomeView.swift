@@ -1,14 +1,10 @@
 import SwiftUI
 import BeamCore
 
-private final class NonObservedSessionBox {
-    @MainActor let session = ClientSession()
-}
-
 public struct HomeView: View {
     @ObservedObject var store: ClientSettingsStore
-    // Plain reference wrapper so HomeView NEVER subscribes to ClientSession.objectWillChange!
-    @State private var sessionBox = NonObservedSessionBox()
+    /// Not observed, or the whole home screen would be drawn again with every change during a connection.
+    let session: ClientSession
 
     @State private var activeHost: SavedHost? = nil
     @State private var pendingOneTimePairingKey: Data? = nil
@@ -83,7 +79,7 @@ public struct HomeView: View {
                 ClientSettingsView(store: store)
             }
             .fullScreenCover(item: $activeHost) { host in
-                RemoteSessionView(host: host, store: store, session: sessionBox.session, oneTimePairingKey: pendingOneTimePairingKey) {
+                RemoteSessionView(host: host, store: store, session: session, oneTimePairingKey: pendingOneTimePairingKey) {
                     pendingOneTimePairingKey = nil
                     activeHost = nil
                 }
