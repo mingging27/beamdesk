@@ -3,12 +3,20 @@ import CoreGraphics
 import AppKit
 import BeamCore
 
+/// Where `HostServer` sends the iPad's input. Tests plug in a recorder so they never move the real pointer or type.
+public protocol RemoteInputInjecting: AnyObject, Sendable {
+    func updateDisplay(displayID: UInt32)
+    func handle(_ event: InputEvent)
+    /// Releases every held mouse button and key.
+    func releaseAllAndReset()
+}
+
 /// Low-latency macOS CGEvent input injector supporting:
 /// - Multi-monitor coordinate mapping & ordered drag/scroll/modifiers
 /// - Mac-side hardware key repeat with 0.3s keepalive dead-man cutoff (`MacKeyRepeatController`)
 /// - Complete pressed button/key tracking (`PressedInputTracker`) releasing all real mouse/key states on disconnect or backgrounding
 /// - Korean Hangul Unicode text input and macOS Space/Mission Control shortcuts
-public final class InputInjector: @unchecked Sendable {
+public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private let lock = NSLock()
     private let repeatQueue = DispatchQueue(label: "com.beamdesk.host.input.repeat", qos: .userInteractive)
     private let pressedTracker = PressedInputTracker()

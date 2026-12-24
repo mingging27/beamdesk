@@ -80,8 +80,8 @@ public final class HostServer: @unchecked Sendable {
     private let streamGate = HostStreamGate()
     internal let mediaPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.host.media.tx")
     private let restartCoalescer = PipelineRestartCoalescer()
-    internal let captureEngine = ScreenCaptureEngine()
-    internal let inputInjector = InputInjector()
+    internal let captureEngine: any ScreenCapturing
+    internal let inputInjector: any RemoteInputInjecting
     internal let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
 
     internal let stateLock = NSLock()
@@ -112,12 +112,16 @@ public final class HostServer: @unchecked Sendable {
         hostID: String,
         hostName: String,
         registeredDevice: RegisteredDevice? = nil,
-        transport: HostTransportLayer = DirectHostTransport()
+        transport: HostTransportLayer = DirectHostTransport(),
+        captureEngine: any ScreenCapturing = ScreenCaptureEngine(),
+        inputInjector: any RemoteInputInjecting = InputInjector()
     ) {
         self.hostID = hostID
         self.hostName = hostName
         self.authCoordinator = HostAuthCoordinator(hostID: hostID, registeredDevice: registeredDevice)
         self.transport = transport
+        self.captureEngine = captureEngine
+        self.inputInjector = inputInjector
         setupMediaPipelineCallbacks()
         setupTransportCallbacks()
     }
@@ -219,7 +223,7 @@ public final class HostServer: @unchecked Sendable {
 
         var sanitized = config
         sanitized.fps = StreamLimits.clampFPS(config.fps)
-        let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? []
+        let displays = (try? await captureEngine.availableDisplays()) ?? []
 
         stateLock.withLock {
             self.listenPort = port
@@ -384,7 +388,7 @@ public final class HostServer: @unchecked Sendable {
         // Persist single registered device into macOS Keychain (replacing any prior device)
         delegate?.hostServerRegisteredDeviceUpdated(updatedDevice)
 
-        let displays = (try? await ScreenCaptureEngine.availableDisplays()) ?? stateLock.withLock { self.availableDisplays }
+        let displays = (try? await captureEngine.availableDisplays()) ?? stateLock.withLock { self.availableDisplays }
 
         let (cfg, port) = stateLock.withLock { () -> (StreamConfig, UInt16) in
             self.availableDisplays = displays
@@ -522,40 +526,13 @@ public final class HostServer: @unchecked Sendable {
         let (effectiveCfg, longEdgeOverride) = mediaPipeline.qualityController.effectiveConfig(from: baseCfg)
 
         do {
-            let started = try await captureEngine.start(
+            let request = CaptureRequest(
                 config: effectiveCfg,
-                clientPixelSize: clientPx,
-                overrideMaxLongEdge: longEdgeOverride,
-                inputCaptureTracker: inputCaptureTracker,
-                flowController: mediaPipeline.flowController,
-                sharpener: mediaPipeline.sharpener,
-                isSendingKeyframeProvider: { [weak self] in
-                    self?.mediaPipeline.isSendingKeyframe() ?? false
-                },
-                keyframeBudgetProvider: { [weak self] in
-                    self?.mediaPipeline.keyframeBudgetBytes() ?? 64_000
-                },
-                onVideoFrame: { [weak self] frame, encodeMs in
-                    self?.mediaPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
-                },
-                onAudioPacket: { [weak self] audioPkt in
-                    self?.mediaPipeline.sendAudioPacket(audioPkt)
-                },
-                onFrameCaptured: { [weak self] frameID, _, capturedIDs, expiredIDs in
-                    guard let self else { return }
-                    if frameID != 0 {
-                        for id in capturedIDs {
-                            self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
-                        }
-                    }
-                    for id in expiredIDs {
-                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
-                    }
-                },
-                onError: { [weak self] err in
-                    self?.delegate?.hostServerDidLog("화면 캡처 오류: \(err.localizedDescription)", level: .error)
-                }
+                clientPixelWidth: clientPx.width,
+                clientPixelHeight: clientPx.height,
+                maxLongEdge: longEdgeOverride
             )
+            let started = try await captureEngine.start(request, hooks: makeCaptureHooks())
 
             let stillActiveSession = stateLock.withLock {
                 self.sessionGeneration == startSessionGen && self.streamGate.canSendVideoOverUDP
@@ -579,6 +556,40 @@ public final class HostServer: @unchecked Sendable {
         } catch {
             delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: .error)
         }
+    }
+
+    private func makeCaptureHooks() -> CaptureHooks {
+        CaptureHooks(
+            flowController: mediaPipeline.flowController,
+            sharpener: mediaPipeline.sharpener,
+            inputCaptureTracker: inputCaptureTracker,
+            isSendingKeyframe: { [weak self] in
+                self?.mediaPipeline.isSendingKeyframe() ?? false
+            },
+            keyframeBudgetBytes: { [weak self] in
+                self?.mediaPipeline.keyframeBudgetBytes() ?? 64_000
+            },
+            onVideoFrame: { [weak self] frame, encodeMs in
+                self?.mediaPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
+            },
+            onAudioPacket: { [weak self] audioPkt in
+                self?.mediaPipeline.sendAudioPacket(audioPkt)
+            },
+            onFrameCaptured: { [weak self] frameID, capturedIDs, noChangeIDs in
+                guard let self else { return }
+                if frameID != 0 {
+                    for id in capturedIDs {
+                        self.sendControlMessage(.inputCaptureResult(inputID: id, captured: true, frameID: frameID))
+                    }
+                }
+                for id in noChangeIDs {
+                    self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
+                }
+            },
+            onCaptureStopped: { [weak self] error, _ in
+                self?.delegate?.hostServerDidLog("화면 캡처 오류: \(error.localizedDescription)", level: .error)
+            }
+        )
     }
 
     private func startNoChangeSweepTimer() {

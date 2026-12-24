@@ -290,12 +290,14 @@ public enum LocalUDPSelfCheck {
                         config: cfg,
                         width: w,
                         height: h,
-                        flowController: hostPipeline.flowController,
-                        isSendingKeyframeProvider: { hostPipeline.isSendingKeyframe() },
-                        keyframeBudgetProvider: { hostPipeline.keyframeBudgetBytes() },
-                        onVideoFrame: { frame, encodeMs in
-                            hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
-                        }
+                        hooks: CaptureHooks(
+                            flowController: hostPipeline.flowController,
+                            isSendingKeyframe: { hostPipeline.isSendingKeyframe() },
+                            keyframeBudgetBytes: { hostPipeline.keyframeBudgetBytes() },
+                            onVideoFrame: { frame, encodeMs in
+                                hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
+                            }
+                        )
                     )
                     ok = true
                 } catch {
@@ -553,24 +555,26 @@ public enum LocalUDPSelfCheck {
                     config: cfg,
                     width: widthA,
                     height: heightA,
-                    flowController: hostPipeline.flowController,
-                    sharpener: hostPipeline.sharpener,
-                    isSendingKeyframeProvider: { hostPipeline.isSendingKeyframe() },
-                    keyframeBudgetProvider: { hostPipeline.keyframeBudgetBytes() },
-                    onVideoFrame: { frame, encodeMs in
-                        let submitTimeSec = Double(frame.timestampUs) / 1_000_000.0
-                        statsLock.withLock {
-                            st.totalEncoded += 1
-                            if frame.isKeyframe { st.totalKeyframes += 1 }
-                            st.encodeMsList.append(encodeMs)
-                            st.captureTimesByFrameID[frame.frameID] = submitTimeSec
-                            if st.captureTimesByFrameID.count > 256 {
-                                let cutoff = frame.frameID > 128 ? frame.frameID - 128 : 0
-                                st.captureTimesByFrameID = st.captureTimesByFrameID.filter { $0.key >= cutoff }
+                    hooks: CaptureHooks(
+                        flowController: hostPipeline.flowController,
+                        sharpener: hostPipeline.sharpener,
+                        isSendingKeyframe: { hostPipeline.isSendingKeyframe() },
+                        keyframeBudgetBytes: { hostPipeline.keyframeBudgetBytes() },
+                        onVideoFrame: { frame, encodeMs in
+                            let submitTimeSec = Double(frame.timestampUs) / 1_000_000.0
+                            statsLock.withLock {
+                                st.totalEncoded += 1
+                                if frame.isKeyframe { st.totalKeyframes += 1 }
+                                st.encodeMsList.append(encodeMs)
+                                st.captureTimesByFrameID[frame.frameID] = submitTimeSec
+                                if st.captureTimesByFrameID.count > 256 {
+                                    let cutoff = frame.frameID > 128 ? frame.frameID - 128 : 0
+                                    st.captureTimesByFrameID = st.captureTimesByFrameID.filter { $0.key >= cutoff }
+                                }
                             }
+                            hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
                         }
-                        hostPipeline.submitEncodedFrame(frame, encodeMs: encodeMs)
-                    }
+                    )
                 )
                 initOK = true
             } catch {
