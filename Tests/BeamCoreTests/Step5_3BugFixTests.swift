@@ -664,4 +664,53 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertNil(diff.displayID)
         XCTAssertNil(diff.audioEnabled)
     }
+
+    // MARK: - Other Bug #6: Control message encryption and TCP send execute atomically on one serial queue
+
+    func testOtherBug6SerializedControlSenderPreservesMonotonicSequenceUnderHeavyConcurrentSenders() throws {
+        let hostPriv = Curve25519.KeyAgreement.PrivateKey()
+        let clientPriv = Curve25519.KeyAgreement.PrivateKey()
+        let sharedHost = try hostPriv.sharedSecretFromKeyAgreement(with: clientPriv.publicKey)
+        let sharedClient = try clientPriv.sharedSecretFromKeyAgreement(with: hostPriv.publicKey)
+        let salt = Data("control-order-test-salt".utf8)
+        let hostSession = E2EESession(role: .host, sharedSecret: sharedHost, transcriptSalt: salt)
+        let clientSession = E2EESession(role: .client, sharedSecret: sharedClient, transcriptSalt: salt)
+
+        final class WireRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var packets: [OuterPacket] = []
+            func append(_ pkt: OuterPacket) { lock.withLock { packets.append(pkt) } }
+            func snapshot() -> [OuterPacket] { lock.withLock { packets } }
+        }
+
+        let recorder = WireRecorder()
+        let sender = SerializedControlSender(label: "test.control.tx")
+        let totalMessages = 400
+
+        DispatchQueue.concurrentPerform(iterations: totalMessages) { i in
+            let inner = Data("msg-\(i)".utf8)
+            sender.encryptAndSend(
+                sessionProvider: { hostSession },
+                innerData: inner,
+                send: { pkt in
+                    // Inject a tiny delay on odd packets to maximize race pressure if not serialized
+                    if i % 2 == 0 { Thread.sleep(forTimeInterval: 0.0001) }
+                    recorder.append(pkt)
+                }
+            )
+        }
+        sender.flushForTesting()
+
+        let wirePackets = recorder.snapshot()
+        XCTAssertEqual(wirePackets.count, totalMessages, "동시 전송한 제어 메시지 \(totalMessages)건이 모두 전송되어야 합니다.")
+
+        var decryptedCount = 0
+        for pkt in wirePackets {
+            XCTAssertEqual(pkt.type, .encryptedControl)
+            let plain = try clientSession.decryptControl(pkt.payload)
+            XCTAssertFalse(plain.isEmpty)
+            decryptedCount += 1
+        }
+        XCTAssertEqual(decryptedCount, totalMessages, "암호화와 전송이 직렬화되어 재전송 오탐 없이 100% 복호화되어야 합니다.")
+    }
 }

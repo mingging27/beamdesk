@@ -201,6 +201,36 @@ public final class UDPConnectionReaper: @unchecked Sendable {
     }
 }
 
+/// Serializes E2EE control-channel encryption (monotonic nonce allocation) and TCP send on a single FIFO queue
+/// so concurrent senders can never invert wire order and trigger receiver replay-window rejections.
+public final class SerializedControlSender: @unchecked Sendable {
+    private let queue: DispatchQueue
+
+    public init(label: String = "com.beamdesk.control.tx") {
+        self.queue = DispatchQueue(label: label, qos: .userInteractive)
+    }
+
+    public func encryptAndSend(
+        sessionProvider: @escaping @Sendable () -> E2EESession?,
+        innerData: Data,
+        send: @escaping @Sendable (OuterPacket) -> Void,
+        onSkipped: (@Sendable () -> Void)? = nil
+    ) {
+        queue.async {
+            guard let session = sessionProvider(),
+                  let encrypted = try? session.encryptControl(innerData) else {
+                onSkipped?()
+                return
+            }
+            send(OuterPacket(type: .encryptedControl, payload: encrypted))
+        }
+    }
+
+    internal func flushForTesting() {
+        queue.sync {}
+    }
+}
+
 /// Separated connection-layer abstraction for the iPad Client (TCP control + UDP media).
 public protocol ClientTransportLayer: AnyObject, Sendable {
     var onTCPReady: (@Sendable () -> Void)? { get set }

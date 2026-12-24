@@ -67,6 +67,7 @@ public protocol HostServerDelegate: AnyObject, Sendable {
 /// - Strict single ordered UDP video shard queue (`OrderedVideoSendQueue`) so P-frames never overtake paced keyframes.
 public final class HostServer: @unchecked Sendable {
     private let mediaSendQueue = DispatchQueue(label: "com.beamdesk.host.media.tx", qos: .userInteractive)
+    private let controlSender = SerializedControlSender(label: "com.beamdesk.host.control.tx")
     private let sweepQueue = DispatchQueue(label: "com.beamdesk.host.capture.sweep", qos: .utility)
 
     private let transport: HostTransportLayer
@@ -973,13 +974,7 @@ public final class HostServer: @unchecked Sendable {
     }
 
     private func sendControlMessageAndWait(_ msg: ControlMessage, timeoutSeconds: Double = 0.3) async {
-        guard let session = authCoordinator.currentSession,
-              let connID = authCoordinator.currentActiveTCPConnID,
-              let inner = try? msg.encodeInner(),
-              let encrypted = try? session.encryptControl(inner) else {
-            return
-        }
-        let packet = OuterPacket(type: .encryptedControl, payload: encrypted)
+        guard let inner = try? msg.encodeInner() else { return }
         final class OnceResume: @unchecked Sendable {
             private let lock = NSLock()
             private var resumed = false
@@ -998,19 +993,32 @@ public final class HostServer: @unchecked Sendable {
                     continuation.resume()
                 }
             }
-            transport.sendControl(packet, to: connID, completion: finish)
+            controlSender.encryptAndSend(
+                sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
+                innerData: inner,
+                send: { [weak self] packet in
+                    guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else {
+                        finish()
+                        return
+                    }
+                    self.transport.sendControl(packet, to: connID, completion: finish)
+                },
+                onSkipped: finish
+            )
             DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + max(0.05, timeoutSeconds), execute: finish)
         }
     }
 
     private func sendControlMessage(_ msg: ControlMessage) {
-        guard let session = authCoordinator.currentSession,
-              let connID = authCoordinator.currentActiveTCPConnID,
-              let inner = try? msg.encodeInner(),
-              let encrypted = try? session.encryptControl(inner) else {
-            return
-        }
-        transport.sendControl(OuterPacket(type: .encryptedControl, payload: encrypted), to: connID)
+        guard let inner = try? msg.encodeInner() else { return }
+        controlSender.encryptAndSend(
+            sessionProvider: { [weak self] in self?.authCoordinator.currentSession },
+            innerData: inner,
+            send: { [weak self] packet in
+                guard let self, let connID = self.authCoordinator.currentActiveTCPConnID else { return }
+                self.transport.sendControl(packet, to: connID)
+            }
+        )
     }
 
     private func disconnectClient(reason: String) async {
