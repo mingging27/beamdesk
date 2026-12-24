@@ -412,9 +412,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     }
 
     /// Decrypts a control packet ONLY if it arrived on the active session's TCP connection.
-    public func decryptActiveControl(_ ciphertext: Data, from connID: ObjectIdentifier) -> Data? {
-        let session = lock.withLock { active?.tcpConnID == connID ? active?.e2ee : nil }
-        return try? session?.decryptControl(ciphertext)
+    public func decryptActiveControl(_ ciphertext: Data, from connID: ObjectIdentifier) -> (plaintext: Data, session: E2EESession)? {
+        guard let session = lock.withLock({ active?.tcpConnID == connID ? active?.e2ee : nil }),
+              let plaintext = try? session.decryptControl(ciphertext) else { return nil }
+        return (plaintext, session)
     }
 
     /// Decrypts a UDP datagram ONLY using the active authenticated E2EE session (unauthenticated UDP cannot hijack or alter the session).

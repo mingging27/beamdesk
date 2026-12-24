@@ -23,7 +23,9 @@ public final class ClientConnection {
     private var hostID = UUID()
     private var clientDeviceID = ""
     private var probeNonce: UInt64 = 0
-    private var ticker: DispatchSourceTimer?
+    private lazy var inputSender = InputSender(session: secureSession)
+    private var lastInputAt: TimeInterval = -.infinity
+    private var ticker: (timer: DispatchSourceTimer, interval: TimeInterval)?
     private nonisolated let pulse = LinkPulse()
 
     public init(
@@ -83,6 +85,21 @@ public final class ClientConnection {
     public func send(_ message: ControlMessage) {
         guard let inner = try? message.encodeInner() else { return }
         secureSession.sendEncryptedControl(inner)
+        if case .pasteText = message { inputSender.holdBehindTCP() }
+        if case .releaseAllInputs = message { inputSender.buttonsWereReleased() }
+    }
+
+    /// Returns `false` when the Mac has not proved who it is yet.
+    public func sendClipboard(text: String, originID: String) -> Bool {
+        guard secureSession.sendClipboardUpdate(text: text, originID: originID) else { return false }
+        inputSender.holdBehindTCP()
+        return true
+    }
+
+    public func send(_ input: TrackedInputPacket) {
+        inputSender.send(input)
+        lastInputAt = ProcessInfo.processInfo.systemUptime
+        updateTicker()
     }
 
     /// Call for every datagram that could be decrypted: only the paired Mac can produce one.
@@ -110,7 +127,10 @@ public final class ClientConnection {
         for action in machine.handle(event, at: ProcessInfo.processInfo.systemUptime) {
             perform(action)
         }
-        if case .tick = event, machine.status.isConnected { sendLinkPing() }
+        if case .tick = event, machine.status.isConnected {
+            inputSender.repeatLast()
+            sendLinkPing()
+        }
         updateTicker()
         if machine.status != status {
             status = machine.status
@@ -127,6 +147,7 @@ public final class ClientConnection {
             transport.disconnect()
             secureSession.reset()
         case .beginHandshake:
+            inputSender.reset()
             onSessionReset?()
             secureSession.beginHandshake(clientDeviceID: clientDeviceID)
         case let .startUDP(route):
@@ -150,25 +171,31 @@ public final class ClientConnection {
         secureSession.sendEncryptedUDP(ping.encodeInner())
     }
 
-    private func updateTicker() {
-        let isNeeded: Bool
+    /// The radios on the way, in the iPad, the phone and the network, doze off after 0.04-0.1 s without a packet, and the
+    /// next one then waits until they wake up. While the iPad is being used, a packet passes often enough to prevent that.
+    private var tickInterval: TimeInterval? {
         switch machine.status {
-        case .idle, .failed: isNeeded = false
-        default: isNeeded = true
+        case .idle, .failed: return nil
+        case .connected where ProcessInfo.processInfo.systemUptime - lastInputAt < 1.5: return 0.025
+        default: return 0.1
         }
-        guard isNeeded != (ticker != nil) else { return }
-        ticker?.cancel()
+    }
+
+    private func updateTicker() {
+        let interval = tickInterval
+        guard interval != ticker?.interval else { return }
+        ticker?.timer.cancel()
         ticker = nil
-        guard isNeeded else { return }
+        guard let interval else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.handle(.tick(lastHeardAt: self.pulse.lastHeardAt))
             }
         }
-        ticker = timer
+        ticker = (timer, interval)
         timer.resume()
     }
 

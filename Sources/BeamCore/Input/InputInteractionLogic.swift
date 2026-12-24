@@ -135,51 +135,6 @@ public final class DragStartAnchor: @unchecked Sendable {
     }
 }
 
-// MARK: - 3. Input Transport Route Policy (Same Ordered TCP Path During Drag!)
-
-/// Routes input events between ordered TCP and low-latency UDP while guaranteeing strict ordering during drags:
-/// whenever any mouse button is held down, `mouseDown`, `mouseMove`/`mouseMoveDelta`, and `mouseUp` ALL travel on TCP.
-public final class InputRoutePolicy: @unchecked Sendable {
-    public enum TransportRoute: Equatable, Sendable {
-        case orderedTCP
-        case fastUDP
-    }
-
-    private let lock = NSLock()
-    private var pressedButtons: Set<UInt8> = []
-
-    public init() {}
-
-    public func reset() {
-        lock.withLock {
-            pressedButtons.removeAll()
-        }
-    }
-
-    public func route(for event: InputEvent) -> TransportRoute {
-        lock.withLock {
-            switch event {
-            case let .mouseDown(button, _, _, _):
-                pressedButtons.insert(button)
-                return .orderedTCP
-            case let .mouseUp(button, _, _):
-                pressedButtons.remove(button)
-                return .orderedTCP
-            case .mouseMove, .mouseMoveDelta:
-                // During active drag, MUST share the exact ordered TCP stream with mouseDown/mouseUp!
-                return pressedButtons.isEmpty ? .fastUDP : .orderedTCP
-            case .scroll:
-                return .fastUDP
-            case let .scrollEnd(vx, vy):
-                // A lost flick only ends early, but a lost stop would leave the page running.
-                return vx == 0 && vy == 0 ? .orderedTCP : .fastUDP
-            case .keyDown, .keyUp, .keyHoldKeepAlive, .unicodeText, .systemShortcut:
-                return .orderedTCP
-            }
-        }
-    }
-}
-
 // MARK: - 4. Host Pressed Input Tracker (Real mouseUp / keyUp Release on Disconnect or Backgrounding)
 
 /// Tracks all mouse buttons and keyboard keys currently held on Mac so disconnect / backgrounding

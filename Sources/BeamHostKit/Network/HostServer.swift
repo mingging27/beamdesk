@@ -64,6 +64,9 @@ public final class HostServer: @unchecked Sendable {
     internal let captureEngine: any ScreenCapturing
     internal let inputInjector: any RemoteInputInjecting
     internal let inputCaptureTracker = InputCaptureTracker(noChangeTimeoutSeconds: 1.5)
+    internal let inputLock = NSLock()
+    /// Of the current session. Guarded by `inputLock`, which is held until the inputs are carried out.
+    internal var inputOrder = InputOrder()
 
     /// Every change of session happens under this lock, so cleaning up after one can never undo the start of the
     /// next. `stateLock` may be taken inside it, never the other way round.
@@ -417,6 +420,7 @@ public final class HostServer: @unchecked Sendable {
         }
         inputInjector.releaseAllAndReset()
         inputCaptureTracker.reset()
+        inputLock.withLock { inputOrder = InputOrder() }
         idleDisconnectTracker.onSessionConnected()
         streamGate.markAuthenticatedAwaitingUDP()
         mediaPipeline.resetForNewSession(config: cfg, path: pathKind)
@@ -495,6 +499,10 @@ public final class HostServer: @unchecked Sendable {
             if let tracked = TrackedInputPacket.decodeBody(body) {
                 injectAndTrack(tracked)
             }
+
+        case .numberedInputs:
+            guard streamGate.canSendVideoOverUDP else { return }
+            if let inputs = NumberedInputs(body: body) { received(inputs, in: session) }
 
         case .frameAck, .repairRequest:
             guard streamGate.canSendVideoOverUDP else { return }

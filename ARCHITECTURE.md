@@ -47,7 +47,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 - **판단과 실행을 나눴다.** `ClientLinkMachine`은 소켓도 시계도 없는 값 타입이라, 이벤트를 넣고 나온 동작만 보면 되는 테스트로 모든 재연결 상황을 확인한다. 제한 시간은 모두 `ClientLinkMachine.Limits`에 있다.
 - **연결마다 번호(`ClientLinkID`)가 있다.** 옛 연결에서 늦게 온 이벤트는 번호가 달라 버려진다.
 - **경로 순서**는 `ConnectRoutePlanner`가 정한다. 같은 대역의 Wi-Fi면 집 주소 먼저, 핫스팟처럼 데이터 요금이 드는 망이면 Tailscale 먼저.
-- **끊김 감지**는 0.1초마다 오가는 UDP 신호(`LinkPing`/`LinkPong`)로 한다. 핫스팟에서 실측한 0.3~1.4초 멈춤은 끊김으로 보지 않는다.
+- **끊김 감지**는 0.1초마다 오가는 UDP 신호(`LinkPing`/`LinkPong`)로 한다. 핫스팟에서 실측한 0.3~1.4초 멈춤은 끊김으로 보지 않는다. 입력이 있는 동안과 그 뒤 1.5초는 0.025초마다 보내서 폰의 무선이 잠들지 않게 한다.
 - **맥은 `ClientPresence`로 iPad를 본다.** 3초 동안 조용하면 눌린 버튼을 놓고 전송을 쉬고, 60초면 세션을 끝낸다.
 - **밖(Tailscale)에서는 `RemoteQuality`가 상한을 정한다.** `LinkSettling`이 안정됐다고 볼 때까지는 15fps·3Mbps이고, 그 안에서 `CodingQualityController`가 조절한다.
 
@@ -65,6 +65,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 | 인코더 속도·화질·비트레이트 상한, 디코더 오류 복구 | [VideoEncoder.swift](Sources/BeamMedia/VideoEncoder.swift), [VideoDecoder.swift](Sources/BeamMedia/VideoDecoder.swift), [ClientStreamReceiver.swift](Sources/BeamMedia/ClientStreamReceiver.swift) |
 | FPS·비트레이트·해상도·타임아웃 공통 상수 | [StreamLimits.swift](Sources/BeamCore/Protocol/StreamLimits.swift) |
 | 터치 탭·드래그·핀치 줌, 외장 키보드 단축키, 화면 키보드 한글 | [RemoteInputView.swift](iPadClient/BeamClient/Input/RemoteInputView.swift), [RemoteHardwareKeyboard.swift](iPadClient/BeamClient/Input/RemoteHardwareKeyboard.swift), [RemoteSoftKeyboard.swift](iPadClient/BeamClient/Input/RemoteSoftKeyboard.swift), [InputInteractionLogic.swift](Sources/BeamCore/Input/InputInteractionLogic.swift) |
+| 클릭·키가 늦거나 빠지거나 두 번 들어감 | [InputSender.swift](Sources/BeamCore/Input/InputSender.swift), [NumberedInputs.swift](Sources/BeamCore/Input/NumberedInputs.swift), [ClientConnection.swift](Sources/BeamCore/Transport/Connecting/ClientConnection.swift) |
 | 맥 마우스·키보드 주입, 키 반복, 눌린 키 해제 | [InputInjector.swift](Sources/BeamHostKit/Input/InputInjector.swift), [KeyCodeMap.swift](Sources/BeamCore/Protocol/KeyCodeMap.swift) |
 | QR 페어링, 상호 인증, 잠금·사전 제한, Touch ID, 클립보드 규칙 | [PairingSessionManager.swift](Sources/BeamCore/Crypto/PairingSessionManager.swift), [HostAuthCoordinator.swift](Sources/BeamCore/Crypto/HostAuthCoordinator.swift), [ClientSecureSession.swift](Sources/BeamCore/Crypto/ClientSecureSession.swift), [ConnectionGuards.swift](Sources/BeamCore/Crypto/ConnectionGuards.swift), [UnlockAndIdlePolicy.swift](Sources/BeamCore/Crypto/UnlockAndIdlePolicy.swift), [ClipboardPrivacy.swift](Sources/BeamCore/Crypto/ClipboardPrivacy.swift) |
 | 재연결이 늦거나 너무 자주 일어남, 경로 순서, 제한 시간 | [ClientLinkMachine.swift](Sources/BeamCore/Transport/Connecting/ClientLinkMachine.swift), [ConnectRoutePlanner.swift](Sources/BeamCore/Transport/Connecting/ConnectRoutePlanner.swift), [ClientConnection.swift](Sources/BeamCore/Transport/Connecting/ClientConnection.swift) |
@@ -92,9 +93,10 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
    - `VTSessionSetProperty`, `VTCompressionSessionEncodeFrame`, `VTCompressionSessionInvalidate`를 락 내부에서 호출하면, 내부 인코딩 완료 콜백이 같은 락을 기다리며 교착(deadlock)될 수 있다.
    - 세션 생성·속성 변경·인코딩·종료는 전용 직렬 큐(`encodeQueue`)에서만 실행하고, 콜백은 `encodeQueue`를 절대 기다리지 않는다.
 
-4. **드래그 중 누름·이동·뗌은 모두 TCP로 보낸다**
-   - 누름/뗌을 TCP로, 이동을 UDP로 섞어 보내면 네트워크 순서 역전으로 드래그 시작점이 밀리거나 선택 도중 뗌이 먼저 처리된다.
-   - `InputRoutePolicy`를 통해 드래그 구간에서는 이동 이벤트도 순서가 보장되는 TCP 제어 채널로 보내고, 시작 좌표는 손가락이 처음 닿은 지점(`DragStartAnchor`)을 쓴다.
+4. **클릭·키·드래그에는 번호를 매겨 TCP와 UDP로 함께 보낸다**
+   - TCP만 쓰면 패킷 하나를 잃을 때마다 뒤의 키까지 0.3초 넘게 밀리고, UDP만 쓰면 잃어버린 키가 생긴다. 맥(`InputOrder`)은 먼저 온 쪽을 쓰고, 번호 순서대로 한 번씩만 넣는다.
+   - 드래그 중에는 이동에도 번호를 매긴다(`InputRoutePolicy`). 순서가 뒤집히면 드래그 시작점이 밀리거나 선택 도중 뗌이 먼저 처리된다. 시작 좌표는 손가락이 처음 닿은 지점(`DragStartAnchor`)을 쓴다.
+   - TCP로만 가는 것(클립보드, 프롬프트) 다음에 오는 입력은 앞지르지 않게 한다(`InputSender.holdBehindTCP`). 안 그러면 ⌘V가 옛 클립보드를 붙여 넣는다.
 
 5. **상호 인증이 끝나기 전에는 아무 상태도 바꾸지 않는다**
    - 미인증 접속이 `activeTCPConnID`, 영상 전송 UDP 주소, `E2EESession`, 등록 기기 키를 건드리면, 같은 네트워크의 다른 기기가 기존 화면을 끊거나 세션을 가로챌 수 있다.

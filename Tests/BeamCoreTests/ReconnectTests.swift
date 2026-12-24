@@ -91,7 +91,7 @@ final class ReconnectTests: XCTestCase {
         let rig = LoopbackRig()
         try await rig.startStreaming()
         let press = TrackedInputPacket(event: .mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
-        XCTAssertTrue(rig.connection.secureSession.sendInputPacket(press.encodeInner(), overUDP: false))
+        rig.connection.send(press)
         await rig.wait("드래그 시작") { rig.input.isMouseDown }
 
         rig.network.setUplinkCut(true)

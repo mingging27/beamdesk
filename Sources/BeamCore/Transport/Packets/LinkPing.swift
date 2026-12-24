@@ -1,6 +1,7 @@
 import Foundation
 
-/// Sent by the iPad over UDP every 0.1 s and answered at once with a `LinkPong`.
+/// Sent by the iPad over UDP every 0.1 s, or every 0.025 s while it is being used, and answered at once with a
+/// `LinkPong`.
 ///
 /// It keeps a phone hotspot's radio awake (with one packet a second the measured round trip was 57–557 ms, with ten
 /// it was a steady 52 ms) and lets both sides notice within seconds that the other one is gone.

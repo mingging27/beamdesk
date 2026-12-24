@@ -72,24 +72,24 @@ final class InputInteractionTests: XCTestCase {
             ("AFTER_HOVER", .mouseMove(x: 0.5, y: 0.5, seq: 4), 1.200)
         ]
 
-        var routes: [String: InputRoutePolicy.TransportRoute] = [:]
+        var routes: [String: InputRoutePolicy.Route] = [:]
         for item in events {
             let route = policy.route(for: item.event)
             routes[item.label] = route
-            let pkt = OuterPacket(type: route == .orderedTCP ? .encryptedControl : .encryptedMedia, payload: Data(item.label.utf8))
-            if route == .orderedTCP {
+            let pkt = OuterPacket(type: route == .numbered ? .encryptedControl : .encryptedMedia, payload: Data(item.label.utf8))
+            if route == .numbered {
                 link.clientToHostTCP.enqueue(pkt, sizeBytes: 40, at: item.at)
             } else {
                 link.clientToHostUDP.enqueue(pkt, sizeBytes: 40, at: item.at)
             }
         }
 
-        XCTAssertEqual(routes["HOVER"], .fastUDP)
-        XCTAssertEqual(routes["DOWN"], .orderedTCP)
-        XCTAssertEqual(routes["MOVE1"], .orderedTCP, "드래그 중 이동은 누름·뗌과 같은 순서 보장(TCP) 경로로 가야 합니다.")
-        XCTAssertEqual(routes["MOVE2"], .orderedTCP)
-        XCTAssertEqual(routes["UP"], .orderedTCP)
-        XCTAssertEqual(routes["AFTER_HOVER"], .fastUDP, "드래그 종료 후 일반 이동은 다시 저지연 UDP 경로를 써야 합니다.")
+        XCTAssertEqual(routes["HOVER"], .newestOnly)
+        XCTAssertEqual(routes["DOWN"], .numbered)
+        XCTAssertEqual(routes["MOVE1"], .numbered, "드래그 중 이동은 누름·뗌과 같은 순서 보장 경로로 가야 합니다.")
+        XCTAssertEqual(routes["MOVE2"], .numbered)
+        XCTAssertEqual(routes["UP"], .numbered)
+        XCTAssertEqual(routes["AFTER_HOVER"], .newestOnly, "드래그 종료 후 일반 이동은 다시 저지연 UDP 경로를 써야 합니다.")
 
         var dragArrivalOrder: [String] = []
         var t = 0.990
@@ -412,9 +412,9 @@ final class InputInteractionTests: XCTestCase {
 
     func testStoppingAScrollIsNeverLostWhileTheRestTakesTheFastRoute() {
         let routes = InputRoutePolicy()
-        XCTAssertEqual(routes.route(for: .scroll(dx: 0, dy: 1, isPrecise: true)), .fastUDP)
-        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 900)), .fastUDP)
-        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 0)), .orderedTCP)
+        XCTAssertEqual(routes.route(for: .scroll(dx: 0, dy: 1, isPrecise: true)), .newestOnly)
+        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 900)), .newestOnly)
+        XCTAssertEqual(routes.route(for: .scrollEnd(vx: 0, vy: 0)), .numbered)
     }
 
     func testAFlickRunsOutLikeOnIPadOS() throws {

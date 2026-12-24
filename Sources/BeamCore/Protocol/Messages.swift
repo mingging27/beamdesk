@@ -462,11 +462,13 @@ public struct TrackedInputPacket: Equatable, Sendable {
     }
 
     public func encodeInner() -> Data {
-        let evBytes = event.encode()
-        var out = Data(capacity: 5 + evBytes.count)
-        out.append(InnerPayloadType.inputBinary.rawValue)
+        Data([InnerPayloadType.inputBinary.rawValue]) + encodeBody()
+    }
+
+    public func encodeBody() -> Data {
+        var out = Data()
         out.appendBigEndian(inputID)
-        out.append(evBytes)
+        out.append(event.encode())
         return out
     }
 

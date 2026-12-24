@@ -25,6 +25,8 @@ final class LoopbackNetwork: @unchecked Sendable {
     private var isCut = false
     private var isUplinkCut = false
     private var downlinkPacketsToLose = 0
+    private var uplinkPacketsToLose = 0
+    private var tcpHeldUntil: TimeInterval = 0
     private var reachable: [String: TransportPathKind] = [:]
     private var refusing: Set<String> = []
 
@@ -63,6 +65,12 @@ final class LoopbackNetwork: @unchecked Sendable {
     /// The next UDP packets to the iPad disappear.
     func loseDownlink(packets: Int) { lock.withLock { downlinkPacketsToLose = packets } }
 
+    /// The next UDP packets to the Mac disappear.
+    func loseUplink(packets: Int) { lock.withLock { uplinkPacketsToLose = packets } }
+
+    /// What TCP does after losing a packet: nothing that was sent later arrives before that one.
+    func holdTCP(for seconds: TimeInterval) { lock.withLock { tcpHeldUntil = Self.now + seconds } }
+
     /// Existing connections never deliver anything again, and nobody is told.
     func dropConnections() {
         client.forgetConnections()
@@ -86,6 +94,10 @@ final class LoopbackNetwork: @unchecked Sendable {
                 downlinkPacketsToLose -= 1
                 return
             }
+            if lane == .udpUp, uplinkPacketsToLose > 0 {
+                uplinkPacketsToLose -= 1
+                return
+            }
             lanes[lane.rawValue].append(InFlight(dueAt: Self.now + delay, deliver: deliver))
         }
     }
@@ -95,7 +107,7 @@ final class LoopbackNetwork: @unchecked Sendable {
             let now = Self.now
             guard now >= stalledUntil else { return [] }
             var out: [InFlight] = []
-            for index in lanes.indices {
+            for index in lanes.indices where now >= tcpHeldUntil || ![Lane.tcpUp, .tcpDown].map(\.rawValue).contains(index) {
                 let count = lanes[index].prefix { $0.dueAt <= now }.count
                 out += lanes[index].prefix(count)
                 lanes[index].removeFirst(count)

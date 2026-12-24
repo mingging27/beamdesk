@@ -17,7 +17,7 @@ extension HostServer {
     }
 
     internal func handleEncryptedControl(_ ciphertext: Data, connID: ObjectIdentifier) {
-        guard let plaintext = authCoordinator.decryptActiveControl(ciphertext, from: connID),
+        guard let (plaintext, session) = authCoordinator.decryptActiveControl(ciphertext, from: connID),
               let typeByte = plaintext.first,
               let innerType = InnerPayloadType(rawValue: typeByte) else {
             return
@@ -25,10 +25,8 @@ extension HostServer {
         let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
 
         switch innerType {
-        case .inputBinary:
-            if let tracked = TrackedInputPacket.decodeBody(body) {
-                injectAndTrack(tracked)
-            }
+        case .numberedInputs:
+            if let inputs = NumberedInputs(body: body) { received(inputs, in: session) }
         case .controlJSON:
             if let msg = try? ControlMessage.decodeJSON(body) {
                 handleControlMessage(msg)
@@ -42,6 +40,14 @@ extension HostServer {
         let now = ProcessInfo.processInfo.systemUptime
         idleDisconnectTracker.onUserInput(at: now)
         mediaPipeline.sharpener.onUserInput(now: now)
+    }
+
+    /// Both copies of a click or key end up here.
+    internal func received(_ inputs: NumberedInputs, in session: E2EESession) {
+        inputLock.withLock {
+            guard session === authCoordinator.currentSession else { return }
+            inputOrder.received(inputs).forEach(injectAndTrack)
+        }
     }
 
     internal func injectAndTrack(_ tracked: TrackedInputPacket) {

@@ -65,7 +65,6 @@ public final class ClientSession: ObservableObject {
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
     private nonisolated let counters = ClientTelemetryCounters()
-    private nonisolated let inputRoutePolicy = InputRoutePolicy()
 
     private var activeHost: SavedHost?
     private weak var activeSettings: ClientSettingsStore?
@@ -258,7 +257,6 @@ public final class ClientSession: ObservableObject {
         default:
             break
         }
-        let route = inputRoutePolicy.route(for: event)
 
         let inputID: UInt32
         if event.isMeasurableClickOrKey {
@@ -271,18 +269,11 @@ public final class ClientSession: ObservableObject {
             inputID = 0
         }
 
-        let inner = TrackedInputPacket(inputID: inputID, event: event).encodeInner()
-        switch route {
-        case .fastUDP:
-            _ = connection.secureSession.sendInputPacket(inner, overUDP: true)
-        case .orderedTCP:
-            _ = connection.secureSession.sendInputPacket(inner, overUDP: false)
-        }
+        connection.send(TrackedInputPacket(inputID: inputID, event: event))
     }
 
     /// Instructs Mac to release every held mouse button and keyboard key immediately (e.g. when app goes to background).
     public func releaseAllRemoteInputs() {
-        inputRoutePolicy.reset()
         guard state.isConnected else { return }
         connection.send(.releaseAllInputs)
     }
@@ -326,11 +317,7 @@ public final class ClientSession: ObservableObject {
     }
 
     public func pushLocalClipboardNow() {
-        if let notice = clipboardSync.pushLocalClipboard(
-            isConnected: state.isConnected,
-            clientDeviceID: clientDeviceID,
-            secureSession: connection.secureSession
-        ) {
+        if state.isConnected, let notice = clipboardSync.pushLocalClipboard(clientDeviceID: clientDeviceID, over: connection) {
             showBriefly(notice)
         }
     }
@@ -375,7 +362,6 @@ public final class ClientSession: ObservableObject {
             promptComposer.connected()
         } else if wasConnected, !status.isConnected {
             stopTelemetryTimers()
-            inputRoutePolicy.reset()
             onResetLocalInputState?()
             audioPlayer.stop()
             hostNotice = nil
