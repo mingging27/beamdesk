@@ -16,6 +16,9 @@ public final class ClientConnection {
     /// The permanent key that the Mac hands out once after pairing.
     public var onDeviceKeyGranted: ((Data) -> Void)?
 
+    /// While the Mac asks whether to let this iPad in, both show this number.
+    public var pairingNumber: String? { secureSession.currentSession?.pairingNumber }
+
     private let unlockPolicy: BiometricUnlockPolicy
     private let deviceName: String
     private var machine = ClientLinkMachine()

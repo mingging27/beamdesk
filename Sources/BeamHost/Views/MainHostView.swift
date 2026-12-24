@@ -98,7 +98,7 @@ struct MainHostView: View {
         }
         .frame(minWidth: 860, minHeight: 580)
         .sheet(item: $viewModel.pendingApproval) { req in
-            PairingApprovalSheet(request: req) { approved in
+            PairingApprovalSheet(request: req.details) { approved in
                 viewModel.resolvePendingApproval(approved: approved)
             }
         }
@@ -118,7 +118,7 @@ struct MainHostView: View {
 }
 
 private struct PairingApprovalSheet: View {
-    let request: PendingPairingRequest
+    let request: PendingPairingRequest.Details
     let onDecision: (Bool) -> Void
 
     var body: some View {
@@ -127,21 +127,24 @@ private struct PairingApprovalSheet: View {
                 .font(.system(size: 44))
                 .foregroundStyle(.blue)
 
-            Text("새 iPad 연결 승인 요청")
+            Text("\(request.deviceName)에서 이 맥을 쓰게 할까요?")
                 .font(.title2.weight(.bold))
+                .multilineTextAlignment(.center)
+
+            Text(request.number)
+                .font(.system(size: 40, weight: .semibold, design: .monospaced))
+                .padding(.vertical, 8)
+                .padding(.horizontal, 24)
+                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
 
             VStack(spacing: 6) {
-                Text(request.clientDeviceName)
-                    .font(.headline)
-                Text("256비트 QR 키 인증이 확인되었습니다. 승인하면 이 iPad를 유일한 등록 기기로 저장하고 기존 등록 키는 폐기합니다.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Text("기기 지문: \(PairingPayload.shortFingerprint(for: request.clientDeviceID))")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.tertiary)
+                Text("iPad 화면에 같은 숫자가 보일 때만 승인하세요. 숫자가 다르거나 없으면, QR 코드를 본 다른 기기일 수 있습니다.")
+                Text("승인하면 전에 등록한 iPad는 쓸 수 없게 됩니다.")
             }
-            .padding(.horizontal)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Button("거절", role: .cancel) {
@@ -150,10 +153,10 @@ private struct PairingApprovalSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.large)
 
-                Button("신뢰 및 연결 허용") {
+                // Not with the Return key, because this window can appear while somebody is typing.
+                Button("승인") {
                     onDecision(true)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
             }

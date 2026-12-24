@@ -443,6 +443,11 @@ struct RemoteSessionView: View {
                 case let .connecting(path, step):
                     ProgressView().scaleEffect(1.4).tint(.white)
                     Text(connectingText(path, step)).font(.headline).foregroundStyle(.white)
+                    if step == .waitingForApproval, let number = session.pairingNumber {
+                        Text(number)
+                            .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                    }
                     Button("취소") {
                         session.disconnect()
                         onExit()
@@ -464,7 +469,7 @@ struct RemoteSessionView: View {
         switch step {
         case .reaching: return "\(name)로 맥을 찾는 중"
         case .authenticating: return "암호화된 연결을 만드는 중"
-        case .waitingForApproval: return "맥 화면에서 [승인]을 눌러 주세요"
+        case .waitingForApproval: return "맥 화면에 같은 숫자가 보이면 [승인]을 눌러 주세요"
         case .checkingUDP: return "영상 통로를 확인하는 중"
         }
     }

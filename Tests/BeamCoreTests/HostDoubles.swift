@@ -231,11 +231,15 @@ final class RecordingHostDelegate: HostServerDelegate, @unchecked Sendable {
     private var _log: [String] = []
     private var _registeredDevice: RegisteredDevice?
     private var _approves = true
+    private var _requests: [PendingPairingRequest.Details] = []
 
     var connectedCount: Int { lock.withLock { _connected } }
     var disconnectReasons: [String] { lock.withLock { _disconnectReasons } }
     var log: [String] { lock.withLock { _log } }
     var registeredDevice: RegisteredDevice? { lock.withLock { _registeredDevice } }
+
+    /// What the person at the Mac was shown before the click on [승인].
+    var approvalRequests: [PendingPairingRequest.Details] { lock.withLock { _requests } }
 
     func setApproves(_ approves: Bool) { lock.withLock { _approves = approves } }
 
@@ -247,8 +251,11 @@ final class RecordingHostDelegate: HostServerDelegate, @unchecked Sendable {
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String) {}
     func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?) { lock.withLock { _registeredDevice = device } }
     func hostServerPairingSessionConsumed() {}
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
-        lock.withLock { _approves }
+    func hostServerRequestManualApproval(of request: PendingPairingRequest.Details) async -> Bool {
+        lock.withLock {
+            _requests.append(request)
+            return _approves
+        }
     }
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {}
 }

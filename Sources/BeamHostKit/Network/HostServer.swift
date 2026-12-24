@@ -280,11 +280,11 @@ public final class HostServer: @unchecked Sendable {
             delegate?.hostServerPairingSessionConsumed()
             Task { [weak self] in
                 guard let self else { return }
-                let approved = await self.delegate?.hostServerRequestManualApproval(
+                let approved = await self.delegate?.hostServerRequestManualApproval(of: .init(
                     connectionID: verified.connID,
-                    deviceID: verified.clientDeviceID,
-                    deviceName: verified.clientDeviceName
-                ) ?? false
+                    deviceName: verified.clientDeviceName,
+                    number: verified.session.pairingNumber
+                )) ?? false
                 await self.finalizeAuthenticatedConnection(verified, approved: approved)
             }
 

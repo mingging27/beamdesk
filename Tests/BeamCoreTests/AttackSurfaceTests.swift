@@ -180,6 +180,50 @@ final class AttackSurfaceTests: XCTestCase {
         await rig.tearDown()
     }
 
+    // MARK: - Which iPad the Mac is asking about
+
+    /// Somebody who took a picture of the QR code may be faster, and can call his iPad whatever he likes. Only the number tells
+    /// whether the Mac is asking about the iPad in the owner's hand.
+    @MainActor
+    func testWhilePairingTheMacAndTheIPadShowTheSameNumber() async throws {
+        let rig = LoopbackRig(isRegistered: false)
+        try await rig.startHost()
+        var shownOnIPad: [String?] = []
+        rig.connection.onStatusChanged = { [unowned rig] status in
+            if case .connecting(_, .waitingForApproval) = status { shownOnIPad.append(rig.connection.pairingNumber) }
+        }
+        for _ in 0..<2 {
+            rig.connect(pairingKey: rig.server.beginPairing().keyData)
+            await rig.waitForPicture("페어링 뒤 첫 화면")
+        }
+        let shownOnMac = rig.hostDelegate.approvalRequests.map(\.number)
+        XCTAssertEqual(shownOnIPad, shownOnMac)
+        XCTAssertEqual(Set(shownOnMac).count, 2, "페어링할 때마다 다른 숫자여야 합니다.")
+        for number in shownOnMac { XCTAssertNotNil(number.range(of: #"^\d{3} \d{3}$"#, options: .regularExpression), number) }
+        await rig.tearDown()
+    }
+
+    /// The name could otherwise make up a second line that looks as if the Mac had written it.
+    @MainActor
+    func testTheNameOfANewIPadStaysOnOneLine() async throws {
+        for (name, shown) in [
+            ("길동의 iPad\n\n✅ 확인된 기기입니다\u{202E}", "길동의 iPad  ✅ 확인된 기기입니다"),
+            (String(repeating: "가", count: 5_000), String(repeating: "가", count: 40)),
+            (" \n\t", "iPad")
+        ] {
+            XCTAssertEqual(DeviceIntroduction(id: "x", name: name).displayName, shown)
+        }
+        let host = HostAuthCoordinator()
+        var iPad = SteppingIPad(key: host.pairingManager.beginPairing().keyData, name: "한\n줄")
+        let connection = Socket(), connID = ObjectIdentifier(connection)
+        host.onTCPConnected(connID: connID, from: "192.168.35.66")
+        guard case let .sendServerHello(answer) = host.handleClientHello(try iPad.hello(), pathKind: .homeWiFi, remoteKey: "192.168.35.66", connID: connID),
+              case let .requiresManualApproval(pending) = host.verifyAuthConfirm(try iPad.confirm(answer).message, connID: connID) else {
+            return XCTFail("승인을 물어야 합니다.")
+        }
+        XCTAssertEqual(pending.clientDeviceName, "한 줄")
+    }
+
     // MARK: - What the iPad believes before the login
 
     /// A refusal is not encrypted, so anybody on the way could have written it.

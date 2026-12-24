@@ -35,9 +35,9 @@ struct ClientSettingsView: View {
 
                 Section("보안 정보") {
                     HStack {
-                        Text("기기 고유 ID")
+                        Text("이 iPad의 지문 (맥의 '등록된 iPad'와 같아야 함)")
                         Spacer()
-                        Text(store.clientDeviceID.prefix(12) + "…")
+                        Text(PairingPayload.shortFingerprint(for: store.clientDeviceID))
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }

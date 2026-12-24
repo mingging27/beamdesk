@@ -3,21 +3,20 @@ import BeamCore
 
 /// An iPad that scanned the QR code and waits for a click on the Mac.
 public struct PendingPairingRequest: Identifiable, Sendable {
+    public struct Details: Sendable {
+        public let connectionID: ObjectIdentifier
+        /// Whatever the iPad calls itself.
+        public let deviceName: String
+        /// The same as on the screen of that iPad.
+        public let number: String
+    }
+
     public let id = UUID()
-    public let connectionID: ObjectIdentifier
-    public let clientDeviceID: String
-    public let clientDeviceName: String
+    public let details: Details
     private let answer: OnceContinuation<Bool>
 
-    public init(
-        connectionID: ObjectIdentifier,
-        clientDeviceID: String,
-        clientDeviceName: String,
-        continuation: CheckedContinuation<Bool, Never>
-    ) {
-        self.connectionID = connectionID
-        self.clientDeviceID = clientDeviceID
-        self.clientDeviceName = clientDeviceName
+    public init(details: Details, continuation: CheckedContinuation<Bool, Never>) {
+        self.details = details
         self.answer = OnceContinuation(continuation)
     }
 
@@ -35,7 +34,7 @@ public protocol HostServerDelegate: AnyObject, Sendable {
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String)
     func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?)
     func hostServerPairingSessionConsumed()
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool
+    func hostServerRequestManualApproval(of request: PendingPairingRequest.Details) async -> Bool
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String)
     func hostServerDidEncounterVersionMismatch(_ message: String)
 }

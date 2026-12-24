@@ -12,6 +12,14 @@ public enum BeamCryptoError: Error, Equatable {
 struct DeviceIntroduction: Codable, Equatable, Sendable {
     let id: String
     let name: String
+
+    /// Short and on one line. Anybody who has seen the QR code can call his iPad whatever he likes.
+    var displayName: String {
+        let invisible = CharacterSet.controlCharacters.union(.newlines)
+        let line = String(String.UnicodeScalarView(name.unicodeScalars.map { invisible.contains($0) ? " " : $0 }))
+            .trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? "iPad" : String(line.prefix(40))
+    }
 }
 
 /// Sliding 2048-packet anti-replay window for unordered UDP media datagrams
@@ -101,11 +109,15 @@ public final class E2EESession: @unchecked Sendable {
         let controlToMac, controlToIPad, mediaToMac, mediaToIPad: SymmetricKey
     }
 
+    /// Six digits that only the other end of this connection has as well. Shown on both screens while pairing.
+    public let pairingNumber: String
+
     private let controlOut, controlIn, mediaOut, mediaIn: Channel
     private let replayLock = NSLock()
     private var replayWindow = ReplayWindow()
 
-    init(role: Role, keys: Keys) {
+    init(role: Role, keys: Keys, pairingNumber: String) {
+        self.pairingNumber = pairingNumber
         let isMac = role == .host
         controlOut = Channel(key: isMac ? keys.controlToIPad : keys.controlToMac)
         controlIn = Channel(key: isMac ? keys.controlToMac : keys.controlToIPad)

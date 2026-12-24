@@ -27,6 +27,8 @@ final class ClientHUDState: ObservableObject {
 @MainActor
 final class ClientSession: ObservableObject {
     @Published private(set) var state: ClientLinkMachine.Status = .idle
+    /// To compare with the one on the Mac while `state` says `.waitingForApproval`.
+    var pairingNumber: String? { connection.pairingNumber }
     @Published var displays: [DisplayInfo] = []
     @Published var activeConfig = StreamConfig.codingDefault()
     @Published var isAudioMuted: Bool = false {

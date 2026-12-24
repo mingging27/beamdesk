@@ -18,10 +18,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         public let connID: ObjectIdentifier
         public let pathKind: TransportPathKind
         public let clientDeviceName: String
-        public let clientDeviceID: String
+        let clientDeviceID: String
         let address: String
         let key: LoginKey
-        let session: E2EESession
+        public let session: E2EESession
     }
 
     /// Whoever is rejected is told why and disconnected.
@@ -224,7 +224,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         let verified = VerifiedPendingSession(
             connID: connID,
             pathKind: pending.pathKind,
-            clientDeviceName: device.name,
+            clientDeviceName: device.displayName,
             clientDeviceID: device.id,
             address: pending.address,
             key: pending.key,

@@ -567,16 +567,11 @@ final class HostViewModel: ObservableObject {
         hidePairingQR()
     }
 
-    fileprivate func requestApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
+    fileprivate func requestApproval(of request: PendingPairingRequest.Details) async -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         resolvePendingApproval(approved: false)
         return await withCheckedContinuation { continuation in
-            pendingApproval = PendingPairingRequest(
-                connectionID: connectionID,
-                clientDeviceID: deviceID,
-                clientDeviceName: deviceName,
-                continuation: continuation
-            )
+            pendingApproval = PendingPairingRequest(details: request, continuation: continuation)
             let timeout = PreAuthConnectionGuard.defaultApprovalTimeoutSeconds
             approvalTimeoutTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
@@ -588,7 +583,7 @@ final class HostViewModel: ObservableObject {
     }
 
     fileprivate func cancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {
-        guard pendingApproval?.connectionID == connectionID else { return }
+        guard pendingApproval?.details.connectionID == connectionID else { return }
         appendLog(reason, level: .warn)
         resolvePendingApproval(approved: false)
     }
@@ -672,10 +667,10 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String) async -> Bool {
+    func hostServerRequestManualApproval(of request: PendingPairingRequest.Details) async -> Bool {
         await MainActor.run { [weak self] in
             self?.viewModel
-        }?.requestApproval(connectionID: connectionID, deviceID: deviceID, deviceName: deviceName) ?? false
+        }?.requestApproval(of: request) ?? false
     }
 
     func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {

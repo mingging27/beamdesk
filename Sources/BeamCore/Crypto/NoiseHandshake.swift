@@ -100,7 +100,12 @@ struct NoiseHandshake {
     /// Noise makes two keys at the end, one for each direction. Two more from the same source are for the datagrams.
     private func session(role: E2EESession.Role) -> E2EESession {
         let keys = Self.derive(4, from: Data(), chainingKey: chainingKey).map { SymmetricKey(data: $0) }
-        return E2EESession(role: role, keys: .init(controlToMac: keys[0], controlToIPad: keys[1], mediaToMac: keys[2], mediaToIPad: keys[3]))
+        let number = (hash.readBigEndianUInt32(at: 0) ?? 0) % 1_000_000
+        return E2EESession(
+            role: role,
+            keys: .init(controlToMac: keys[0], controlToIPad: keys[1], mediaToMac: keys[2], mediaToIPad: keys[3]),
+            pairingNumber: String(format: "%03d %03d", number / 1_000, number % 1_000)
+        )
     }
 
     private static func derive(_ count: Int, from secret: Data, chainingKey: Data) -> [Data] {
