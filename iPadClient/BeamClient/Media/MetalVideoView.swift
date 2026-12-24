@@ -328,6 +328,14 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate {
                 encoder.setFragmentTexture(lumaTex, index: 0)
                 encoder.setFragmentTexture(chromaTex, index: 1)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+                // Keep CVMetalTexture wrappers and backing CVPixelBuffer alive until the GPU finishes reading them.
+                let retainedLuma = cvLuma
+                let retainedChroma = cvChroma
+                let retainedBuffer = pixelBuffer
+                cmdBuf.addCompletedHandler { _ in
+                    withExtendedLifetime((retainedLuma, retainedChroma, retainedBuffer)) {}
+                }
             }
         }
 

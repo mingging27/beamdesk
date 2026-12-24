@@ -95,6 +95,7 @@
 | S5-7 | 맥 앱 종료 시 입력 해제 및 서버 정리 완료 확인 (S5) | **미확인** | iPad 연결 상태에서 마우스/키를 누른 채 ① 메뉴 막대 [BeamDesk 종료], ② `⌘Q`, ③ 로그아웃을 각각 수행 | 눌린 키·버튼이 맥에 남지 않고 서버 정리(최대 2초)를 마친 뒤 정상 종료됨 | 5.3단계 (`BeamHostApp.swift`, `HostViewModel.swift`, `MenuBarStatusView.swift`) |
 | S5-8 | Keychain 업데이트 우선 저장 및 재페어링 유지 확인 (S6) | **미확인** | 기존 등록 상태에서 iPad를 다시 QR 페어링 → 맥·iPad 양쪽 앱을 완전 종료 후 재실행해 자동 등록 상태 확인 | `SecItemUpdate`로 기존 항목이 덮어씌워지며 앱 재실행 후에도 등록이 풀리지 않음 (실패 시 OSStatus 오류 코드 배너 표시, 키 내용 미노출) | 5.3단계 (`HostKeychainStore.swift`, `SavedHost.swift`, `SecurityPolicy.swift`) |
 | S5-9 | 권한 허용 시 대시보드 권한 배너 즉시 갱신 확인 | **미확인** | 손쉬운 사용 또는 화면 기록 권한이 꺼진 상태에서 맥 대시보드를 연 채 시스템 설정에서 권한 허용 | 앱 재시작 없이 2초 이내 권한 안내 배너가 자동으로 갱신·사라짐 | 5.3단계 (`HostViewModel.swift`, `PermissionManager.swift`) |
+| S5-10 | Metal GPU 텍스처 수명 유지 (깜빡임/깨짐 없음) | **미확인** | iPad Air 4에서 60fps 연속 스크롤·고빈도 화면 전환을 5분 이상 유지하며 화면 깨짐·줄무늬·크래시 여부 확인 | `addCompletedHandler`로 GPU 완료 시까지 텍스처·버퍼가 유지되어 아티팩트·크래시 0건 | 5.3단계 (`MetalVideoView.swift`) |
 
 ---
 
