@@ -151,4 +151,94 @@ final class Step5_3BugFixTests: XCTestCase {
         _ = clientCtrl.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered, authKeyData: key.raw)
         XCTAssertTrue(clientCtrl.shouldAutoReconnectOnUnexpectedClose(autoReconnectSettingEnabled: true, userRequestedDisconnect: false))
     }
+
+    // MARK: - S3: Disconnect before approval MUST NOT register new key, revoke old key, or leave a dead active session
+
+    func testS3DisconnectBeforeApprovalKeepsOldKeyAndLeavesNoActiveSession() throws {
+        let oldKey = PairingKeyCodec.generate256BitKey()
+        let host = HostAuthCoordinator(
+            hostID: "mac-s3",
+            registeredDevice: RegisteredDevice(id: "ipad-s3", name: "Existing iPad", authKeyBase64URL: oldKey.base64URL)
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let qr = host.pairingManager.beginPairing(now: t0)
+
+        // 1. iPad starts re-pairing and completes crypto handshake -> enters awaiting manual approval!
+        let conn = DummyConn()
+        let connID = ObjectIdentifier(conn)
+        host.onTCPConnected(connID: connID, now: 100.0)
+
+        let clientAuth = ClientAuthCoordinator()
+        let hello = clientAuth.beginHandshake(clientDeviceID: "ipad-s3", authMode: .pairing)
+        guard case let .sendServerHello(serverHello) = host.handleClientHello(
+            hello,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.50",
+            connID: connID,
+            nowDate: t0.addingTimeInterval(5),
+            nowUptime: 100.0
+        ) else {
+            return XCTFail("Expected ServerHello")
+        }
+        guard case let .verified(confirm, _) = clientAuth.verifyServerHello(serverHello, authKeyData: qr.keyData, clientDeviceName: "Existing iPad") else {
+            return XCTFail("Expected verified ServerHello")
+        }
+        guard case let .requiresManualApproval(verified) = host.verifyAuthConfirm(confirm, connID: connID, nowDate: t0.addingTimeInterval(6)) else {
+            return XCTFail("Expected requiresManualApproval")
+        }
+
+        // 2. iPad TCP connection drops BEFORE user clicks [승인] on Mac!
+        _ = host.onTCPDisconnected(connID: connID)
+
+        // 3. User clicks [승인] late -> MUST NOT activate session or overwrite/revoke existing key!
+        let commit = host.commitAuthenticatedSession(verified, approved: true, nowDate: t0.addingTimeInterval(10))
+        XCTAssertFalse(commit.activated, "승인 전에 연결이 끊긴 기기는 등록·활성화되면 안 됩니다.")
+        XCTAssertNil(host.currentSession, "끊긴 연결이 활성 세션으로 남으면 안 됩니다.")
+        XCTAssertNil(host.currentActiveTCPConnID)
+        XCTAssertEqual(host.currentRegisteredDevice?.authKeyBase64URL, oldKey.base64URL, "기존 등록 키가 폐기되면 안 됩니다.")
+
+        // 4. Verify the iPad can STILL connect using its existing key!
+        let reconnectConn = DummyConn()
+        let reconnectID = ObjectIdentifier(reconnectConn)
+        host.onTCPConnected(connID: reconnectID, now: 120.0)
+        let client2 = ClientAuthCoordinator()
+        let hello2 = client2.beginHandshake(clientDeviceID: "ipad-s3", authMode: .registered)
+        guard case let .sendServerHello(sh2) = host.handleClientHello(
+            hello2,
+            pathKind: .homeWiFi,
+            remoteKey: "192.168.0.50",
+            connID: reconnectID,
+            nowDate: t0.addingTimeInterval(20),
+            nowUptime: 120.0
+        ) else {
+            return XCTFail("기존 키로 다시 접속할 수 있어야 합니다.")
+        }
+        guard case let .verified(cf2, _) = client2.verifyServerHello(sh2, authKeyData: oldKey.raw, clientDeviceName: "Existing iPad") else {
+            return XCTFail("기존 키 검증 성공해야 합니다.")
+        }
+        guard case let .readyToCommit(v2) = host.verifyAuthConfirm(cf2, connID: reconnectID, nowDate: t0.addingTimeInterval(20)) else {
+            return XCTFail("기존 키 AuthConfirm 성공해야 합니다.")
+        }
+        let commit2 = host.commitAuthenticatedSession(v2, approved: true, nowDate: t0.addingTimeInterval(20))
+        XCTAssertTrue(commit2.activated, "기존 키로 정상 접속이 가능해야 합니다.")
+
+        // 5. Verify 60-second approval waiting timeout expires stale approval requests!
+        let qr2 = host.pairingManager.beginPairing(now: t0.addingTimeInterval(30))
+        let slowConn = DummyConn()
+        let slowID = ObjectIdentifier(slowConn)
+        host.onTCPConnected(connID: slowID, now: 200.0)
+        let client3 = ClientAuthCoordinator()
+        let hello3 = client3.beginHandshake(clientDeviceID: "ipad-slow", authMode: .pairing)
+        guard case let .sendServerHello(sh3) = host.handleClientHello(
+            hello3, pathKind: .homeWiFi, remoteKey: "192.168.0.51", connID: slowID,
+            nowDate: t0.addingTimeInterval(35), nowUptime: 200.0
+        ),
+        case let .verified(cf3, _) = client3.verifyServerHello(sh3, authKeyData: qr2.keyData, clientDeviceName: "Slow iPad"),
+        case .requiresManualApproval = host.verifyAuthConfirm(cf3, connID: slowID, nowDate: t0.addingTimeInterval(36), nowUptime: 200.0) else {
+            return XCTFail("Expected slow pairing request")
+        }
+        XCTAssertTrue(host.drainExpiredPreAuthConnections(now: 259.0).isEmpty, "60초 미만에는 승인 대기가 만료되면 안 됩니다.")
+        let expiredApproval = host.drainExpiredPreAuthConnections(now: 261.0)
+        XCTAssertEqual(expiredApproval, [slowID], "승인 대기는 최대 60초 뒤 만료되어야 합니다.")
+    }
 }

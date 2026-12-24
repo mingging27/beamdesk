@@ -101,6 +101,7 @@ public final class HostViewModel: ObservableObject {
     private let pathQueue = DispatchQueue(label: "com.beamdesk.host.pathmonitor", qos: .utility)
     private var bridgeDelegate: HostDelegateBridge?
     private var pairingCountdownTimer: Timer?
+    private var approvalTimeoutTask: Task<Void, Never>?
 
     private enum Keys {
         static let hostID = "beamdesk.host.id"
@@ -174,6 +175,7 @@ public final class HostViewModel: ObservableObject {
     deinit {
         pathMonitor.cancel()
         pairingCountdownTimer?.invalidate()
+        approvalTimeoutTask?.cancel()
     }
 
     public func refreshSystemInfo() {
@@ -284,6 +286,12 @@ public final class HostViewModel: ObservableObject {
     public func stopServer() {
         guard let server else { return }
         cancelQRPairing()
+        if let pending = pendingApproval {
+            approvalTimeoutTask?.cancel()
+            approvalTimeoutTask = nil
+            pendingApproval = nil
+            pending.resolve(approved: false)
+        }
         clipboardMonitor.stop()
         powerAssertion.disable()
         Task { [weak self] in
@@ -404,6 +412,8 @@ public final class HostViewModel: ObservableObject {
     }
 
     public func resolvePendingApproval(approved: Bool) {
+        approvalTimeoutTask?.cancel()
+        approvalTimeoutTask = nil
         guard let pending = pendingApproval else { return }
         pendingApproval = nil
         pending.resolve(approved: approved)
@@ -496,17 +506,43 @@ public final class HostViewModel: ObservableObject {
         qrCodeImage = nil
     }
 
-    fileprivate func requestApproval(deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
+    fileprivate func requestApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
         NSApp.activate(ignoringOtherApps: true)
+        if let existing = pendingApproval {
+            approvalTimeoutTask?.cancel()
+            approvalTimeoutTask = nil
+            pendingApproval = nil
+            existing.resolve(approved: false)
+        }
         return await withCheckedContinuation { continuation in
             let req = PendingPairingRequest(
+                connectionID: connectionID,
                 clientDeviceID: deviceID,
                 clientDeviceName: deviceName,
                 remoteAddress: remoteAddress,
                 continuation: continuation
             )
             self.pendingApproval = req
+            let reqID = req.id
+            let timeoutSec = PreAuthConnectionGuard.defaultApprovalTimeoutSeconds
+            self.approvalTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+                guard let self, let cur = self.pendingApproval, cur.id == reqID else { return }
+                self.pendingApproval = nil
+                self.approvalTimeoutTask = nil
+                self.appendLog("페어링 승인 대기 시간(\(Int(timeoutSec))초)이 초과되어 요청을 취소했습니다.", level: "WARN")
+                cur.resolve(approved: false)
+            }
         }
+    }
+
+    fileprivate func cancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {
+        guard let cur = pendingApproval, cur.connectionID == connectionID else { return }
+        approvalTimeoutTask?.cancel()
+        approvalTimeoutTask = nil
+        pendingApproval = nil
+        appendLog(reason, level: "WARN")
+        cur.resolve(approved: false)
     }
 
     private func appendMetric(_ arr: inout [Double], value: Double) {
@@ -589,9 +625,15 @@ private final class HostDelegateBridge: HostServerDelegate, @unchecked Sendable 
         }
     }
 
-    func hostServerRequestManualApproval(deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
+    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool {
         await MainActor.run { [weak self] in
             self?.viewModel
-        }?.requestApproval(deviceID: deviceID, deviceName: deviceName, remoteAddress: remoteAddress) ?? false
+        }?.requestApproval(connectionID: connectionID, deviceID: deviceID, deviceName: deviceName, remoteAddress: remoteAddress) ?? false
+    }
+
+    func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String) {
+        Task { @MainActor [weak self] in
+            self?.viewModel?.cancelPendingApproval(for: connectionID, reason: reason)
+        }
     }
 }

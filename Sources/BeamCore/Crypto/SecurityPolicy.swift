@@ -119,20 +119,26 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         let connectedAt: TimeInterval
         var bytesReceived: Int = 0
         var awaitingUserApproval: Bool = false
+        var approvalStartedAt: TimeInterval? = nil
         var authenticated: Bool = false
     }
+
+    public static let defaultApprovalTimeoutSeconds: TimeInterval = 60.0
 
     private let lock = NSLock()
     public let maxBytes: Int
     public let timeoutSeconds: TimeInterval
+    public let approvalTimeoutSeconds: TimeInterval
     private var entries: [ObjectIdentifier: Entry] = [:]
 
     public init(
         maxBytes: Int = BeamWire.maxPreAuthTCPBytes,
-        timeoutSeconds: TimeInterval = BeamWire.preAuthTimeoutSeconds
+        timeoutSeconds: TimeInterval = BeamWire.preAuthTimeoutSeconds,
+        approvalTimeoutSeconds: TimeInterval = PreAuthConnectionGuard.defaultApprovalTimeoutSeconds
     ) {
         self.maxBytes = max(256, maxBytes)
         self.timeoutSeconds = max(1.0, timeoutSeconds)
+        self.approvalTimeoutSeconds = max(5.0, approvalTimeoutSeconds)
     }
 
     public func register(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -171,9 +177,14 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
     }
 
     /// Called after cryptographic `AuthConfirm` verifies and Host is displaying the local Mac approval prompt.
-    public func markAwaitingUserApproval(_ connID: ObjectIdentifier) {
+    public func markAwaitingUserApproval(_ connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {
-            entries[connID]?.awaitingUserApproval = true
+            if entries[connID] != nil {
+                entries[connID]?.awaitingUserApproval = true
+                entries[connID]?.approvalStartedAt = now
+            } else {
+                entries[connID] = Entry(connectedAt: now, bytesReceived: 0, awaitingUserApproval: true, approvalStartedAt: now, authenticated: false)
+            }
         }
     }
 
@@ -182,8 +193,9 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
             if entries[connID] != nil {
                 entries[connID]?.authenticated = true
                 entries[connID]?.awaitingUserApproval = false
+                entries[connID]?.approvalStartedAt = nil
             } else {
-                entries[connID] = Entry(connectedAt: 0, bytesReceived: 0, awaitingUserApproval: false, authenticated: true)
+                entries[connID] = Entry(connectedAt: 0, bytesReceived: 0, awaitingUserApproval: false, approvalStartedAt: nil, authenticated: true)
             }
         }
     }
@@ -194,12 +206,17 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         }
     }
 
-    /// Returns all unauthenticated connections that have exceeded the 5-second pre-auth deadline and removes them.
+    /// Returns all unauthenticated connections that exceeded either the 5s pre-auth deadline or the 60s approval deadline.
     public func drainExpiredConnections(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ObjectIdentifier] {
         lock.withLock {
             var expired: [ObjectIdentifier] = []
-            for (id, entry) in entries {
-                if !entry.authenticated && !entry.awaitingUserApproval && (now - entry.connectedAt) >= timeoutSeconds {
+            for (id, entry) in entries where !entry.authenticated {
+                if entry.awaitingUserApproval {
+                    let started = entry.approvalStartedAt ?? entry.connectedAt
+                    if (now - started) >= approvalTimeoutSeconds {
+                        expired.append(id)
+                    }
+                } else if (now - entry.connectedAt) >= timeoutSeconds {
                     expired.append(id)
                 }
             }
@@ -333,6 +350,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
 
     private var registeredDevice: RegisteredDevice?
     private var pendingHandshakes: [ObjectIdentifier: PendingHandshake] = [:]
+    private var liveTCPConnIDs: Set<ObjectIdentifier> = []
     private var activeTCPConnID: ObjectIdentifier?
     private var activeUDPConnID: ObjectIdentifier?
     private var activeE2EESession: E2EESession?
@@ -408,6 +426,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
 
     public func onTCPConnected(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         preAuthGuard.register(connID: connID, now: now)
+        lock.withLock { _ = liveTCPConnIDs.insert(connID) }
     }
 
     /// Enforces pre-auth 4 KB ceiling; if exceeded, drops pending state and returns `false` (caller MUST disconnect `connID`).
@@ -418,18 +437,22 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     ) -> Bool {
         let allowed = preAuthGuard.recordIncomingBytes(connID: connID, byteCount: byteCount, now: now)
         if !allowed {
-            lock.withLock { _ = pendingHandshakes.removeValue(forKey: connID) }
+            lock.withLock {
+                _ = pendingHandshakes.removeValue(forKey: connID)
+                _ = liveTCPConnIDs.remove(connID)
+            }
         }
         return allowed
     }
 
-    /// Polls connections that exceeded the 5-second pre-auth timeout; removes their pending handshake without touching any active session.
+    /// Polls connections that exceeded the 5s pre-auth or 60s approval timeout; removes their pending handshake without touching active session.
     public func drainExpiredPreAuthConnections(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ObjectIdentifier] {
         let expired = preAuthGuard.drainExpiredConnections(now: now)
         if !expired.isEmpty {
             lock.withLock {
                 for id in expired {
                     pendingHandshakes.removeValue(forKey: id)
+                    liveTCPConnIDs.remove(id)
                 }
             }
         }
@@ -520,9 +543,9 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             label: "Client"
         )
 
-        // CRITICAL ([B]#2): Store ONLY in per-connection `pendingHandshakes`!
-        // NEVER touch `activeTCPConnID`, `activeUDPConnID`, or `activeE2EESession` before auth finishes!
+        // Store ONLY in per-connection `pendingHandshakes`! Never touch active session before auth finishes.
         lock.withLock {
+            _ = liveTCPConnIDs.insert(connID)
             if pendingHandshakes.count >= maxConcurrentPendingHandshakes,
                let oldest = pendingHandshakes.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
                 pendingHandshakes.removeValue(forKey: oldest)
@@ -558,7 +581,8 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     public func verifyAuthConfirm(
         _ confirm: AuthConfirmPayload,
         connID: ObjectIdentifier,
-        nowDate: Date = Date()
+        nowDate: Date = Date(),
+        nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> AuthConfirmOutcome {
         // Consume pending handshake entry immediately so replaying AuthConfirm on the same connection ALWAYS fails
         let pending = lock.withLock { pendingHandshakes.removeValue(forKey: connID) }
@@ -619,14 +643,14 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         )
 
         if pending.authMode == .pairing {
-            preAuthGuard.markAwaitingUserApproval(connID)
+            preAuthGuard.markAwaitingUserApproval(connID, now: nowUptime)
             return .requiresManualApproval(verified)
         }
         return .readyToCommit(verified)
     }
 
     /// Commits a verified (and, for QR pairing, Mac-approved) session as the active session.
-    /// ONLY HERE is any previous active connection replaced and any prior registered device key revoked.
+    /// Verifies that the TCP connection is STILL alive before replacing any key or active session!
     public func commitAuthenticatedSession(
         _ verified: VerifiedPendingSession,
         approved: Bool,
@@ -644,10 +668,34 @@ public final class HostAuthCoordinator: @unchecked Sendable {
             )
         }
 
+        let isStillLive = lock.withLock { liveTCPConnIDs.contains(verified.connID) }
+        guard isStillLive else {
+            preAuthGuard.remove(verified.connID)
+            return SessionCommitResult(
+                activated: false,
+                session: nil,
+                previousTCPConnIDToClose: nil,
+                updatedRegisteredDevice: nil,
+                grantedDeviceKeyBase64URL: nil,
+                rejectionReason: "승인 전에 iPad 연결이 끊어져 등록이 취소되었습니다."
+            )
+        }
+
         rateLimiter.recordSuccess(for: verified.remoteKey)
         let session = E2EESession(role: .host, sharedSecret: verified.sharedSecret, transcriptSalt: verified.transcript)
 
         return lock.withLock {
+            guard liveTCPConnIDs.contains(verified.connID) else {
+                preAuthGuard.remove(verified.connID)
+                return SessionCommitResult(
+                    activated: false,
+                    session: nil,
+                    previousTCPConnIDToClose: nil,
+                    updatedRegisteredDevice: nil,
+                    grantedDeviceKeyBase64URL: nil,
+                    rejectionReason: "승인 전에 iPad 연결이 끊어져 등록이 취소되었습니다."
+                )
+            }
             var grantedKey: String? = nil
             let updatedDevice: RegisteredDevice
 
@@ -738,6 +786,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     public func onTCPDisconnected(connID: ObjectIdentifier) -> Bool {
         preAuthGuard.remove(connID)
         return lock.withLock {
+            _ = liveTCPConnIDs.remove(connID)
             pendingHandshakes.removeValue(forKey: connID)
             guard activeTCPConnID == connID else { return false }
             activeTCPConnID = nil

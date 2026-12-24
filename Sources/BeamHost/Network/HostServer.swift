@@ -3,27 +3,46 @@ import CryptoKit
 import BeamCore
 
 public struct PendingPairingRequest: Identifiable, Sendable {
+    private final class OnceResolver: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        init(_ continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+        func resolve(_ approved: Bool) {
+            let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            cont?.resume(returning: approved)
+        }
+    }
+
     public let id: UUID
+    public let connectionID: ObjectIdentifier
     public let clientDeviceID: String
     public let clientDeviceName: String
     public let remoteAddress: String
-    private let continuation: CheckedContinuation<Bool, Never>
+    private let resolver: OnceResolver
 
     public init(
+        connectionID: ObjectIdentifier,
         clientDeviceID: String,
         clientDeviceName: String,
         remoteAddress: String,
         continuation: CheckedContinuation<Bool, Never>
     ) {
         self.id = UUID()
+        self.connectionID = connectionID
         self.clientDeviceID = clientDeviceID
         self.clientDeviceName = clientDeviceName
         self.remoteAddress = remoteAddress
-        self.continuation = continuation
+        self.resolver = OnceResolver(continuation)
     }
 
     public func resolve(approved: Bool) {
-        continuation.resume(returning: approved)
+        resolver.resolve(approved)
     }
 }
 
@@ -36,7 +55,8 @@ public protocol HostServerDelegate: AnyObject, Sendable {
     func hostServerDidReceiveRemoteClipboard(_ text: String, originID: String)
     func hostServerRegisteredDeviceUpdated(_ device: RegisteredDevice?)
     func hostServerPairingSessionConsumed()
-    func hostServerRequestManualApproval(deviceID: String, deviceName: String, remoteAddress: String) async -> Bool
+    func hostServerRequestManualApproval(connectionID: ObjectIdentifier, deviceID: String, deviceName: String, remoteAddress: String) async -> Bool
+    func hostServerCancelPendingApproval(for connectionID: ObjectIdentifier, reason: String)
 }
 
 /// Host session orchestrator cleanly separated from `HostTransportLayer`.
@@ -240,6 +260,7 @@ public final class HostServer: @unchecked Sendable {
         }
         transport.onControlDisconnected = { [weak self] connID, reason in
             guard let self else { return }
+            self.delegate?.hostServerCancelPendingApproval(for: connID, reason: "승인 전에 iPad 연결이 끊어졌습니다.")
             // Unauthenticated connection closing MUST NOT disconnect the active session!
             if self.authCoordinator.onTCPDisconnected(connID: connID) {
                 Task { await self.disconnectClient(reason: reason) }
@@ -308,6 +329,7 @@ public final class HostServer: @unchecked Sendable {
             Task { [weak self] in
                 guard let self else { return }
                 let approved = await self.delegate?.hostServerRequestManualApproval(
+                    connectionID: verified.connID,
                     deviceID: verified.clientDeviceID,
                     deviceName: verified.clientDeviceName,
                     remoteAddress: verified.remoteKey
@@ -812,11 +834,12 @@ public final class HostServer: @unchecked Sendable {
                 return self.sweepTickCount
             }
 
-            // 0a. Enforce 5-second pre-auth timeout on every unauthenticated TCP connection (Spec 8.10)
+            // 0a. Enforce 5s pre-auth & 60s approval timeout on unauthenticated TCP connections
             if tick % 5 == 0 {
                 let expiredPreAuth = self.authCoordinator.drainExpiredPreAuthConnections(now: now)
                 for staleConnID in expiredPreAuth {
-                    self.delegate?.hostServerDidLog("인증 전 5초 제한 초과 연결 종료", level: "WARN")
+                    self.delegate?.hostServerCancelPendingApproval(for: staleConnID, reason: "승인 대기 시간(60초)이 초과되었습니다.")
+                    self.delegate?.hostServerDidLog("인증/승인 제한 시간 초과 연결 종료", level: "WARN")
                     self.transport.disconnectControl(connectionID: staleConnID)
                 }
 
