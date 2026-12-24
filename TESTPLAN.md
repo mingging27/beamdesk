@@ -147,6 +147,7 @@
 | S5-10 | Metal GPU 텍스처 수명 유지 (깜빡임/깨짐 없음) | **미확인** | iPad Air 4에서 60fps 연속 스크롤·고빈도 화면 전환을 5분 이상 유지하며 화면 깨짐·줄무늬·크래시 여부 확인 | `addCompletedHandler`로 GPU 완료 시까지 텍스처·버퍼가 유지되어 아티팩트·크래시 0건 | 5.3단계 (`MetalVideoView.swift`) |
 | S5-11 | iPad HUD 분리 갱신 및 HUD 꺼짐 시 타이머 정지 확인 | **미확인** | ① 상단 HUD를 끈 상태와 켠 상태에서 1분간 동작 비교 ② HomeView 복귀 시 등록됨 배지 정상 표시 확인 | HUD를 켜면 HUD만 갱신되고 끄면 10Hz HUD 타이머가 멈춤, HomeView가 Keychain을 반복 조회하지 않으며 등록/삭제 시 배지가 정상 반영됨 | 5.3단계 (`ClientSession.swift` `ClientHUDState`, `RemoteSessionView.swift`, `HomeView.swift`, `ClientSettingsStore.swift`) |
 | S5-12 | 빌드 버전(커밋/날짜) 표시 및 프로토콜 버전 불일치 안내 (B8) | **미확인** | ① 맥 설정·iPad 설정·HUD에서 `git 커밋 7자리`와 빌드 날짜가 일치하는지 확인 ② 구버전 앱과 접속 시도 시 안내 문구 확인 | ① 양쪽 설정·HUD에 실제 빌드 커밋과 날짜가 표시됨 ② 버전 불일치 시 조용히 무시되지 않고 양쪽에 `"맥과 iPad 앱 버전이 다릅니다. 둘 다 새로 설치하세요"` 표시 | 5.4단계 (`BeamBuildInfo.swift`, `WireProtocol.swift`, `DirectHostTransport.swift`, `DirectClientTransport.swift`, `StreamSettingsView.swift`, `ClientSettingsView.swift`, `RemoteSessionView.swift`) |
+| S5-13 | 앱 전환 화면과 잠긴 화면에 맥 화면이 안 보임 | **미확인** | ① 접속한 채 앱 전환 화면(아래에서 쓸어 올려 멈춤)으로 나갔다가 다른 앱을 연 뒤 앱 전환 화면을 다시 봄 ② BeamDesk로 바로 돌아옴 ③ 10분 넘게 나가 있다가 돌아와 Touch ID를 취소 | ① BeamDesk 카드가 검은 바탕에 `BeamDesk`라고만 보임 ② 마지막 맥 화면이 바로 다시 보이고 계속 움직임 ③ 맥 화면이 비치지 않음 | `BeamClientApp.swift`(`AppSwitcherCover`), `RemoteSessionView.swift` |
 
 ---
 

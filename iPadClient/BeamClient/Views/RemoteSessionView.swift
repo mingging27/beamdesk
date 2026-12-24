@@ -420,7 +420,8 @@ struct RemoteSessionView: View {
 
     private var connectionOverlay: some View {
         ZStack {
-            Color.black.opacity(0.75).ignoresSafeArea()
+            // Nothing of the last picture may show through, because the app may be waiting for Touch ID.
+            Color.black.ignoresSafeArea()
             VStack(spacing: 18) {
                 switch session.state {
                 case let .failed(reason):

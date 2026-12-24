@@ -33,7 +33,8 @@ final class ClientClipboardSync {
         let hash = ClipboardSyncHelper.contentHash(text)
         guard hash != lastClipboardHash else { return nil }
         lastClipboardHash = hash
-        UIPasteboard.general.string = text
+        // Otherwise iPadOS would hand it on to the owner's other devices nearby.
+        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
         return "맥북 클립보드 동기화됨"
     }
 }
