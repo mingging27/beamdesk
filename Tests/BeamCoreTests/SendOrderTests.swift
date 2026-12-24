@@ -331,6 +331,15 @@ final class SendOrderTests: XCTestCase {
         XCTAssertLessThan(realLossDec.targetFPS, 60, "최근 1초 표본이 20장 이상이고 손실률이 5% 이상이면 화질을 낮춰야 합니다.")
     }
 
+    /// Seen at home while typing: two lost packets a second, repaired without a visible delay, blurred the picture for ten seconds.
+    func testAFewLostPacketsNeverLowerTheQuality() {
+        let qc = CodingQualityController()
+        for step in 0..<20 {
+            _ = qc.evaluate(now: 1 + Double(step) * 0.1, lossRate1s: 3.0 / 30, lossSampleCount1s: 30)
+        }
+        XCTAssertEqual([qc.currentFPS, qc.currentBitrateKbps], [60, 12_000])
+    }
+
     // MARK: - Pipeline Restart Uses QualityController Current Values + Single-Flight Coalescer
 
     func testPipelineRestartPreservesQualityControllerValuesAndCoalescesOverlappingRestarts() {

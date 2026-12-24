@@ -41,8 +41,10 @@ public final class FrameReassembler {
     private var lastPacketAt: TimeInterval = 0
     /// Hardly moves while nothing arrives at all. So the packets that a phone held back are late, but not lost.
     private var clock: TimeInterval = 0
-    /// Of the last second.
-    private var outcomes: [(time: TimeInterval, wasLost: Bool)] = []
+    /// What became of the packets of the last second.
+    private var deliveries: [(time: TimeInterval, packets: Int, lost: Int)] = []
+    /// Of the last frame that arrived. Stands in for frames of which nothing is known.
+    private var usualPacketCount = 1
 
     /// Pings alone make a packet arrive every 0.1 s.
     private static let longestUsualSilence: TimeInterval = 0.1
@@ -60,7 +62,8 @@ public final class FrameReassembler {
         newestAnnounced = 0
         needsKeyframe = true
         lastPacketAt = 0
-        outcomes.removeAll()
+        deliveries.removeAll()
+        usualPacketCount = 1
     }
 
     // MARK: - What arrives
@@ -103,11 +106,12 @@ public final class FrameReassembler {
 
     public var isReceivingKeyframe: Bool { frames.values.contains(where: \.isKeyframe) }
 
-    /// Share of the frames of the last second that did not arrive complete the first time, and how many there were.
+    /// Share of the packets of the last second that did not arrive the first time, and how many there were.
     public func recentLossStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (lossRate: Double, sampleCount: Int) {
-        outcomes.removeAll { $0.time < now - 1 }
-        guard !outcomes.isEmpty else { return (0, 0) }
-        return (Double(outcomes.filter(\.wasLost).count) / Double(outcomes.count), outcomes.count)
+        deliveries.removeAll { $0.time < now - 1 }
+        let packets = deliveries.reduce(0) { $0 + $1.packets }
+        guard packets > 0 else { return (0, 0) }
+        return (Double(deliveries.reduce(0) { $0 + $1.lost }) / Double(packets), packets)
     }
 
     private func advanceClock(to now: TimeInterval) {
@@ -159,7 +163,8 @@ public final class FrameReassembler {
             newestFinished = id
             needsKeyframe = false
             if frame.wasAskedFor { totalFramesRepaired += 1 }
-            outcomes.append((now, wasLost: frame.wasAskedFor))
+            deliveries.append((now, frame.packetCount, frame.lostCount))
+            if !frame.isKeyframe { usualPacketCount = frame.packetCount }
             result.completed.append(.init(frame: picture, reassemblyMs: max(0, now - frame.noticedAt) * 1_000))
         }
     }
@@ -189,7 +194,8 @@ public final class FrameReassembler {
             result.abandonedFrameIDs.append(frame.id)
             if !frame.isComplete {
                 totalFramesDropped += 1
-                outcomes.append((now, wasLost: true))
+                let packets = frame.packetCount > 0 ? frame.packetCount : usualPacketCount
+                deliveries.append((now, packets, frame.packetCount > 0 ? frame.lostCount : packets))
             }
         }
         result.abandonedFrameIDs.sort()
@@ -221,6 +227,8 @@ private struct FrameBuffer {
     private var parity: [Int: Data] = [:]
     private var arrivedCount = 0
     private var newestGroup = 0
+    /// Data packets that did not arrive the first time, whatever became of them.
+    private var lost: Set<Int> = []
 
     init(id: UInt32, noticedAt: TimeInterval, clock: TimeInterval) {
         self.id = id
@@ -231,6 +239,11 @@ private struct FrameBuffer {
     var isKeyframe: Bool { sample?.isKeyframe ?? false }
     var isComplete: Bool { sample != nil && arrivedCount == data.count }
     var wasAskedFor: Bool { !askedAt.isEmpty }
+    /// 0 while nothing has arrived.
+    var packetCount: Int { data.count }
+    var lostCount: Int {
+        askedAt[Self.everything] == nil ? data.indices.filter { data[$0] == nil || lost.contains($0) }.count : data.count
+    }
 
     /// Returns true when a lost packet could be replaced with the help of this one.
     mutating func add(_ shard: VideoShardPacket, clock: TimeInterval) -> Bool {
@@ -252,9 +265,10 @@ private struct FrameBuffer {
     private mutating func replaceLostPacket(ofGroup group: Int) -> Bool {
         guard let parity = parity[group], let size = (sample?.groupSize).map(Int.init) else { return false }
         let range = min(group * size, data.count)..<min((group + 1) * size, data.count)
-        let lost = range.filter { data[$0] == nil }
-        guard lost.count == 1, let replacement = XORParity.recover(from: parity, others: range.compactMap { data[$0] }) else { return false }
-        data[lost[0]] = replacement
+        let missing = range.filter { data[$0] == nil }
+        guard missing.count == 1, let replacement = XORParity.recover(from: parity, others: range.compactMap { data[$0] }) else { return false }
+        data[missing[0]] = replacement
+        lost.insert(missing[0])
         arrivedCount += 1
         return true
     }
@@ -292,6 +306,7 @@ private struct FrameBuffer {
         }.prefix(Int(UInt8.max))
         guard !missing.isEmpty else { return nil }
         missing.forEach { askedAt[$0] = clock }
+        lost.formUnion(missing)
         return MissingShards(frameID: id, dataIndexes: missing.map { UInt16($0) })
     }
 }

@@ -93,8 +93,9 @@ public final class CodingQualityController: @unchecked Sendable {
 
     // MARK: - Reacting to the link
 
-    /// Evaluates congestion and slow recovery using shared `LinkEstimator` metrics and 1-second sliding loss rate.
+    /// Evaluates congestion and slow recovery using shared `LinkEstimator` metrics and the share of lost packets.
     /// A client that stopped acknowledging (`isAckStalled`) counts as losing everything.
+    /// - Parameter lossSampleCount1s: how many packets `lossRate1s` was counted from.
     public func evaluate(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         lossRate1s: Double = 0,
@@ -148,8 +149,9 @@ public final class CodingQualityController: @unchecked Sendable {
                 }
             }()
 
-            // Ignore loss rate for quality decisions when fewer than 20 frames occurred in the last 1 second
-            let effectiveLoss1s = isAckStalled ? 1.0 : (lossSampleCount1s >= 20 ? lossRate1s : 0.0)
+            // Every radio link loses a packet now and then. It is repaired, and lower quality would not prevent it.
+            let hasLostSeveral = lossRate1s * Double(lossSampleCount1s) > 3.5
+            let effectiveLoss1s = isAckStalled ? 1.0 : (hasLostSeveral ? lossRate1s : 0.0)
             isCongested = delayCongested || throughputCongested || effectiveLoss1s >= 0.05
 
             if isCongested {
@@ -164,7 +166,7 @@ public final class CodingQualityController: @unchecked Sendable {
                     return min1s <= (base + max(25.0, base * 0.30))
                 }()
 
-                if effectiveLoss1s < 0.01 && isCleanDelay && (now - lastCongestionAt) >= 2.0 && (now - lastRecoveryStepAt) >= 1.0 {
+                if effectiveLoss1s < 0.02 && isCleanDelay && (now - lastCongestionAt) >= 2.0 && (now - lastRecoveryStepAt) >= 1.0 {
                     lastRecoveryStepAt = now
                     level.stepUp()
                 }

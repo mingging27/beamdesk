@@ -98,9 +98,10 @@ final class LossRecoveryTests: XCTestCase {
         // Now at t = 12.0s (all prior 600 frames are > 1.0s old!), 10 frames suffer partial loss and expire!
         for i: UInt32 in 0..<10 {
             let fid = 601 + i
-            let f = EncodedVideoFrame(frameID: fid, timestampUs: UInt64(fid) * 16_667, codec: .hevc, isKeyframe: false, width: 1920, height: 1200, payload: Data(repeating: 0xBB, count: 1800))
+            let f = EncodedVideoFrame(frameID: fid, timestampUs: UInt64(fid) * 16_667, codec: .hevc, isKeyframe: false, width: 1920, height: 1200, payload: Data(repeating: 0xBB, count: 3_000))
             let shards = FrameChunker.chunk(frame: f, fecEnabled: false)
-            // Send only shard 0 -> never completes, expires as next frames arrive
+            // Send only shard 0 of 3 -> never completes, expires as next frames arrive
+            XCTAssertEqual(shards.count, 3)
             _ = reassembler.ingest(shards[0], now: 12.0 + Double(i) * 0.08)
         }
         // Trigger expiry of earlier partial frames at t = 12.95
