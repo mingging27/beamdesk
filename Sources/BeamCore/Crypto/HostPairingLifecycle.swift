@@ -1,3 +1,5 @@
+import Foundation
+
 /// Coordinates QR pairing lifecycle with server start/restart so QR keys are never invalidated by an async start().
 public enum HostPairingLifecycle {
     public enum StartResult: Equatable, Sendable {
