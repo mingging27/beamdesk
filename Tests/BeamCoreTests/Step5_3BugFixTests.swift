@@ -713,4 +713,13 @@ final class Step5_3BugFixTests: XCTestCase {
         }
         XCTAssertEqual(decryptedCount, totalMessages, "암호화와 전송이 직렬화되어 재전송 오탐 없이 100% 복호화되어야 합니다.")
     }
+
+    // MARK: - Other Bug #7: Spotlight (⌘Space) restored as OS-intercepted virtual bar shortcut
+
+    func testOtherBug7SpotlightShortcutPresentInCatalogWithSystemFallback() {
+        let spotlight = CodingShortcutCatalog.all.first { $0.id == "spotlight" }
+        XCTAssertNotNil(spotlight, "⌘Space는 iPadOS가 가로채므로 Spotlight 버튼이 특수키 바 목록에 포함되어야 합니다.")
+        XCTAssertEqual(spotlight?.disposition, .osReservedFallbackOnBar)
+        XCTAssertEqual(spotlight?.systemShortcutFallback, .spotlight)
+    }
 }

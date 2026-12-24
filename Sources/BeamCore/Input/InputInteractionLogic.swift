@@ -556,7 +556,8 @@ public enum CodingShortcutCatalog {
         CodingShortcutSpec(id: "esc", label: "Esc", uiKeyInput: "UIKeyInputEscape", macKeyCode: KeyCodeMap.macKeyEscape, modifiers: [], disposition: .priorityOverSystem),
         CodingShortcutSpec(id: "tab", label: "Tab", uiKeyInput: "\t", macKeyCode: KeyCodeMap.macKeyTab, modifiers: [], disposition: .priorityOverSystem),
         CodingShortcutSpec(id: "shift-tab", label: "⇧Tab", uiKeyInput: "\t", macKeyCode: KeyCodeMap.macKeyTab, modifiers: .shift, disposition: .priorityOverSystem),
-        CodingShortcutSpec(id: "input-switch", label: "한/영", uiKeyInput: " ", macKeyCode: KeyCodeMap.macKeySpace, modifiers: .control, disposition: .osReservedFallbackOnBar, systemShortcutFallback: .switchInputSource)
+        CodingShortcutSpec(id: "input-switch", label: "한/영", uiKeyInput: " ", macKeyCode: KeyCodeMap.macKeySpace, modifiers: .control, disposition: .osReservedFallbackOnBar, systemShortcutFallback: .switchInputSource),
+        CodingShortcutSpec(id: "spotlight", label: "Spotlight", uiKeyInput: " ", macKeyCode: KeyCodeMap.macKeySpace, modifiers: .command, disposition: .osReservedFallbackOnBar, systemShortcutFallback: .spotlight)
     ]
 }
 

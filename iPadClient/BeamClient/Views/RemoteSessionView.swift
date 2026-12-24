@@ -316,6 +316,7 @@ public struct RemoteSessionView: View {
                 keyTapButton("Tab", code: KeyCodeMap.macKeyTab)
                 shortcutButton("⇧Tab") { sendCombo(KeyCodeMap.macKeyTab, mods: .shift) }
                 shortcutButton("한/영") { session.sendInput(.systemShortcut(.switchInputSource)) }
+                shortcutButton("Spotlight") { session.sendInput(.systemShortcut(.spotlight)) }
 
                 Divider().frame(height: 22)
 
