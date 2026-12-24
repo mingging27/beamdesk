@@ -282,7 +282,7 @@ public final class HostServer: @unchecked Sendable {
         transport.onLog = { [weak self] msg, level in
             self?.delegate?.hostServerDidLog(msg, level: level)
         }
-        transport.onControlConnected = { [weak self] connID, _, _ in
+        transport.onControlConnected = { [weak self] connID in
             self?.authCoordinator.onTCPConnected(connID: connID)
         }
         transport.onPreAuthBytesReceived = { [weak self] connID, count in
@@ -302,7 +302,7 @@ public final class HostServer: @unchecked Sendable {
         transport.onUDPDatagram = { [weak self] packet, pathKind, udpID in
             self?.handleUDPDatagram(packet, pathKind: pathKind, udpID: udpID)
         }
-        transport.onProtocolVersionMismatch = { [weak self] _, _ in
+        transport.onProtocolVersionMismatch = { [weak self] in
             self?.delegate?.hostServerDidEncounterVersionMismatch(BeamWire.versionMismatchUserMessage)
         }
     }

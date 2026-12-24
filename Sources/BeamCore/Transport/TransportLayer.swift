@@ -39,44 +39,38 @@ public final class HostStreamGate: @unchecked Sendable {
     }
 }
 
-/// Separated connection-layer abstraction for the Host (TCP control + UDP media).
-/// Allows injecting real `NWListener` transport in production or a fake link simulator in tests.
+/// The Mac's side of the connections: TCP for control and UDP for media. The tests plug in a simulated network.
 public protocol HostTransportLayer: AnyObject, Sendable {
-    var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)? { get set }
+    var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)? { get set }
+    /// Returns whether a connection that has not logged in may stay after sending this many more bytes.
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)? { get set }
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
     /// Called exactly once per control connection, whichever side closed it, so the receiver has a single place
     /// to release everything tied to that connection.
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)? { get set }
-    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)? { get set }
+    var onProtocolVersionMismatch: (@Sendable () -> Void)? { get set }
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)? { get set }
 
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws
     /// Serves exactly these addresses from now on, without touching connections on addresses that stay.
     func updateBindAddresses(_ addresses: [(ip: String, pathKind: TransportPathKind)])
     func stop()
-    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?)
-    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?)
-    func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?)
+    /// `completion` is called once the packet has left the Mac, or when it cannot any more.
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier, completion: (@Sendable () -> Void)?)
+    func sendUDP(_ packet: OuterPacket, to connectionID: ObjectIdentifier)
     func markControlAuthenticated(connectionID: ObjectIdentifier)
-    func disconnectControl(connectionID: ObjectIdentifier?)
+    func disconnectControl(connectionID: ObjectIdentifier)
+    /// Only the iPad that is logged in can send a valid packet.
     func markUDPValidPacket(connectionID: ObjectIdentifier)
+    /// Closes those that have sent nothing valid for a while, except the active one.
     func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?)
 }
 
 public extension HostTransportLayer {
-    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)? {
-        get { nil }
-        set {}
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier) {
+        sendControl(packet, to: connectionID, completion: nil)
     }
-    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
-        sendControl(packet, to: connectionID)
-        completion?()
-    }
-
-    func markUDPValidPacket(connectionID: ObjectIdentifier) {}
-    func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?) {}
 }
 
 /// Transactional multi-listener binder: if creating any listener fails midway, every previously created listener is cancelled before rethrowing.

@@ -83,12 +83,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private let udpReaper = UDPConnectionReaper(idleTimeoutSeconds: 10.0)
     private var allowedByLocalIP: [String: TransportPathKind] = [:]
 
-    public var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)?
+    public var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)?
     public var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     public var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
-    public var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)?
+    public var onProtocolVersionMismatch: (@Sendable () -> Void)?
     public var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     public init() {}
@@ -197,49 +197,31 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     public func stop() {
-        let (open, udpConns) = lock.withLock { () -> ([Listeners], [NWConnection]) in
+        let (open, tcpIDs, udp) = lock.withLock { () -> ([Listeners], [ObjectIdentifier], [NWConnection]) in
             defer {
                 port = nil
                 listeners.removeAll()
                 udpConnections.removeAll()
                 allowedByLocalIP.removeAll()
             }
-            return (Array(listeners.values), Array(udpConnections.values))
+            return (Array(listeners.values), Array(tcpConnections.keys), Array(udpConnections.values))
         }
         open.forEach { $0.cancel() }
-        disconnectControl(connectionID: nil)
-        udpConns.forEach { $0.cancel() }
+        tcpIDs.forEach { disconnectControl(connectionID: $0) }
+        udp.forEach { $0.cancel() }
         udpReaper.reset()
     }
 
-    public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
-        sendControl(packet, to: connectionID, completion: nil)
-    }
-
-    public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?) {
-        let conn: NWConnection? = lock.withLock {
-            if let id = connectionID { return tcpConnections[id] }
-            return tcpConnections.values.first
-        }
-        guard let conn else {
+    public func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier, completion: (@Sendable () -> Void)?) {
+        guard let connection = lock.withLock({ tcpConnections[connectionID] }) else {
             completion?()
             return
         }
-        if let completion {
-            conn.send(content: packet.encodeTCPFramed(), completion: .contentProcessed { _ in
-                completion()
-            })
-        } else {
-            conn.send(content: packet.encodeTCPFramed(), completion: .idempotent)
-        }
+        connection.send(content: packet.encodeTCPFramed(), completion: .contentProcessed { _ in completion?() })
     }
 
-    public func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?) {
-        let conn: NWConnection? = lock.withLock {
-            if let id = udpConnectionID { return udpConnections[id] }
-            return nil
-        }
-        conn?.send(content: packet.encode(), completion: .idempotent)
+    public func sendUDP(_ packet: OuterPacket, to connectionID: ObjectIdentifier) {
+        lock.withLock { udpConnections[connectionID] }?.send(content: packet.encode(), completion: .idempotent)
     }
 
     public func markUDPValidPacket(connectionID: ObjectIdentifier) {
@@ -248,31 +230,25 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
 
     public func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?) {
         let staleIDs = udpReaper.drainStaleConnections(activeUDPConnectionID: activeConnectionID)
-        guard !staleIDs.isEmpty else { return }
-        let staleConns: [NWConnection] = lock.withLock {
-            staleIDs.compactMap { udpConnections.removeValue(forKey: $0) }
-        }
-        staleConns.forEach { $0.cancel() }
+        let stale = lock.withLock { staleIDs.compactMap { udpConnections.removeValue(forKey: $0) } }
+        stale.forEach { $0.cancel() }
     }
 
     public func markControlAuthenticated(connectionID: ObjectIdentifier) {
-        lock.withLock {
-            _ = authenticatedTCPConnIDs.insert(connectionID)
-        }
+        lock.withLock { _ = authenticatedTCPConnIDs.insert(connectionID) }
     }
 
-    public func disconnectControl(connectionID: ObjectIdentifier?) {
-        let closed: [(id: ObjectIdentifier, conn: NWConnection)] = lock.withLock {
-            let ids = connectionID.map { [$0] } ?? Array(tcpConnections.keys)
-            return ids.compactMap { id in
-                tcpDeframers.removeValue(forKey: id)
-                authenticatedTCPConnIDs.remove(id)
-                return tcpConnections.removeValue(forKey: id).map { (id, $0) }
-            }
-        }
-        for entry in closed {
-            entry.conn.cancel()
-            onControlDisconnected?(entry.id, "맥에서 연결을 닫았습니다.")
+    public func disconnectControl(connectionID: ObjectIdentifier) {
+        guard let connection = forgetTCP(connectionID) else { return }
+        connection.cancel()
+        onControlDisconnected?(connectionID, "맥에서 연결을 닫았습니다.")
+    }
+
+    private func forgetTCP(_ connectionID: ObjectIdentifier) -> NWConnection? {
+        lock.withLock {
+            tcpDeframers.removeValue(forKey: connectionID)
+            authenticatedTCPConnIDs.remove(connectionID)
+            return tcpConnections.removeValue(forKey: connectionID)
         }
     }
 
@@ -316,7 +292,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     return
                 }
                 self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", .info)
-                self.onControlConnected?(connID, pathKind, remoteDesc)
+                self.onControlConnected?(connID)
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
 
             case let .failed(err):
@@ -352,7 +328,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 }
                 if let mismatch = result.versionMismatch {
                     self.onLog?("\(BeamWire.versionMismatchUserMessage) (수신 v\(mismatch.received) / 호스트 v\(mismatch.expected))", .error)
-                    self.onProtocolVersionMismatch?(mismatch.received, connID)
+                    self.onProtocolVersionMismatch?()
                     // Reply using the peer's wire version so older clients can also decode and display the mismatch banner.
                     let notice = OuterPacket(type: .authError, payload: Data(BeamWire.versionMismatchUserMessage.utf8))
                         .encodeTCPFramed(protocolVersion: mismatch.received)
@@ -379,15 +355,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     }
 
     private func cleanupTCP(connID: ObjectIdentifier, reason: String) {
-        let existed: Bool = lock.withLock {
-            let had = tcpConnections.removeValue(forKey: connID) != nil
-            tcpDeframers.removeValue(forKey: connID)
-            authenticatedTCPConnIDs.remove(connID)
-            return had
-        }
-        if existed {
-            onControlDisconnected?(connID, reason)
-        }
+        if forgetTCP(connID) != nil { onControlDisconnected?(connID, reason) }
+    }
+
+    private func forgetUDP(_ connectionID: ObjectIdentifier) {
+        lock.withLock { _ = udpConnections.removeValue(forKey: connectionID) }
+        udpReaper.remove(id: connectionID)
     }
 
     private func handleIncomingUDP(_ conn: NWConnection, boundIP: String) {
@@ -405,14 +378,12 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 guard let pathKind = verifiedKind else {
                     self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", .warn)
                     conn.cancel()
-                    self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
-                    self.udpReaper.remove(id: udpID)
+                    self.forgetUDP(udpID)
                     return
                 }
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             case .failed, .cancelled:
-                self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
-                self.udpReaper.remove(id: udpID)
+                self.forgetUDP(udpID)
             default:
                 break
             }
@@ -431,8 +402,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             if error == nil {
                 self.receiveUDPLoop(conn, udpID: udpID, pathKind: pathKind)
             } else {
-                self.lock.withLock { _ = self.udpConnections.removeValue(forKey: udpID) }
-                self.udpReaper.remove(id: udpID)
+                self.forgetUDP(udpID)
             }
         }
     }

@@ -207,12 +207,12 @@ final class LoopbackClientTransport: ClientTransportLayer, @unchecked Sendable {
 
 final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     weak var network: LoopbackNetwork?
-    var onControlConnected: (@Sendable (ObjectIdentifier, TransportPathKind, String) -> Void)?
+    var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)?
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     var onUDPDatagram: (@Sendable (OuterPacket, TransportPathKind, ObjectIdentifier) -> Void)?
-    var onProtocolVersionMismatch: (@Sendable (_ receivedVersion: UInt8, _ connectionID: ObjectIdentifier?) -> Void)?
+    var onProtocolVersionMismatch: (@Sendable () -> Void)?
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)?
 
     private let lock = NSLock()
@@ -235,32 +235,28 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
 
     func stop() {
         network?.setRefusing([LoopbackRig.homeAddress, LoopbackRig.tailscaleAddress])
-        disconnectControl(connectionID: nil)
+        lock.withLock { Array(tcp.keys) }.forEach { disconnectControl(connectionID: $0) }
     }
 
-    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?) {
-        guard let connectionID, let network,
-              let socket = lock.withLock({ dead.contains(connectionID) ? nil : tcp[connectionID]?.socket }) else { return }
+    func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier, completion: (@Sendable () -> Void)?) {
+        completion?()
+        guard let network, let socket = lock.withLock({ dead.contains(connectionID) ? nil : tcp[connectionID]?.socket }) else { return }
         network.send(.tcpDown) { [weak network] in network?.client.receivedTCP(packet, on: socket) }
     }
 
-    func sendUDP(_ packet: OuterPacket, to udpConnectionID: ObjectIdentifier?) {
-        guard let udpConnectionID, let network,
-              let socket = lock.withLock({ dead.contains(udpConnectionID) ? nil : udp[udpConnectionID] }) else { return }
+    func sendUDP(_ packet: OuterPacket, to connectionID: ObjectIdentifier) {
+        guard let network, let socket = lock.withLock({ dead.contains(connectionID) ? nil : udp[connectionID] }) else { return }
         network.send(.udpDown) { [weak network] in network?.client.receivedUDP(packet, on: socket) }
     }
 
     func markControlAuthenticated(connectionID: ObjectIdentifier) {}
+    func markUDPValidPacket(connectionID: ObjectIdentifier) {}
+    func sweepStaleUDPConnections(activeConnectionID: ObjectIdentifier?) {}
 
-    func disconnectControl(connectionID: ObjectIdentifier?) {
-        let closed = lock.withLock { () -> [LoopbackNetwork.Socket] in
-            let ids = connectionID.map { [$0] } ?? Array(tcp.keys)
-            return ids.compactMap { tcp.removeValue(forKey: $0)?.socket }
-        }
-        for socket in closed {
-            network?.send(.tcpDown) { [weak network] in network?.client.hostClosed(socket) }
-            onControlDisconnected?(ObjectIdentifier(socket), "맥에서 연결을 닫았습니다.")
-        }
+    func disconnectControl(connectionID: ObjectIdentifier) {
+        guard let socket = lock.withLock({ tcp.removeValue(forKey: connectionID)?.socket }) else { return }
+        network?.send(.tcpDown) { [weak network] in network?.client.hostClosed(socket) }
+        onControlDisconnected?(connectionID, "맥에서 연결을 닫았습니다.")
     }
 
     fileprivate func stopDelivering() {
@@ -269,7 +265,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
 
     fileprivate func accept(_ socket: LoopbackNetwork.Socket, from address: String, kind: TransportPathKind) {
         lock.withLock { tcp[ObjectIdentifier(socket)] = (socket, kind) }
-        onControlConnected?(ObjectIdentifier(socket), kind, "192.168.35.40")
+        onControlConnected?(ObjectIdentifier(socket))
     }
 
     fileprivate func receivedTCP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
