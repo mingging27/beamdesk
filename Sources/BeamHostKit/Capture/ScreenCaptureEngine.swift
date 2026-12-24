@@ -91,37 +91,36 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         await stop()
         PowerAssertionManager.wakeDisplay()
 
-        var clampedConfig = request.config
-        clampedConfig.fps = StreamLimits.clampFPS(clampedConfig.fps)
+        let config = request.config
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard !content.displays.isEmpty else {
             throw NSError(domain: "BeamHost.Capture", code: -1, userInfo: [NSLocalizedDescriptionKey: "캡처할 수 있는 디스플레이가 없습니다."])
         }
 
-        let targetDisplay = content.displays.first(where: { $0.displayID == clampedConfig.displayID })
+        let targetDisplay = content.displays.first(where: { $0.displayID == config.displayID })
             ?? content.displays.first(where: { $0.displayID == CGMainDisplayID() })
             ?? content.displays[0]
 
         let (outW, outH) = computeOutputDimensions(
             for: targetDisplay,
-            preset: clampedConfig.resolutionPreset,
+            preset: config.resolutionPreset,
             clientPixelSize: (request.clientPixelWidth, request.clientPixelHeight),
             overrideMaxLongEdge: request.maxLongEdge
         )
 
-        try configureSharedPipeline(config: clampedConfig, width: outW, height: outH, hooks: hooks)
+        try configureSharedPipeline(config: config, width: outW, height: outH, hooks: hooks)
 
-        if clampedConfig.audioEnabled, let onAudioPacket = hooks.onAudioPacket {
+        if config.audioEnabled, let onAudioPacket = hooks.onAudioPacket {
             try audioEncoder.start(bitrateBps: 128_000, onEncodedAudio: onAudioPacket)
         }
 
         let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
-        let scConfig = makeSCConfiguration(width: outW, height: outH, config: clampedConfig)
+        let scConfig = makeSCConfiguration(width: outW, height: outH, config: config)
 
         let scStream = SCStream(filter: filter, configuration: scConfig, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        if clampedConfig.audioEnabled {
+        if config.audioEnabled {
             try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
 
@@ -137,9 +136,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
     public func startSynthetic(config: StreamConfig, width: Int, height: Int, hooks: CaptureHooks) async throws {
         await stop()
 
-        var clampedConfig = config
-        clampedConfig.fps = StreamLimits.clampFPS(config.fps)
-        try configureSharedPipeline(config: clampedConfig, width: width, height: height, hooks: hooks)
+        try configureSharedPipeline(config: config, width: width, height: height, hooks: hooks)
     }
 
     /// Feeds a synthetic pixelBuffer into the exact same `videoQueue` flow-control & encode path as `SCStreamOutput`.
@@ -376,7 +373,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         sc.height = height
         sc.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         sc.colorSpaceName = CGColorSpace.itur_709
-        sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(StreamLimits.clampFPS(config.fps)))
+        sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(config.fps))
         sc.queueDepth = 6
         sc.showsCursor = config.showCursor
         sc.capturesAudio = config.audioEnabled

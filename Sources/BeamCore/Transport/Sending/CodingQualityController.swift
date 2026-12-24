@@ -204,7 +204,7 @@ private struct QualityLevel {
 
     /// The best quality that `config` allows.
     init(topOf config: StreamConfig) {
-        maxFPS = StreamLimits.clampFPS(config.fps)
+        maxFPS = config.fps
         maxBitrateKbps = max(minBitrateKbps, config.targetBitrateKbps)
         maxLongEdge = max(minLongEdge, config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge)
         fps = maxFPS

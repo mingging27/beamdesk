@@ -110,12 +110,13 @@ public enum QualityPreset: String, Codable, CaseIterable, Sendable, Identifiable
     }
 }
 
+/// What to stream and how. The frame rate and the bitrate stay within `StreamLimits`, whoever sets them.
 public struct StreamConfig: Codable, Equatable, Sendable {
     public var displayID: UInt32
     public var codec: VideoCodec
-    public var fps: Int
+    public var fps: Int { didSet { fps = StreamLimits.clampFPS(fps) } }
     public var resolutionPreset: ResolutionPreset
-    public var targetBitrateKbps: Int
+    public var targetBitrateKbps: Int { didSet { targetBitrateKbps = StreamLimits.clampBitrateKbps(targetBitrateKbps) } }
     public var adaptiveBitrate: Bool
     public var fecEnabled: Bool
     public var audioEnabled: Bool
@@ -222,9 +223,9 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         var out = current
         if let displayID { out.displayID = displayID }
         if let codec { out.codec = codec }
-        if let fps { out.fps = StreamLimits.clampFPS(fps) }
+        if let fps { out.fps = fps }
         if let resolutionPreset { out.resolutionPreset = resolutionPreset }
-        if let targetBitrateKbps { out.targetBitrateKbps = StreamLimits.clampBitrateKbps(targetBitrateKbps) }
+        if let targetBitrateKbps { out.targetBitrateKbps = targetBitrateKbps }
         if let adaptiveBitrate { out.adaptiveBitrate = adaptiveBitrate }
         if let fecEnabled { out.fecEnabled = fecEnabled }
         if let audioEnabled { out.audioEnabled = audioEnabled }

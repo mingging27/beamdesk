@@ -148,8 +148,15 @@ final class AttackSurfaceTests: XCTestCase {
         }
     }
 
-    func testTheBitrateStaysWithinItsLimitsWhoeverSetsIt() throws {
+    func testASettingStaysWithinItsLimitsWhoeverSetsIt() throws {
+        var config = StreamConfig.codingDefault()
+        config.fps = .max
+        XCTAssertEqual(config.fps, 60)
+        config.fps = .min
+        XCTAssertEqual(config.fps, 15)
         for (asked, allowed) in [(Int.max, 40_000), (Int.min, 1_200), (0, 1_200), (12_000, 12_000)] {
+            config.targetBitrateKbps = asked
+            XCTAssertEqual(config.targetBitrateKbps, allowed)
             XCTAssertEqual(StreamConfigPatch(targetBitrateKbps: asked).applied(to: .codingDefault()).targetBitrateKbps, allowed)
             let json = String(decoding: try JSONEncoder().encode(StreamConfig.codingDefault()), as: UTF8.self)
                 .replacingOccurrences(of: "\"targetBitrateKbps\":12000", with: "\"targetBitrateKbps\":\(asked)")

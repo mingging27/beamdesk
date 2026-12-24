@@ -299,11 +299,9 @@ final class ClientSession: ObservableObject {
     }
 
     func updateStreamConfig(_ config: StreamConfig) {
-        var sanitized = config
-        sanitized.fps = StreamLimits.clampFPS(config.fps)
-        let patch = StreamConfigPatch.diff(from: activeConfig, to: sanitized)
+        let patch = StreamConfigPatch.diff(from: activeConfig, to: config)
         guard !patch.isEmpty else { return }
-        activeConfig = sanitized
+        activeConfig = config
         connection.send(.updateConfigPatch(patch))
     }
 

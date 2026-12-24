@@ -135,21 +135,18 @@ public final class HostServer: @unchecked Sendable {
     }
 
     public func updateStreamConfig(_ config: StreamConfig) {
-        var sanitized = config
-        sanitized.fps = StreamLimits.clampFPS(config.fps)
-
         let needsRestart = stateLock.withLock { () -> Bool in
             let prev = self.streamConfig
-            self.streamConfig = sanitized
+            self.streamConfig = config
             return self.isStreaming && (
-                prev.displayID != sanitized.displayID ||
-                prev.codec != sanitized.codec ||
-                prev.resolutionPreset != sanitized.resolutionPreset ||
-                prev.audioEnabled != sanitized.audioEnabled ||
-                prev.showCursor != sanitized.showCursor
+                prev.displayID != config.displayID ||
+                prev.codec != config.codec ||
+                prev.resolutionPreset != config.resolutionPreset ||
+                prev.audioEnabled != config.audioEnabled ||
+                prev.showCursor != config.showCursor
             )
         }
-        mediaPipeline.syncFromUserConfig(sanitized)
+        mediaPipeline.syncFromUserConfig(config)
 
         let current = mediaPipeline.effectiveConfig.config
         captureEngine.updateFPS(current.fps)
@@ -157,7 +154,7 @@ public final class HostServer: @unchecked Sendable {
 
         // Mac is the single source of truth: push authoritative config to iPad on every change.
         if authCoordinator.currentActiveTCPConnID != nil {
-            sendControlMessage(.configSync(activeConfig: sanitized, audioSampleRate: 48_000, audioChannels: 2))
+            sendControlMessage(.configSync(activeConfig: config, audioSampleRate: 48_000, audioChannels: 2))
         }
 
         if needsRestart {
@@ -172,15 +169,13 @@ public final class HostServer: @unchecked Sendable {
     ) async throws {
         await stop()
 
-        var sanitized = config
-        sanitized.fps = StreamLimits.clampFPS(config.fps)
         let displays = (try? await captureEngine.availableDisplays()) ?? []
 
         stateLock.withLock {
-            self.streamConfig = sanitized
+            self.streamConfig = config
             self.availableDisplays = displays
         }
-        mediaPipeline.resetForNewSession(config: sanitized)
+        mediaPipeline.resetForNewSession(config: config)
 
         try transport.start(port: port, bindAddresses: bindAddresses)
         startNoChangeSweepTimer()

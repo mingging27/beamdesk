@@ -136,8 +136,7 @@ final class HostViewModel: ObservableObject {
         let resolvedPort = UInt16(ud.object(forKey: Keys.listenPort) as? Int ?? Int(BeamWire.defaultDirectPort))
         let resolvedConfig: StreamConfig = {
             if let data = ud.data(forKey: Keys.streamConfig),
-               var cfg = try? JSONDecoder().decode(StreamConfig.self, from: data) {
-                cfg.fps = StreamLimits.clampFPS(cfg.fps)
+               let cfg = try? JSONDecoder().decode(StreamConfig.self, from: data) {
                 return cfg
             }
             return StreamConfig.codingDefault()
