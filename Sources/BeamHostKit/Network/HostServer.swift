@@ -201,8 +201,9 @@ public final class HostServer: @unchecked Sendable {
         }
         mediaPipeline.syncFromUserConfig(sanitized)
 
-        captureEngine.updateFPS(sanitized.fps)
-        captureEngine.updateBitrate(kbps: sanitized.targetBitrateKbps)
+        let current = mediaPipeline.effectiveConfig.config
+        captureEngine.updateFPS(current.fps)
+        captureEngine.updateBitrate(kbps: current.targetBitrateKbps)
 
         // Mac is the single source of truth: push authoritative config to iPad on every change.
         if authCoordinator.currentActiveTCPConnID != nil {
@@ -230,10 +231,7 @@ public final class HostServer: @unchecked Sendable {
             self.streamConfig = sanitized
             self.availableDisplays = displays
         }
-        mediaPipeline.resetForNewSession(
-            config: sanitized,
-            nativeLongEdge: sanitized.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
-        )
+        mediaPipeline.resetForNewSession(config: sanitized)
 
         try transport.start(port: port, bindAddresses: bindAddresses)
         startNoChangeSweepTimer()
@@ -430,10 +428,7 @@ public final class HostServer: @unchecked Sendable {
         inputCaptureTracker.reset()
         idleDisconnectTracker.onSessionConnected()
         streamGate.markAuthenticatedAwaitingUDP()
-        mediaPipeline.resetForNewSession(
-            config: cfg,
-            nativeLongEdge: cfg.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge
-        )
+        mediaPipeline.resetForNewSession(config: cfg, path: pathKind)
     }
 
     /// Ends the active session. `clear` removes it from the coordinator and returns its TCP connection, or nil when
@@ -499,6 +494,7 @@ public final class HostServer: @unchecked Sendable {
 
         case .linkPing:
             guard let ping = LinkPing(body: body) else { return }
+            mediaPipeline.linkPingArrived(ping)
             let pong = LinkPong(
                 echoedSentAtUs: ping.sentAtUs,
                 hostTimeUs: DispatchTime.now().uptimeNanoseconds / 1_000,
@@ -598,8 +594,8 @@ public final class HostServer: @unchecked Sendable {
             stateLock.withLock { isStreaming = false }
             return
         }
-        let (baseCfg, clientPx) = stateLock.withLock { (self.streamConfig, self.clientPixelSize) }
-        let (effectiveCfg, longEdgeOverride) = mediaPipeline.qualityController.effectiveConfig(from: baseCfg)
+        let clientPx = stateLock.withLock { self.clientPixelSize }
+        let (effectiveCfg, longEdgeOverride) = mediaPipeline.effectiveConfig
 
         do {
             let request = CaptureRequest(
@@ -704,14 +700,8 @@ public final class HostServer: @unchecked Sendable {
             }
             guard self.isStreamWanted else { return }
 
-            let (adaptiveEnabled, maxKbps) = self.stateLock.withLock {
-                (self.streamConfig.adaptiveBitrate, self.streamConfig.targetBitrateKbps)
-            }
-            self.mediaPipeline.tickMaintenance(
-                now: now,
-                adaptiveEnabled: adaptiveEnabled,
-                maxBitrateKbps: maxKbps
-            )
+            let adaptiveEnabled = self.stateLock.withLock { self.streamConfig.adaptiveBitrate }
+            self.mediaPipeline.tickMaintenance(now: now, adaptiveEnabled: adaptiveEnabled)
         }
         timer.resume()
         stateLock.withLock { noChangeSweepTimer = timer }

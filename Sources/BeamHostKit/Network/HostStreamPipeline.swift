@@ -20,6 +20,9 @@ public final class HostStreamPipeline: @unchecked Sendable {
     private var orderedSendTimer: DispatchSourceTimer?
 
     // Protected by `stateLock`
+    private var userConfig: StreamConfig
+    private var path: TransportPathKind = .homeWiFi
+    private var settling = LinkSettling(startedAt: 0)
     private var currentFECGroupSize: Int = 8
     private var latestClientLossRate1s: Double = 0
     private var latestClientLossSampleCount1s: Int = 0
@@ -43,6 +46,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
         fecEnabled: Bool = true
     ) {
         self.mediaSendQueue = DispatchQueue(label: queueLabel, qos: .userInteractive)
+        self.userConfig = StreamConfig(fps: initialFPS, targetBitrateKbps: maxBitrateKbps, fecEnabled: fecEnabled)
         self.linkEstimator = LinkEstimator()
         self.flowController = InFlightFrameController(targetFPS: initialFPS, linkEstimator: linkEstimator)
         self.qualityController = CodingQualityController(
@@ -74,15 +78,45 @@ public final class HostStreamPipeline: @unchecked Sendable {
         )
     }
 
+    /// What to capture and encode with right now: the settings, within what this connection allows and can carry.
+    public var effectiveConfig: (config: StreamConfig, longEdgeOverride: Int?) {
+        stateLock.withLock { qualityController.effectiveConfig(from: limitedConfigLocked) }
+    }
+
+    private var limitedConfigLocked: StreamConfig {
+        userConfig.limited(to: path, isSettled: settling.isSettled)
+    }
+
     public func syncFromUserConfig(_ config: StreamConfig) {
         stateLock.withLock {
-            qualityController.syncFromUserConfig(config)
+            userConfig = config
+            qualityController.syncFromUserConfig(limitedConfigLocked)
         }
     }
 
-    public func resetForNewSession(config: StreamConfig, nativeLongEdge: Int) {
+    /// Raises the quality of a connection from outside once its pings have been steady for a while.
+    public func linkPingArrived(_ ping: LinkPing, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let raised = stateLock.withLock { () -> CodingQualityDecision? in
+            guard path == .tailscale, !settling.isSettled else { return nil }
+            settling.pingArrived(at: now, rtt: Double(ping.lastRTTUs) / 1_000_000)
+            guard settling.isSettled else { return nil }
+            let limits = limitedConfigLocked
+            return qualityController.raiseLimits(fps: limits.fps, bitrateKbps: limits.targetBitrateKbps)
+        }
+        if let raised { onApplyQualityDecision?(raised) }
+    }
+
+    public func resetForNewSession(
+        config: StreamConfig,
+        path: TransportPathKind = .homeWiFi,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
         resetSendQueue()
         stateLock.withLock {
+            userConfig = config
+            self.path = path
+            settling = LinkSettling(startedAt: now)
+            let config = limitedConfigLocked
             latestClientLossRate1s = 0
             latestClientLossSampleCount1s = 0
             currentFECGroupSize = 8
@@ -91,7 +125,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             qualityController.reset(
                 fps: config.fps,
                 bitrateKbps: config.targetBitrateKbps,
-                nativeLongEdge: nativeLongEdge,
+                nativeLongEdge: config.resolutionPreset.maxLongEdge ?? StreamLimits.codingMaxLongEdge,
                 fecEnabled: config.fecEnabled
             )
             sharpener.reset()
@@ -279,7 +313,6 @@ public final class HostStreamPipeline: @unchecked Sendable {
     public func tickMaintenance(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime,
         adaptiveEnabled: Bool,
-        maxBitrateKbps: Int,
         enableSharpening: Bool = true
     ) {
         guard canTransmit?() ?? false else { return }
@@ -315,7 +348,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             now: now,
             bandwidthBytesPerSec: bwBps,
             inFlightCount: flowController.inFlightCount,
-            maxBitrateKbps: maxBitrateKbps
+            maxBitrateKbps: stateLock.withLock { limitedConfigLocked.targetBitrateKbps }
         ) {
             onEmitSharpeningPass?(pass)
         }

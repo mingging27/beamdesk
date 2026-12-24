@@ -75,6 +75,18 @@ public struct StreamSettingsView: View {
                         }
                     }
 
+                    Section {
+                        Picker("화질", selection: $viewModel.streamConfig.remoteQuality) {
+                            ForEach(RemoteQuality.allCases) { quality in
+                                Text(quality.displayName).tag(quality)
+                            }
+                        }
+                    } header: {
+                        Text("밖에서 접속할 때 (Tailscale)")
+                    } footer: {
+                        Text("처음 10초는 15fps로 시작해 연결이 안정되면 올립니다. 글자 선명도(해상도)는 집과 같습니다.")
+                    }
+
                     Section("전송 · 오디오 · 동기화") {
                         Toggle("자동 비트레이트 조절 (ABR)", isOn: $viewModel.streamConfig.adaptiveBitrate)
                         Toggle("0ms XOR-FEC 패킷 복구", isOn: $viewModel.streamConfig.fecEnabled)

@@ -649,7 +649,6 @@ public enum LocalUDPSelfCheck {
             guard !st.stopFlag else { return }
             hostPipeline.tickMaintenance(
                 adaptiveEnabled: true,
-                maxBitrateKbps: 12_000,
                 enableSharpening: false
             )
         }

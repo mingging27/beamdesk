@@ -148,6 +148,7 @@ public struct StreamConfig: Codable, Equatable, Sendable {
     public var audioEnabled: Bool
     public var clipboardSyncEnabled: Bool
     public var showCursor: Bool
+    public var remoteQuality: RemoteQuality
 
     public init(
         displayID: UInt32 = 0,
@@ -159,7 +160,8 @@ public struct StreamConfig: Codable, Equatable, Sendable {
         fecEnabled: Bool = true,
         audioEnabled: Bool = false,
         clipboardSyncEnabled: Bool = true,
-        showCursor: Bool = true
+        showCursor: Bool = true,
+        remoteQuality: RemoteQuality = .standard
     ) {
         self.displayID = displayID
         self.codec = codec
@@ -171,10 +173,29 @@ public struct StreamConfig: Codable, Equatable, Sendable {
         self.audioEnabled = audioEnabled
         self.clipboardSyncEnabled = clipboardSyncEnabled
         self.showCursor = showCursor
+        self.remoteQuality = remoteQuality
     }
 
     public static func codingDefault() -> StreamConfig {
         StreamConfig()
+    }
+
+    /// Settings saved by an older version may lack newer fields; those get their default.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            displayID: values.decode(UInt32.self, forKey: .displayID),
+            codec: values.decode(VideoCodec.self, forKey: .codec),
+            fps: values.decode(Int.self, forKey: .fps),
+            resolutionPreset: values.decode(ResolutionPreset.self, forKey: .resolutionPreset),
+            targetBitrateKbps: values.decode(Int.self, forKey: .targetBitrateKbps),
+            adaptiveBitrate: values.decode(Bool.self, forKey: .adaptiveBitrate),
+            fecEnabled: values.decode(Bool.self, forKey: .fecEnabled),
+            audioEnabled: values.decode(Bool.self, forKey: .audioEnabled),
+            clipboardSyncEnabled: values.decode(Bool.self, forKey: .clipboardSyncEnabled),
+            showCursor: values.decode(Bool.self, forKey: .showCursor),
+            remoteQuality: values.decodeIfPresent(RemoteQuality.self, forKey: .remoteQuality) ?? .standard
+        )
     }
 }
 
@@ -190,6 +211,7 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
     public var audioEnabled: Bool?
     public var clipboardSyncEnabled: Bool?
     public var showCursor: Bool?
+    public var remoteQuality: RemoteQuality?
 
     public init(
         displayID: UInt32? = nil,
@@ -201,7 +223,8 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         fecEnabled: Bool? = nil,
         audioEnabled: Bool? = nil,
         clipboardSyncEnabled: Bool? = nil,
-        showCursor: Bool? = nil
+        showCursor: Bool? = nil,
+        remoteQuality: RemoteQuality? = nil
     ) {
         self.displayID = displayID
         self.codec = codec
@@ -213,12 +236,13 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         self.audioEnabled = audioEnabled
         self.clipboardSyncEnabled = clipboardSyncEnabled
         self.showCursor = showCursor
+        self.remoteQuality = remoteQuality
     }
 
     public var isEmpty: Bool {
         displayID == nil && codec == nil && fps == nil && resolutionPreset == nil &&
         targetBitrateKbps == nil && adaptiveBitrate == nil && fecEnabled == nil &&
-        audioEnabled == nil && clipboardSyncEnabled == nil && showCursor == nil
+        audioEnabled == nil && clipboardSyncEnabled == nil && showCursor == nil && remoteQuality == nil
     }
 
     public func applied(to current: StreamConfig) -> StreamConfig {
@@ -233,6 +257,7 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         if let audioEnabled { out.audioEnabled = audioEnabled }
         if let clipboardSyncEnabled { out.clipboardSyncEnabled = clipboardSyncEnabled }
         if let showCursor { out.showCursor = showCursor }
+        if let remoteQuality { out.remoteQuality = remoteQuality }
         return out
     }
 
@@ -247,7 +272,8 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
             fecEnabled: old.fecEnabled != new.fecEnabled ? new.fecEnabled : nil,
             audioEnabled: old.audioEnabled != new.audioEnabled ? new.audioEnabled : nil,
             clipboardSyncEnabled: old.clipboardSyncEnabled != new.clipboardSyncEnabled ? new.clipboardSyncEnabled : nil,
-            showCursor: old.showCursor != new.showCursor ? new.showCursor : nil
+            showCursor: old.showCursor != new.showCursor ? new.showCursor : nil,
+            remoteQuality: old.remoteQuality != new.remoteQuality ? new.remoteQuality : nil
         )
     }
 }

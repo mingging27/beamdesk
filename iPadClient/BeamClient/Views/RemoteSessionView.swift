@@ -576,6 +576,18 @@ private struct SessionTelemetrySheet: View {
                     Button("코딩 기본 프로필 적용 (맞춤 · 60fps · 12Mbps · 무음)") {
                         session.applyQualityPreset(.coding)
                     }
+                    Picker("밖에서 쓸 화질 (Tailscale)", selection: Binding(
+                        get: { session.activeConfig.remoteQuality },
+                        set: { quality in
+                            var config = session.activeConfig
+                            config.remoteQuality = quality
+                            session.updateStreamConfig(config)
+                        }
+                    )) {
+                        ForEach(RemoteQuality.allCases) { quality in
+                            Text(quality.displayName).tag(quality)
+                        }
+                    }
                     Button("측정 통계 초기화") {
                         session.resetMeasurements()
                     }

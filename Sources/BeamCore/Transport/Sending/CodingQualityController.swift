@@ -139,6 +139,18 @@ public final class CodingQualityController: @unchecked Sendable {
         }
     }
 
+    /// Allows more from now on. Quality that was at its old limit moves up at once; quality that had stepped down keeps
+    /// climbing step by step.
+    /// - Returns: what changed, or nil when nothing did.
+    public func raiseLimits(fps: Int, bitrateKbps: Int) -> CodingQualityDecision? {
+        lock.withLock {
+            let old = level
+            level.raiseLimits(maxFPS: fps, maxBitrateKbps: bitrateKbps)
+            let decision = decisionLocked(comparedTo: old)
+            return decision.fpsChanged || decision.bitrateChanged ? decision : nil
+        }
+    }
+
     private func setTopLevelLocked(fps: Int, bitrateKbps: Int, longEdge: Int, fecEnabled: Bool) {
         level = QualityLevel(
             minBitrateKbps: minBitrateKbps,
@@ -253,19 +265,23 @@ public final class CodingQualityController: @unchecked Sendable {
                 }
             }
 
-            return CodingQualityDecision(
-                targetFPS: level.fps,
-                targetBitrateKbps: level.bitrateKbps,
-                targetLongEdge: level.longEdge,
-                fecEnabled: level.fecEnabled,
-                fecGroupSize: level.fecGroupSize,
-                fpsChanged: level.fps != old.fps,
-                bitrateChanged: level.bitrateKbps != old.bitrateKbps,
-                perFrameQualityChanged: level.perFrameQualityKbps != old.perFrameQualityKbps,
-                resolutionChanged: level.longEdge != old.longEdge,
-                congested: isCongested
-            )
+            return decisionLocked(comparedTo: old)
         }
+    }
+
+    private func decisionLocked(comparedTo old: QualityLevel) -> CodingQualityDecision {
+        CodingQualityDecision(
+            targetFPS: level.fps,
+            targetBitrateKbps: level.bitrateKbps,
+            targetLongEdge: level.longEdge,
+            fecEnabled: level.fecEnabled,
+            fecGroupSize: level.fecGroupSize,
+            fpsChanged: level.fps != old.fps,
+            bitrateChanged: level.bitrateKbps != old.bitrateKbps,
+            perFrameQualityChanged: level.perFrameQualityKbps != old.perFrameQualityKbps,
+            resolutionChanged: level.longEdge != old.longEdge,
+            congested: isCongested
+        )
     }
 }
 
@@ -273,8 +289,8 @@ public final class CodingQualityController: @unchecked Sendable {
 private struct QualityLevel {
     let minBitrateKbps: Int
     let minLongEdge: Int
-    let maxFPS: Int
-    let maxBitrateKbps: Int
+    private(set) var maxFPS: Int
+    private(set) var maxBitrateKbps: Int
     let maxLongEdge: Int
 
     private(set) var fps: Int
@@ -296,6 +312,17 @@ private struct QualityLevel {
         self.perFrameQualityKbps = self.bitrateKbps
         self.longEdge = self.maxLongEdge
         self.fecEnabled = fecEnabled
+    }
+
+    mutating func raiseLimits(maxFPS: Int, maxBitrateKbps: Int) {
+        let wasAtTop = fps == self.maxFPS && bitrateKbps == self.maxBitrateKbps && longEdge == maxLongEdge
+        self.maxFPS = StreamLimits.clampFPS(maxFPS)
+        self.maxBitrateKbps = max(minBitrateKbps, maxBitrateKbps)
+        if wasAtTop {
+            fps = self.maxFPS
+            bitrateKbps = self.maxBitrateKbps
+        }
+        updatePerFrameQuality()
     }
 
     mutating func stepDown(lossRate1s: Double, measuredThroughputKbps: Double?) {
