@@ -92,6 +92,7 @@
 | S5-4 | 메뉴 막대 접속 표시 · 즉시 끊기 · 30분 무입력 자동 종료 | **미확인** | ① 접속 중 맥 메뉴 막대 "접속 중" 표시 및 클릭 후 [현재 연결 끊기] 동작 확인 ② 설정에서 무입력 종료 시간을 10분 등으로 설정해 무입력 시 자동 종료 및 끄기 동작 확인 | ① 메뉴 막대에 접속 상태가 즉시 표시되고 1클릭으로 종료됨 ② 설정 시간 동안 입력이 없으면 자동 연결 종료 | 5단계 (`BeamHostApp.swift`, `MenuBarStatusView.swift`, `IdleDisconnectTracker`, `HostServer.swift`) |
 | S5-5 | 다른 Wi-Fi 가짜 호스트 인증 실패 시 저장 키 유지 | **미확인** | 타 Wi-Fi(동일 사설 IP 대역)에서 집 Wi-Fi 먼저 시도 실패 또는 오응답 유도 후 Tailscale로 전환해 진짜 맥 접속 확인 | 인증 실패 시 저장된 Keychain 키가 삭제되지 않고 다음 경로(Tailscale)로 넘어가 진짜 맥에 정상 접속됨 | 5단계 (`ClientAuthCoordinator`, `ClientSession.swift`) |
 | S5-6 | macOS 잠금 화면 원격 해제 불가 확인 (기능 미구현 사유) | **불가 확인됨 (기능 제외)** | macOS 14+ 사용자 공간 `ScreenCaptureKit`은 잠금 화면(`loginwindow`) 캡처 불가, `CGEvent`는 잠금 화면 암호창의 `EnableSecureEventInput`에 의해 차단됨 | 요구사항(8.13)에 따라 "접속 종료 5분 뒤 맥 화면 잠금" 기능은 구현하지 않음(원격 재접속 불가 위험 방지) | 5단계 설계 결정 |
+| S5-7 | 맥 앱 종료 시 입력 해제 및 서버 정리 완료 확인 (S5) | **미확인** | iPad 연결 상태에서 마우스/키를 누른 채 ① 메뉴 막대 [BeamDesk 종료], ② `⌘Q`, ③ 로그아웃을 각각 수행 | 눌린 키·버튼이 맥에 남지 않고 서버 정리(최대 2초)를 마친 뒤 정상 종료됨 | 5.3단계 (`BeamHostApp.swift`, `HostViewModel.swift`, `MenuBarStatusView.swift`) |
 
 ---
 

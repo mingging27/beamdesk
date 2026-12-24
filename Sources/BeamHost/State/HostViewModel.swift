@@ -304,6 +304,29 @@ public final class HostViewModel: ObservableObject {
         }
     }
 
+    /// Awaited by `NSApplicationDelegate.applicationShouldTerminate` (.terminateLater) so held keys/buttons
+    /// are released and the server finishes stopping (up to 2s) before the app exits.
+    public func shutdownForTermination(maxWaitSeconds: TimeInterval = GracefulShutdownCoordinator.defaultTimeoutSeconds) async {
+        cancelQRPairing(silent: true)
+        if let pending = pendingApproval {
+            approvalTimeoutTask?.cancel()
+            approvalTimeoutTask = nil
+            pendingApproval = nil
+            pending.resolve(approved: false)
+        }
+        clipboardMonitor.stop()
+        powerAssertion.disable()
+        guard let server else { return }
+        server.releaseAllInputsImmediately()
+        _ = await GracefulShutdownCoordinator.run(timeoutSeconds: maxWaitSeconds) {
+            await server.stop()
+        }
+        self.isServerRunning = false
+        self.connectedClientName = nil
+        self.connectedClientID = nil
+        self.connectedPathKind = nil
+    }
+
     private func restartServerWithCurrentPolicy() {
         guard isServerRunning else { return }
         if let notice = HostPairingLifecycle.invalidatePairingOnServerRestart(

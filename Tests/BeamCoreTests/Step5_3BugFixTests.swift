@@ -334,4 +334,32 @@ final class Step5_3BugFixTests: XCTestCase {
             "재인증 대기 상태에서 자동 재연결로 우회하면 안 됩니다."
         )
     }
+
+    // MARK: - S5: Graceful termination waits for input release + server stop (bounded by 2s timeout)
+
+    func testS5GracefulShutdownWaitsForCleanupAndBoundsStalledShutdownByTimeout() async {
+        final class CleanupLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [String] = []
+            func append(_ e: String) { lock.withLock { events.append(e) } }
+            func snapshot() -> [String] { lock.withLock { events } }
+        }
+
+        let log = CleanupLog()
+        let completedInTime = await GracefulShutdownCoordinator.run(timeoutSeconds: 2.0) {
+            log.append("releaseInputs")
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            log.append("stopServer")
+        }
+        XCTAssertTrue(completedInTime, "정상 종료 정리는 2초 안에 완료되어야 합니다.")
+        XCTAssertEqual(log.snapshot(), ["releaseInputs", "stopServer"])
+
+        let start = Date()
+        let timedOutResult = await GracefulShutdownCoordinator.run(timeoutSeconds: 0.12) {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertFalse(timedOutResult, "시간 초과 시 종료를 무한 대기하지 않고 탈출해야 합니다.")
+        XCTAssertLessThan(elapsed, 0.5, "지정한 타임아웃 내에 종료 응답을 반환해야 합니다.")
+    }
 }

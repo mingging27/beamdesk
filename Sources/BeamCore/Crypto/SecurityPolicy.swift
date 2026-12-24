@@ -1383,3 +1383,40 @@ public enum HostPairingLifecycle {
         return networkChangedNotice
     }
 }
+
+/// Runs async termination cleanup (releasing pressed inputs + stopping server) bounded by a strict wall-clock deadline.
+public enum GracefulShutdownCoordinator {
+    public static let defaultTimeoutSeconds: TimeInterval = 2.0
+
+    /// Returns `true` if `work` finished before `timeoutSeconds`, or `false` if the timeout fired first.
+    public static func run(
+        timeoutSeconds: TimeInterval = defaultTimeoutSeconds,
+        work: @escaping @Sendable () async -> Void
+    ) async -> Bool {
+        let clampedTimeout = max(0.05, timeoutSeconds)
+        return await withCheckedContinuation { continuation in
+            final class OnceGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var cont: CheckedContinuation<Bool, Never>?
+                init(_ c: CheckedContinuation<Bool, Never>) { self.cont = c }
+                func resume(_ completed: Bool) {
+                    let c = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                        let out = cont
+                        cont = nil
+                        return out
+                    }
+                    c?.resume(returning: completed)
+                }
+            }
+            let gate = OnceGate(continuation)
+            let workTask = Task {
+                await work()
+                gate.resume(true)
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + clampedTimeout) {
+                workTask.cancel()
+                gate.resume(false)
+            }
+        }
+    }
+}

@@ -67,7 +67,6 @@ public struct MenuBarStatusView: View {
             Divider()
 
             Button("BeamDesk 종료", role: .destructive) {
-                viewModel.stopServer()
                 NSApplication.shared.terminate(nil)
             }
             .buttonStyle(.plain)

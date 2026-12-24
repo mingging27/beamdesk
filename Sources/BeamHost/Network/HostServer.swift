@@ -213,7 +213,12 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerDidLog("BeamDesk 호스트 시작 (256비트 키 E2EE · UDP 전용 영상 · 포트 \(port))", level: "INFO")
     }
 
+    public func releaseAllInputsImmediately() {
+        inputInjector.releaseAllAndReset()
+    }
+
     public func stop() async {
+        inputInjector.releaseAllAndReset()
         stopNoChangeSweepTimer()
         cancelPairing()
         await disconnectClient(reason: "호스트가 서버를 중지했습니다.")
