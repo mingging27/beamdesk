@@ -151,6 +151,9 @@ final class FakeViewer: @unchecked Sendable {
         case .videoShard:
             guard let shard = VideoShardPacket.decodeInner(plaintext) else { return }
             act(on: lock.withLock { reassembler.ingest(shard, now: now) }, for: connection)
+        case .latestFrameNotice:
+            guard let notice = LatestFrameNoticePacket.decodeBody(plaintext.dropFirst()) else { return }
+            act(on: lock.withLock { reassembler.hostAnnounced(latestFrameID: notice.latestFrameID, now: now) }, for: connection)
         case .linkPong:
             guard let pong = LinkPong(body: plaintext.dropFirst()) else { return }
             _ = connection.linkPongReceived(pong, at: now)
