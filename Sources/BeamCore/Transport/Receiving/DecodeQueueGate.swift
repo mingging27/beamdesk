@@ -10,28 +10,12 @@ public final class DecodeQueueGate<Item>: @unchecked Sendable {
         public let frameID: UInt32
         public let isKeyframe: Bool
         public let item: Item
-
-        public init(frameID: UInt32, isKeyframe: Bool = false, item: Item) {
-            self.frameID = frameID
-            self.isKeyframe = isKeyframe
-            self.item = item
-        }
     }
 
     public struct EnqueueOutcome {
         public let flushedFrameIDs: [UInt32]
         public let shouldRequestKeyframe: Bool
         public let shouldScheduleDrain: Bool
-
-        public init(
-            flushedFrameIDs: [UInt32],
-            shouldRequestKeyframe: Bool,
-            shouldScheduleDrain: Bool
-        ) {
-            self.flushedFrameIDs = flushedFrameIDs
-            self.shouldRequestKeyframe = shouldRequestKeyframe
-            self.shouldScheduleDrain = shouldScheduleDrain
-        }
     }
 
     private let lock = NSLock()

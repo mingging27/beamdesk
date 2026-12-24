@@ -70,38 +70,21 @@ public final class ClientStreamReceiver: @unchecked Sendable {
 
         switch innerType {
         case .udpPathAck:
-            let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
-            if let ackNonce = UDPProbeCodec.decodeNonce(from: body) {
-                onUDPPathAck?(ackNonce)
+            if let nonce = UDPProbeCodec.decodeNonce(from: plaintext.dropFirst()) {
+                onUDPPathAck?(nonce)
             }
 
         case .videoShard:
             guard let shard = VideoShardPacket.decodeInner(plaintext) else { return }
             ackAccumulator.noteFrameObserved(shard.frameID)
-            let result = lock.withLock { reassembler.ingest(shard, now: now) }
-
-            if let maxAbandoned = result.allAbandonedFrameIDs.max() {
-                sendCumulativeUDPFrameAck(frameID: maxAbandoned, flags: [.abandoned])
-            }
-            if let completedFrame = result.completedFrame {
-                videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
-            }
-            if result.shouldRequestKeyframe {
-                requestKeyframeThrottled(now: now)
-            }
+            act(on: lock.withLock { reassembler.ingest(shard, now: now) }, now: now)
 
         case .latestFrameNotice:
-            let body = plaintext.subdata(in: (plaintext.startIndex + 1)..<plaintext.endIndex)
-            guard let notice = LatestFrameNoticePacket.decodeBody(body) else { return }
-            let res = lock.withLock {
-                reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now)
-            }
-            if let maxDropped = res.allAbandonedFrameIDs.max() {
-                sendCumulativeUDPFrameAck(frameID: maxDropped, flags: [.abandoned])
-            }
-            if res.shouldRequestKeyframe {
-                requestKeyframeThrottled(now: now)
-            }
+            guard let notice = LatestFrameNoticePacket.decodeBody(plaintext.dropFirst()) else { return }
+            act(
+                on: lock.withLock { reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now) },
+                now: now
+            )
 
         case .linkPong:
             if let pong = LinkPong(body: plaintext.dropFirst()) {
@@ -129,23 +112,12 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     }
 
     /// Periodic 0.1s maintenance: re-sends latest cumulative ACK, abandons stalled partial frames, and retries keyframe requests.
-    public func pollPeriodicMaintenance(
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        isPathVerified: Bool = true
-    ) {
-        guard isPathVerified else { return }
-
+    public func pollPeriodicMaintenance(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         // 1. Re-send latest cumulative UDP ACK so a single lost ACK never triggers a 1s host stall
         if let ack = ackAccumulator.latestAckForRetransmit() { send(ack) }
 
         // 2. Abandon partial frames whose shards stopped arriving while other traffic continued
-        let stallRes = lock.withLock { reassembler.pollStalledFrames(now: now) }
-        if let maxDropped = stallRes.allAbandonedFrameIDs.max() {
-            sendCumulativeUDPFrameAck(frameID: maxDropped, flags: [.abandoned])
-        }
-        if stallRes.shouldRequestKeyframe {
-            requestKeyframeThrottled(now: now)
-        }
+        act(on: lock.withLock { reassembler.pollStalledFrames(now: now) }, now: now)
 
         // 3. Retry keyframe request every 0.25s while awaiting a keyframe and none is actively arriving
         let (awaitingReasm, receivingKey) = lock.withLock {
@@ -181,25 +153,37 @@ public final class ClientStreamReceiver: @unchecked Sendable {
 
     /// Clears all frame-numbered state and resets decoder asynchronously (used on new session or disconnect).
     public func reset() {
-        lock.withLock {
-            reassembler.reset()
-            ackAccumulator.reset()
-            keyframeScheduler.reset()
-        }
+        forgetFrames()
         videoDecoder.reset()
     }
 
     /// Synchronously clears all frame-numbered state and invalidates VideoToolbox decompression session.
     public func invalidateSync() {
+        forgetFrames()
+        videoDecoder.invalidateSync()
+    }
+
+    private func forgetFrames() {
         lock.withLock {
             reassembler.reset()
             ackAccumulator.reset()
             keyframeScheduler.reset()
         }
-        videoDecoder.invalidateSync()
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Reacting to what the reassembler found
+
+    private func act(on result: ReassemblyResult, now: TimeInterval) {
+        if let newestAbandoned = result.allAbandonedFrameIDs.max() {
+            sendCumulativeUDPFrameAck(frameID: newestAbandoned, flags: [.abandoned])
+        }
+        if let completedFrame = result.completedFrame {
+            videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
+        }
+        if result.shouldRequestKeyframe {
+            requestKeyframeThrottled(now: now)
+        }
+    }
 
     private func sendCumulativeUDPFrameAck(frameID: UInt32, flags: FrameAckFlags) {
         if let ack = ackAccumulator.markProcessed(frameID: frameID, flags: flags) { send(ack) }

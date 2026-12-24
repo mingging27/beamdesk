@@ -89,7 +89,7 @@ final class LossRecoveryTests: XCTestCase {
             let f = EncodedVideoFrame(frameID: fid, timestampUs: UInt64(fid) * 16_667, codec: .hevc, isKeyframe: fid == 1, width: 1920, height: 1200, payload: Data(repeating: 0xAA, count: 500))
             _ = reassembler.ingest(FrameChunker.chunk(frame: f, fecEnabled: false)[0], now: Double(fid) * 0.0167)
         }
-        XCTAssertEqual(reassembler.estimatedLossRate, 0.0, accuracy: 0.001)
+        XCTAssertEqual(reassembler.recentLossStats(now: 10.02).lossRate, 0.0, accuracy: 0.001)
 
         // Now at t = 12.0s (all prior 600 frames are > 1.0s old!), 10 frames suffer partial loss and expire!
         for i: UInt32 in 0..<10 {
@@ -104,7 +104,7 @@ final class LossRecoveryTests: XCTestCase {
         _ = reassembler.ingest(FrameChunker.chunk(frame: trigger, fecEnabled: false)[0], now: 12.95)
 
         XCTAssertGreaterThan(
-            reassembler.estimatedLossRate,
+            reassembler.recentLossStats(now: 12.95).lossRate,
             0.50,
             "최근 1초 기준 손실률이어야 합니다. 누적 손실률을 쓰면 600프레임 뒤 전부 손실돼도 1.5% 미만으로 나옵니다."
         )
