@@ -205,11 +205,16 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
     var openConnections: Int { lock.withLock { tcp.count } }
 
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws {
-        network?.setReachable(Dictionary(uniqueKeysWithValues: bindAddresses.map { ($0.ip, $0.pathKind) }))
+        updateBindAddresses(bindAddresses)
+    }
+
+    func updateBindAddresses(_ addresses: [(ip: String, pathKind: TransportPathKind)]) {
+        network?.setReachable(Dictionary(uniqueKeysWithValues: addresses.map { ($0.ip, $0.pathKind) }))
+        network?.setRefusing([])
     }
 
     func stop() {
-        network?.setReachable([:])
+        network?.setRefusing([LoopbackRig.homeAddress, LoopbackRig.tailscaleAddress])
         disconnectControl(connectionID: nil)
     }
 

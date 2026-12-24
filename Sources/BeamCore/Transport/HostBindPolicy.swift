@@ -108,6 +108,14 @@ public enum HostBindPolicy {
         return result
     }
 
+    /// What to open and close so that exactly the wanted addresses are served. Those that stay are left alone.
+    public static func listenerChanges(
+        open: Set<String>,
+        wanted: [(ip: String, pathKind: TransportPathKind)]
+    ) -> (toOpen: [(ip: String, pathKind: TransportPathKind)], toClose: Set<String>) {
+        (wanted.filter { !open.contains($0.ip) }, open.subtracting(wanted.map(\.ip)))
+    }
+
     public static func stripInterfaceZone(_ ip: String) -> String {
         if let idx = ip.firstIndex(of: "%") {
             return String(ip[..<idx])

@@ -485,6 +485,8 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case updateConfigPatch(StreamConfigPatch)
     case configSync(activeConfig: StreamConfig, audioSampleRate: Int, audioChannels: Int)
     case requestKeyframe
+    /// Something on the Mac keeps the picture away and its owner can fix it. `nil` means that it is over.
+    case hostNotice(String?)
     /// The iPad app went to the background or came back.
     case pauseStream
     case resumeStream

@@ -85,6 +85,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
     public func start(_ request: CaptureRequest, hooks: CaptureHooks) async throws -> (displayID: UInt32, width: Int, height: Int) {
         // Fully stop previous SCStream and invalidate previous VideoEncoder first so old callbacks cannot mutate new pipeline counts.
         await stop()
+        PowerAssertionManager.wakeDisplay()
 
         var clampedConfig = request.config
         clampedConfig.fps = StreamLimits.clampFPS(clampedConfig.fps)

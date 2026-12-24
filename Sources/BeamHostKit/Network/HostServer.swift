@@ -89,6 +89,9 @@ public final class HostServer: @unchecked Sendable {
     private let sessionLock = NSLock()
     internal let stateLock = NSLock()
     private var captureTask: Task<Void, Never>?
+    private var captureRetry: Task<Void, Never>?
+    private var captureBackoff = RetryBackoff()
+    private var hasSentCaptureNotice = false
     private var noChangeSweepTimer: DispatchSourceTimer?
 
     private var hostID: String
@@ -238,12 +241,22 @@ public final class HostServer: @unchecked Sendable {
         delegate?.hostServerDidLog("BeamDesk 호스트 시작 (256비트 키 E2EE · UDP 전용 영상 · 포트 \(port))", level: .info)
     }
 
+    /// Follows the Mac's own addresses, for example when Tailscale is switched on later.
+    public func updateBindAddresses(_ addresses: [(ip: String, pathKind: TransportPathKind)]) {
+        transport.updateBindAddresses(addresses)
+    }
+
     public func releaseAllInputsImmediately() {
         inputInjector.releaseAllAndReset()
     }
 
-    public func stop() async {
+    /// - Parameter goodbye: shown on the iPad, which then does not try to come back. Without one it reconnects by
+    ///   itself as soon as the server runs again.
+    public func stop(sayingGoodbye goodbye: String? = nil) async {
         inputInjector.releaseAllAndReset()
+        if let goodbye, authCoordinator.currentActiveTCPConnID != nil {
+            await sendControlMessageAndWait(.disconnect(reason: goodbye), timeoutSeconds: 0.3)
+        }
         stopNoChangeSweepTimer()
         cancelPairing()
         endSession(reason: "호스트가 서버를 중지했습니다.") { authCoordinator.clearActiveSession() }
@@ -591,7 +604,10 @@ public final class HostServer: @unchecked Sendable {
     private func matchCaptureToSession() async {
         guard isStreamWanted else {
             await captureEngine.stop()
-            stateLock.withLock { isStreaming = false }
+            stateLock.withLock {
+                isStreaming = false
+                hasSentCaptureNotice = false
+            }
             return
         }
         let clientPx = stateLock.withLock { self.clientPixelSize }
@@ -606,18 +622,21 @@ public final class HostServer: @unchecked Sendable {
             )
             let started = try await captureEngine.start(request, hooks: makeCaptureHooks())
             inputInjector.updateDisplay(displayID: started.displayID)
-            stateLock.withLock {
+            let hadNotice = stateLock.withLock { () -> Bool in
                 self.isStreaming = true
                 self.telemetry.codec = effectiveCfg.codec
                 self.telemetry.width = started.width
                 self.telemetry.height = started.height
+                defer { hasSentCaptureNotice = false }
+                return hasSentCaptureNotice
             }
+            if hadNotice { sendControlMessage(.hostNotice(nil)) }
             delegate?.hostServerDidLog(
                 "UDP 스트리밍 시작: \(started.width)×\(started.height) @ \(effectiveCfg.fps)fps / \(effectiveCfg.targetBitrateKbps)kbps (\(effectiveCfg.codec.rawValue))",
                 level: .success
             )
         } catch {
-            delegate?.hostServerDidLog("화면 캡처 시작 실패 (화면 기록 권한 확인 필요): \(error.localizedDescription)", level: .error)
+            retryCapture(after: error)
         }
     }
 
@@ -649,10 +668,41 @@ public final class HostServer: @unchecked Sendable {
                     self.sendControlMessage(.inputCaptureResult(inputID: id, captured: false, frameID: 0))
                 }
             },
-            onCaptureStopped: { [weak self] error, _ in
-                self?.delegate?.hostServerDidLog("화면 캡처 오류: \(error.localizedDescription)", level: .error)
+            onCaptureStopped: { [weak self] error, userStopped in
+                guard let self else { return }
+                if userStopped {
+                    self.disconnectActiveClient(reason: "맥에서 화면 공유를 멈췄습니다.")
+                } else {
+                    self.retryCapture(after: error)
+                }
             }
         )
+    }
+
+    private func retryCapture(after error: Error) {
+        let (delay, isFirst, shouldTell) = stateLock.withLock { () -> (TimeInterval, Bool, Bool) in
+            let delay = captureBackoff.nextDelay(at: ProcessInfo.processInfo.systemUptime)
+            let isFirst = captureBackoff.recentFailures == 1
+            let shouldTell = !isFirst && !hasSentCaptureNotice
+            if shouldTell { hasSentCaptureNotice = true }
+            return (delay, isFirst, shouldTell)
+        }
+        if isFirst {
+            delegate?.hostServerDidLog("화면 캡처 오류, 다시 시도합니다: \(error.localizedDescription)", level: .error)
+        }
+        if shouldTell {
+            let notice = "맥 화면을 가져오지 못하고 있습니다. 맥의 시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 BeamDesk를 허용해 주세요."
+            delegate?.hostServerDidLog(notice, level: .error)
+            sendControlMessage(.hostNotice(notice))
+        }
+        let retry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if !Task.isCancelled { self?.refreshCapture() }
+        }
+        stateLock.withLock {
+            captureRetry?.cancel()
+            captureRetry = retry
+        }
     }
 
     private func startNoChangeSweepTimer() {

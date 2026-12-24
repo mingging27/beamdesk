@@ -72,8 +72,24 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private let netQueue = DispatchQueue(label: "com.beamdesk.host.transport", qos: .userInteractive)
     private let lock = NSLock()
 
-    private var tcpListeners: [NWListener] = []
-    private var udpListeners: [NWListener] = []
+    private struct Listeners {
+        let tcp: NWListener
+        let udp: NWListener
+
+        func start(on queue: DispatchQueue) {
+            tcp.start(queue: queue)
+            udp.start(queue: queue)
+        }
+
+        func cancel() {
+            tcp.cancel()
+            udp.cancel()
+        }
+    }
+
+    /// By the local address they serve. `port` is set while the transport is started.
+    private var listeners: [String: Listeners] = [:]
+    private var port: NWEndpoint.Port?
     private var tcpConnections: [ObjectIdentifier: NWConnection] = [:]
     private var tcpDeframers: [ObjectIdentifier: TCPPacketDeframer] = [:]
     private var authenticatedTCPConnIDs: Set<ObjectIdentifier> = []
@@ -106,86 +122,107 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         }
 
         applyAllowedBindAddresses(bindAddresses)
-
-        let createdPairs: [(NWListener, NWListener)]
         do {
-            createdPairs = try ListenerStartTransaction.bindAll(
-                bindAddresses,
-                create: { entry in
-                    let localEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(entry.ip), port: nwPort)
-
-                    let tcpOptions = NWProtocolTCP.Options()
-                    tcpOptions.noDelay = true
-                    tcpOptions.enableKeepalive = true
-                    let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
-                    tcpParams.allowLocalEndpointReuse = true
-                    tcpParams.requiredLocalEndpoint = localEndpoint
-
-                    let tListener = try NWListener(using: tcpParams)
-                    tListener.newConnectionHandler = { [weak self] conn in
-                        self?.handleIncomingTCP(conn, boundIP: entry.ip)
-                    }
-                    tListener.stateUpdateHandler = { [weak self] state in
-                        if case let .failed(err) = state {
-                            self?.onLog?("TCP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", .error)
-                        }
-                    }
-
-                    let udpParams = NWParameters.udp
-                    udpParams.allowLocalEndpointReuse = true
-                    udpParams.requiredLocalEndpoint = localEndpoint
-
-                    let uListener: NWListener
-                    do {
-                        uListener = try NWListener(using: udpParams)
-                    } catch {
-                        tListener.cancel()
-                        throw error
-                    }
-                    uListener.newConnectionHandler = { [weak self] conn in
-                        self?.handleIncomingUDP(conn, boundIP: entry.ip)
-                    }
-                    uListener.stateUpdateHandler = { [weak self] state in
-                        if case let .failed(err) = state {
-                            self?.onLog?("UDP 리스너 오류 (\(entry.ip)): \(err.localizedDescription)", .error)
-                        }
-                    }
-
-                    tListener.start(queue: netQueue)
-                    uListener.start(queue: netQueue)
-                    return (tListener, uListener)
-                },
-                cancel: { pair in
-                    pair.0.cancel()
-                    pair.1.cancel()
-                }
+            let created = try ListenerStartTransaction.bindAll(
+                bindAddresses.map(\.ip),
+                create: { ip in (ip, try self.makeListeners(on: ip, port: nwPort)) },
+                cancel: { $0.1.cancel() }
             )
+            lock.withLock {
+                self.port = nwPort
+                listeners = Dictionary(uniqueKeysWithValues: created)
+            }
+            created.forEach { $0.1.start(on: netQueue) }
         } catch {
             lock.withLock { allowedByLocalIP.removeAll() }
             throw error
         }
 
-        lock.withLock {
-            tcpListeners = createdPairs.map(\.0)
-            udpListeners = createdPairs.map(\.1)
+        onLog?("접속을 받는 주소 (포트 \(port)): \(Self.summary(of: bindAddresses))", .info)
+    }
+
+    public func updateBindAddresses(_ addresses: [(ip: String, pathKind: TransportPathKind)]) {
+        guard let port = lock.withLock({ self.port }) else { return }
+        let (changes, isNews) = lock.withLock {
+            (
+                HostBindPolicy.listenerChanges(open: Set(listeners.keys), wanted: addresses),
+                Set(allowedByLocalIP.keys) != Set(addresses.map(\.ip))
+            )
+        }
+        applyAllowedBindAddresses(addresses)
+        for ip in changes.toClose {
+            lock.withLock { listeners.removeValue(forKey: ip) }?.cancel()
+        }
+        for address in changes.toOpen {
+            // A failure is retried with the next call, a few seconds later.
+            guard let opened = try? makeListeners(on: address.ip, port: port) else { continue }
+            lock.withLock { listeners[address.ip] = opened }
+            opened.start(on: netQueue)
+        }
+        if isNews {
+            onLog?("맥의 주소가 바뀌어 접속을 받는 주소도 바꿈: \(addresses.isEmpty ? "없음" : Self.summary(of: addresses))", .info)
+        }
+    }
+
+    private static func summary(of addresses: [(ip: String, pathKind: TransportPathKind)]) -> String {
+        addresses.map { "\($0.pathKind.rawValue)(\($0.ip))" }.joined(separator: ", ")
+    }
+
+    private func makeListeners(on ip: String, port: NWEndpoint.Port) throws -> Listeners {
+        let localEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: port)
+
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
+        tcpParams.allowLocalEndpointReuse = true
+        tcpParams.requiredLocalEndpoint = localEndpoint
+        let tcp = try NWListener(using: tcpParams)
+
+        let udpParams = NWParameters.udp
+        udpParams.allowLocalEndpointReuse = true
+        udpParams.requiredLocalEndpoint = localEndpoint
+        let udp: NWListener
+        do {
+            udp = try NWListener(using: udpParams)
+        } catch {
+            tcp.cancel()
+            throw error
         }
 
-        let summary = bindAddresses.map { "\($0.pathKind.rawValue)(\($0.ip))" }.joined(separator: ", ")
-        onLog?("허용된 수신 주소 바인딩 완료 (포트 \(port)): \(summary)", .info)
+        tcp.newConnectionHandler = { [weak self] conn in self?.handleIncomingTCP(conn, boundIP: ip) }
+        udp.newConnectionHandler = { [weak self] conn in self?.handleIncomingUDP(conn, boundIP: ip) }
+        for listener in [tcp, udp] {
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard case let .failed(error) = state, let self, let listener else { return }
+                self.onLog?("수신 중단됨 (\(ip)): \(error.localizedDescription)", .warn)
+                self.dropListeners(on: ip, containing: listener)
+            }
+        }
+        return Listeners(tcp: tcp, udp: udp)
+    }
+
+    /// Forgets listeners that died by themselves, so that the next `updateBindAddresses` opens them again.
+    private func dropListeners(on ip: String, containing listener: NWListener) {
+        let dropped = lock.withLock { () -> Listeners? in
+            guard let current = listeners[ip], current.tcp === listener || current.udp === listener else { return nil }
+            return listeners.removeValue(forKey: ip)
+        }
+        dropped?.cancel()
     }
 
     public func stop() {
-        let (listeners, uConns) = lock.withLock {
-            let res = (tcpListeners + udpListeners, Array(udpConnections.values))
-            tcpListeners.removeAll()
-            udpListeners.removeAll()
-            udpConnections.removeAll()
-            allowedByLocalIP.removeAll()
-            return res
+        let (open, udpConns) = lock.withLock { () -> ([Listeners], [NWConnection]) in
+            defer {
+                port = nil
+                listeners.removeAll()
+                udpConnections.removeAll()
+                allowedByLocalIP.removeAll()
+            }
+            return (Array(listeners.values), Array(udpConnections.values))
         }
-        listeners.forEach { $0.cancel() }
+        open.forEach { $0.cancel() }
         disconnectControl(connectionID: nil)
-        uConns.forEach { $0.cancel() }
+        udpConns.forEach { $0.cancel() }
         udpReaper.reset()
     }
 

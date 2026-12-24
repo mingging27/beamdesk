@@ -66,6 +66,14 @@ public struct RemoteSessionView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
+                if let notice = session.hostNotice {
+                    Label(notice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
                 if let alertMsg = session.securityAlertBanner {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")

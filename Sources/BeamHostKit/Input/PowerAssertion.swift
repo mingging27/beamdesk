@@ -38,6 +38,12 @@ public final class PowerAssertionManager {
         }
     }
 
+    /// Turns the display on, as a key press would. A sleeping display gives nothing to capture.
+    public static func wakeDisplay() {
+        var id = IOPMAssertionID(0)
+        IOPMAssertionDeclareUserActivity("BeamDesk 원격 접속" as CFString, kIOPMUserActiveLocal, &id)
+    }
+
     deinit {
         disable()
     }

@@ -185,4 +185,78 @@ final class ReconnectTests: XCTestCase {
         XCTAssertEqual(rig.network.client.openedAddresses.count, attempts, "재인증 전에 자동 재연결로 우회하면 안 됩니다.")
         await rig.tearDown()
     }
+
+    // MARK: - The Mac's side
+
+    func testQuittingTheMacAppIsExplainedAndNotRetried() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        await rig.server.stop(sayingGoodbye: "맥에서 BeamDesk를 껐습니다.")
+        await rig.wait("종료 안내") { rig.connection.status == .failed("맥에서 BeamDesk를 껐습니다.") }
+        await rig.pause(0.5)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1)
+    }
+
+    func testRestartingTheMacServerBringsThePictureBackByItself() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        try await rig.startHost()
+        await rig.waitForPicture("서버를 다시 켠 뒤 화면", atMost: 4)
+        XCTAssertEqual(rig.connection.status, .connected(.homeWiFi))
+        await rig.tearDown()
+    }
+
+    func testAnAddressThatAppearsLaterIsServedWithoutARestart() async throws {
+        let rig = LoopbackRig()
+        try await rig.server.start(port: 47920, config: .codingDefault(), bindAddresses: [LoopbackRig.bothAddresses[0]])
+        rig.connect()
+        await rig.waitForPicture("집 주소로 첫 화면")
+
+        // Tailscale was started on the Mac only now.
+        rig.server.updateBindAddresses(LoopbackRig.bothAddresses)
+        await rig.pause(0.1)
+        XCTAssertEqual(rig.connection.status, .connected(.homeWiFi), "주소가 늘어도 쓰던 연결은 그대로여야 합니다.")
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        await rig.waitForPicture("나중에 생긴 Tailscale 주소로 화면", atMost: 3)
+        XCTAssertEqual(rig.connection.status, .connected(.tailscale))
+        await rig.tearDown()
+    }
+
+    func testACaptureThatDiesStartsAgainByItself() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.screen.breakDown()
+        await rig.waitForPicture("다시 시작된 화면", atMost: 1.5)
+
+        // It may also fail to start for a while, for example while a display is being switched.
+        rig.screen.failNextStart()
+        rig.screen.breakDown()
+        await rig.waitForPicture("두 번째 실패 뒤 화면", atMost: 4)
+        XCTAssertEqual(rig.network.client.openedAddresses.count, 1, "맥 안의 문제로 연결까지 끊으면 안 됩니다.")
+        await rig.tearDown()
+    }
+
+    func testStoppingTheSharingFromTheMacMenuBarEndsTheSession() async throws {
+        let rig = LoopbackRig()
+        try await rig.startStreaming()
+        rig.screen.breakDown(userStopped: true)
+        await rig.wait("공유 중지 안내") { rig.connection.status == .failed("맥에서 화면 공유를 멈췄습니다.") }
+        await rig.pause(0.5)
+        XCTAssertFalse(rig.screen.isRunning, "맥 주인이 멈춘 화면 공유를 스스로 다시 켜면 안 됩니다.")
+        await rig.tearDown()
+    }
+
+    func testTheIPadIsToldWhyThereIsNoPicture() async throws {
+        let rig = LoopbackRig()
+        rig.screen.setFailsToStart(true)
+        try await rig.startHost()
+        rig.connect()
+        await rig.wait("캡처 실패 안내") {
+            rig.messages.contains { if case let .hostNotice(text?) = $0 { return text.contains("화면 기록") } else { return false } }
+        }
+        rig.screen.setFailsToStart(false)
+        await rig.waitForPicture("권한을 준 뒤 화면", atMost: 6)
+        XCTAssertTrue(rig.messages.contains(.hostNotice(nil)), "화면이 나오면 안내를 지워야 합니다.")
+        await rig.tearDown()
+    }
 }

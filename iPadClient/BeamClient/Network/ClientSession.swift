@@ -35,6 +35,8 @@ public final class ClientSession: ObservableObject {
     }
     @Published public var clipboardNotice: String? = nil
     @Published public var securityAlertBanner: String? = nil
+    /// Why the Mac cannot send a picture right now.
+    @Published public private(set) var hostNotice: String? = nil
     @Published public private(set) var metalRendererError: String? = nil
 
     public let hudState = ClientHUDState()
@@ -364,6 +366,7 @@ public final class ClientSession: ObservableObject {
             inputRoutePolicy.reset()
             onResetLocalInputState?()
             audioPlayer.stop()
+            hostNotice = nil
         }
         switch status {
         case .idle, .failed: UIApplication.shared.isIdleTimerDisabled = false
@@ -396,6 +399,9 @@ public final class ClientSession: ObservableObject {
 
         case let .configSync(cfg, audioSR, audioCh):
             applyHostConfig(cfg, audioSampleRate: audioSR, audioChannels: audioCh)
+
+        case let .hostNotice(text):
+            hostNotice = text
 
         case let .inputCaptureResult(inputID, captured, frameID):
             metrics.onInputCaptureResult(inputID: inputID, captured: captured, frameID: frameID)

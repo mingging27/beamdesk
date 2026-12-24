@@ -105,6 +105,7 @@ public final class HostViewModel: ObservableObject {
     private let ciContext = CIContext()
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.beamdesk.host.pathmonitor", qos: .utility)
+    private var addressCheckTimer: Timer?
     private var bridgeDelegate: HostDelegateBridge?
     private var pairingCountdownTimer: Timer?
     private var approvalTimeoutTask: Task<Void, Never>?
@@ -186,6 +187,7 @@ public final class HostViewModel: ObservableObject {
 
     deinit {
         pathMonitor.cancel()
+        addressCheckTimer?.invalidate()
         pairingCountdownTimer?.invalidate()
         approvalTimeoutTask?.cancel()
     }
@@ -229,6 +231,9 @@ public final class HostViewModel: ObservableObject {
             if isServerRunning {
                 restartServerWithCurrentPolicy()
             }
+        } else if isServerRunning {
+            server?.updateBindAddresses(allowedBindAddresses)
+            renderPairingQR()
         }
 
         if let list = try? await ScreenCaptureEngine.availableDisplays() {
@@ -331,7 +336,7 @@ public final class HostViewModel: ObservableObject {
         powerAssertion.disable()
         Task { [weak self] in
             guard let self else { return }
-            await server.stop()
+            await server.stop(sayingGoodbye: "맥에서 BeamDesk 접속 허용을 껐습니다.")
             self.isServerRunning = false
             self.connectedClientName = nil
             self.connectedClientID = nil
@@ -354,7 +359,7 @@ public final class HostViewModel: ObservableObject {
         guard let server else { return }
         server.releaseAllInputsImmediately()
         _ = await GracefulShutdownCoordinator.run(timeoutSeconds: maxWaitSeconds) {
-            await server.stop()
+            await server.stop(sayingGoodbye: "맥에서 BeamDesk를 종료했습니다.")
         }
         self.isServerRunning = false
         self.connectedClientName = nil
@@ -399,20 +404,10 @@ public final class HostViewModel: ObservableObject {
                 self.appendLog("페어링 시작 실패 (서버 미시작): \(reason)", level: .error)
 
             case let .started(session):
-                let payload = PairingPayload(
-                    hostName: self.hostName,
-                    hostID: self.hostID,
-                    directHost: self.homeWiFiGuard.allowHomeWiFi ? self.cachedPreferredLANIP : "",
-                    tailscaleHost: self.cachedTailscaleIP,
-                    port: self.listenPort,
-                    pairingKey: session.keyBase64URL,
-                    expiresAtUnix: Int64(session.expiresAt.timeIntervalSince1970)
-                )
-                // NEVER log QR URI or key contents!
                 self.pairingNotice = nil
                 self.activePairing = session
                 self.pairingRemainingSeconds = Int(ceil(session.remainingSeconds(at: Date())))
-                self.qrCodeImage = self.renderQRCode(from: payload.toURI())
+                self.renderPairingQR()
                 self.appendLog("1회용 256비트 페어링 QR 생성됨 (유효 시간 2분)", level: .info)
 
                 self.pairingCountdownTimer?.invalidate()
@@ -423,6 +418,22 @@ public final class HostViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Draws the code with the addresses the Mac has now; the one-time key inside stays the same.
+    private func renderPairingQR() {
+        guard let activePairing else { return }
+        let payload = PairingPayload(
+            hostName: hostName,
+            hostID: hostID,
+            directHost: homeWiFiGuard.allowHomeWiFi ? cachedPreferredLANIP : "",
+            tailscaleHost: cachedTailscaleIP,
+            port: listenPort,
+            pairingKey: activePairing.keyBase64URL,
+            expiresAtUnix: Int64(activePairing.expiresAt.timeIntervalSince1970)
+        )
+        // NEVER log QR URI or key contents!
+        qrCodeImage = renderQRCode(from: payload.toURI())
     }
 
     public func cancelQRPairing(silent: Bool = false) {
@@ -507,6 +518,23 @@ public final class HostViewModel: ObservableObject {
             }
         }
         pathMonitor.start(queue: pathQueue)
+        addressCheckTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkAddresses() }
+        }
+    }
+
+    /// Tailscale can come and go without a network notification, the system can close a listener by itself, and the
+    /// Mac may just have woken up. Reading the addresses is cheap; the full refresh only follows when it is needed.
+    private func checkAddresses() {
+        guard isServerRunning else { return }
+        // Right after joining a Wi-Fi the router's MAC address is not known yet, so it may still not be the home one.
+        let mayNotBeHome = allowHomeWiFi && homeWiFiGuard.homeSignature?.gatewayMAC != nil
+            && currentWiFiSignature != nil && currentWiFiSignature?.gatewayMAC == nil
+        if NetworkDiscovery.localAddresses() != networkAddresses || mayNotBeHome {
+            refreshSystemInfo()
+        } else {
+            server?.updateBindAddresses(allowedBindAddresses)
+        }
     }
 
     // MARK: - Internal Delegate Handlers

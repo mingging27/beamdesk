@@ -72,6 +72,8 @@ public protocol HostTransportLayer: AnyObject, Sendable {
     var onLog: (@Sendable (String, BeamLogLevel) -> Void)? { get set }
 
     func start(port: UInt16, bindAddresses: [(ip: String, pathKind: TransportPathKind)]) throws
+    /// Serves exactly these addresses from now on, without touching connections on addresses that stay.
+    func updateBindAddresses(_ addresses: [(ip: String, pathKind: TransportPathKind)])
     func stop()
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?)
     func sendControl(_ packet: OuterPacket, to connectionID: ObjectIdentifier?, completion: (@Sendable () -> Void)?)

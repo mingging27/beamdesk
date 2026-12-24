@@ -19,6 +19,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
     private var _overlaps = 0
     private var _requests: [CaptureRequest] = []
     private var _failNextStart = false
+    private var failsToStart = false
     private var isStill = false
 
     let displays = [DisplayInfo(id: 1, name: "내장 디스플레이", width: 2560, height: 1664, scaleFactor: 2, isMain: true)]
@@ -30,6 +31,9 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
 
     /// Nothing on the screen changes, so no frames are captured.
     func setStill(_ still: Bool) { lock.withLock { isStill = still } }
+
+    /// As if screen recording permission were missing.
+    func setFailsToStart(_ fails: Bool) { lock.withLock { failsToStart = fails } }
 
     func failNextStart() { lock.withLock { _failNextStart = true } }
 
@@ -54,7 +58,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
         let fails = lock.withLock { () -> Bool in
             _requests.append(request)
             defer { _failNextStart = false }
-            return _failNextStart
+            return _failNextStart || failsToStart
         }
         if fails { throw Failure() }
         let fps = max(1, request.config.fps)

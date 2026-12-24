@@ -170,6 +170,25 @@ final class BeamCoreTests: XCTestCase {
         XCTAssertFalse(guardState.allowHomeWiFi)
     }
 
+    // MARK: - Following the Mac's own addresses
+
+    func testListenerChangesOnlyTouchAddressesThatDiffer() {
+        let wanted = [(ip: "100.90.1.2", pathKind: TransportPathKind.tailscale), (ip: "192.168.35.30", pathKind: .homeWiFi)]
+        let changes = HostBindPolicy.listenerChanges(open: ["192.168.35.27", "100.90.1.2"], wanted: wanted)
+        XCTAssertEqual(changes.toOpen.map(\.ip), ["192.168.35.30"])
+        XCTAssertEqual(changes.toClose, ["192.168.35.27"], "쓰던 Tailscale 수신은 그대로 두어야 합니다.")
+
+        let same = HostBindPolicy.listenerChanges(open: ["192.168.35.30", "100.90.1.2"], wanted: wanted)
+        XCTAssertTrue(same.toOpen.isEmpty && same.toClose.isEmpty)
+        XCTAssertEqual(HostBindPolicy.listenerChanges(open: [], wanted: wanted).toOpen.count, 2, "스스로 죽은 리스너는 다시 열어야 합니다.")
+    }
+
+    func testRetriesAfterAFailureStartAtOnceAndThenSlowDown() {
+        var backoff = RetryBackoff()
+        XCTAssertEqual((0..<6).map { backoff.nextDelay(at: Double($0)) }, [0, 1, 2, 4, 5, 5])
+        XCTAssertEqual(backoff.nextDelay(at: 5 + 31), 0, "한참 잘 돌다가 생긴 실패는 새로 셉니다.")
+    }
+
     // MARK: - UDP-Only Gate (No Video Before UDP Path Verified)
 
     func testHostStreamGateBlocksVideoUntilUDPVerified() {
