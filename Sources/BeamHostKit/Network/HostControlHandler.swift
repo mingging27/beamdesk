@@ -96,14 +96,11 @@ extension HostServer {
             mediaPipeline.updateClientLossReport(lossRate1s: lossRate, sampleCount1s: lossSampleCount1s)
 
         case let .connectionReport(report):
-            guard let connectionLog else { return }
-            let config = mediaPipeline.effectiveConfig.config
-            connectionLog.write(
+            connectionLog?.write(
                 report,
                 path: stateLock.withLock { telemetry.pathKind },
                 clientAddress: authCoordinator.currentActiveClientAddress,
-                fps: config.fps,
-                kbps: config.targetBitrateKbps
+                quality: mediaPipeline.qualityController
             )
 
         case let .clipboardUpdate(text, originID):

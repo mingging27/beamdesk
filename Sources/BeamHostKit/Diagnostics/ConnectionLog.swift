@@ -13,13 +13,16 @@ public final class ConnectionLog: @unchecked Sendable {
         /// What the Mac currently aims for.
         let fps: Int
         let kbps: Int
+        /// How often the quality went down since the iPad connected, by reason.
+        let qualityDrops: [String: Int]
         let report: ConnectionReport
 
-        public init(path: TransportPathKind, tailscaleRoute: String?, fps: Int, kbps: Int, report: ConnectionReport) {
+        public init(path: TransportPathKind, tailscaleRoute: String?, fps: Int, kbps: Int, qualityDrops: [String: Int] = [:], report: ConnectionReport) {
             self.path = path
             self.tailscaleRoute = tailscaleRoute
             self.fps = fps
             self.kbps = kbps
+            self.qualityDrops = qualityDrops
             self.report = report
         }
     }
@@ -44,10 +47,11 @@ public final class ConnectionLog: @unchecked Sendable {
     }
 
     /// - Parameter clientAddress: where Tailscale has to look for the iPad. It is not written down.
-    func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, fps: Int, kbps: Int) {
+    func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, quality: CodingQualityController) {
+        let (fps, kbps, drops) = (quality.currentFPS, quality.currentBitrateKbps, quality.dropsByReason)
         queue.async { [self] in
             let route = path == .tailscale ? clientAddress.flatMap(currentRoute) : nil
-            append(Entry(path: path, tailscaleRoute: route, fps: fps, kbps: kbps, report: report))
+            append(Entry(path: path, tailscaleRoute: route, fps: fps, kbps: kbps, qualityDrops: drops, report: report))
         }
     }
 

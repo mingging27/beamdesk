@@ -19,7 +19,7 @@ public struct CodingQualityDecision: Sendable, Equatable {
 /// `StreamLimits.codingMinLongEdge`. It comes back in reverse order within 30 seconds, but only up to what a full line
 /// carried (see `LineLimit`).
 public final class CodingQualityController: @unchecked Sendable {
-    private enum Trouble {
+    private enum Trouble: String {
         /// Pictures have to wait, and less gets through than the quality needs.
         case lineIsFull
         /// Even the quickest round trip of the last second took much longer than usual.
@@ -42,6 +42,7 @@ public final class CodingQualityController: @unchecked Sendable {
     private var level: QualityLevel
     private var lineLimit = LineLimit()
     private var isCongested = false
+    private var drops: [Trouble: Int] = [:]
     private var lineFullSince: TimeInterval?
     private var lossySince: TimeInterval?
     private var lastTroubleAt: TimeInterval = -.infinity
@@ -63,6 +64,10 @@ public final class CodingQualityController: @unchecked Sendable {
     public var fecEnabled: Bool { lock.withLock { level.fecEnabled } }
     public var fecGroupSize: Int { lock.withLock { level.fecGroupSize } }
     public var isCurrentlyCongested: Bool { lock.withLock { isCongested } }
+    /// How often the quality went down in this session, by reason. For the connection log.
+    public var dropsByReason: [String: Int] {
+        Dictionary(uniqueKeysWithValues: lock.withLock { drops }.map { ($0.key.rawValue, $0.value) })
+    }
 
     /// Returns a `StreamConfig` reflecting the quality controller's current FPS, bitrate, FEC, and resolution floor
     /// (used whenever the capture restarts so quality drops are preserved instead of resetting to original defaults).
@@ -83,6 +88,7 @@ public final class CodingQualityController: @unchecked Sendable {
         lock.withLock {
             setTopLevelLocked(config)
             isCongested = false
+            drops = [:]
             lastTroubleAt = -.infinity
             lastStepDownAt = -.infinity
             lastStepUpAt = -.infinity
@@ -143,6 +149,7 @@ public final class CodingQualityController: @unchecked Sendable {
                 if now - lastStepDownAt >= trouble?.reactionTime ?? 0.35 {
                     lastStepDownAt = now
                     level.stepDown(toward: allowedKbps)
+                    if let trouble { drops[trouble, default: 0] += 1 }
                 }
             } else if loss < 0.02, line.isBackToNormal, now - lastTroubleAt >= 2, now - lastStepUpAt >= 1 {
                 lastStepUpAt = now
