@@ -41,6 +41,7 @@ public enum InnerPayloadType: UInt8, Sendable {
     case latestFrameNotice = 0x37
     case linkPing = 0x38
     case linkPong = 0x39
+    case repairRequest = 0x3A
 }
 
 public struct OuterPacket: Sendable, Equatable {

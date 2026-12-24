@@ -38,16 +38,17 @@ public struct EncodedVideoFrame: Sendable, Equatable {
     }
 }
 
-/// One UDP piece of a frame: a 32-byte header (with a 16-bit `groupIndex` for large keyframes) and its payload.
+/// One UDP piece of a frame: a 31-byte header and its payload.
 public struct VideoShardPacket: Sendable, Equatable {
     public let frameID: UInt32
     public let timestampUs: UInt64
     public let codec: VideoCodec
     public let isKeyframe: Bool
     public let isParity: Bool
-    public let groupIndex: UInt16
-    public let shardIndexInGroup: UInt8
-    public let groupDataCount: UInt8
+    /// Of a data packet, its position in the frame. Of a parity packet, the group that it can repair.
+    public let index: UInt16
+    /// How many data packets share a parity packet. The last group of a frame may be smaller.
+    public let groupSize: UInt8
     public let totalDataShards: UInt16
     public let width: UInt16
     public let height: UInt16
@@ -55,7 +56,35 @@ public struct VideoShardPacket: Sendable, Equatable {
     public let encodeTimeUs: UInt32
     public let payload: Data
 
-    public static let headerSize = 32
+    public static let headerSize = 31
+
+    public init(
+        of frame: EncodedVideoFrame,
+        index: UInt16,
+        isParity: Bool,
+        groupSize: UInt8,
+        totalDataShards: UInt16,
+        payload: Data
+    ) {
+        frameID = frame.frameID
+        timestampUs = frame.timestampUs
+        codec = frame.codec
+        isKeyframe = frame.isKeyframe
+        self.isParity = isParity
+        self.index = index
+        self.groupSize = groupSize
+        self.totalDataShards = totalDataShards
+        width = frame.width
+        height = frame.height
+        ackedInputID = frame.ackedInputID
+        encodeTimeUs = frame.encodeTimeUs
+        self.payload = payload
+    }
+
+    /// The group that this packet belongs to.
+    public var group: Int {
+        isParity ? Int(index) : Int(index) / Int(groupSize)
+    }
 
     public func encodeInner() -> Data {
         var out = Data(capacity: Self.headerSize + payload.count)
@@ -67,9 +96,8 @@ public struct VideoShardPacket: Sendable, Equatable {
         if codec == .hevc { flags |= 1 << 1 }
         if isParity { flags |= 1 << 2 }
         out.append(flags)
-        out.appendBigEndian(groupIndex)
-        out.append(shardIndexInGroup)
-        out.append(groupDataCount)
+        out.appendBigEndian(index)
+        out.append(groupSize)
         out.appendBigEndian(totalDataShards)
         out.appendBigEndian(width)
         out.appendBigEndian(height)
@@ -80,41 +108,39 @@ public struct VideoShardPacket: Sendable, Equatable {
     }
 
     public static func decodeInner(_ data: Data) -> VideoShardPacket? {
-        guard data.count >= Self.headerSize else { return nil }
+        guard data.count >= headerSize else { return nil }
         let s = data.startIndex
         guard data[s] == InnerPayloadType.videoShard.rawValue,
               let frameID = data.readBigEndianUInt32(at: 1),
               let timestampUs = data.readBigEndianUInt64(at: 5),
-              let groupIndex = data.readBigEndianUInt16(at: 14),
-              let totalDataShards = data.readBigEndianUInt16(at: 18),
-              let width = data.readBigEndianUInt16(at: 20),
-              let height = data.readBigEndianUInt16(at: 22),
-              let ackedInputID = data.readBigEndianUInt32(at: 24),
-              let encodeTimeUs = data.readBigEndianUInt32(at: 28) else {
+              let index = data.readBigEndianUInt16(at: 14),
+              let totalDataShards = data.readBigEndianUInt16(at: 17),
+              let width = data.readBigEndianUInt16(at: 19),
+              let height = data.readBigEndianUInt16(at: 21),
+              let ackedInputID = data.readBigEndianUInt32(at: 23),
+              let encodeTimeUs = data.readBigEndianUInt32(at: 27) else {
             return nil
         }
         let flags = data[s + 13]
-        let isKeyframe = (flags & (1 << 0)) != 0
-        let codec: VideoCodec = (flags & (1 << 1)) != 0 ? .hevc : .h264
-        let isParity = (flags & (1 << 2)) != 0
-        let shardIndexInGroup = data[s + 16]
-        let groupDataCount = data[s + 17]
-        let payload = data.subdata(in: (s + Self.headerSize)..<data.endIndex)
+        let groupSize = data[s + 16]
+        guard groupSize > 0, index < totalDataShards else { return nil }
         return VideoShardPacket(
-            frameID: frameID,
-            timestampUs: timestampUs,
-            codec: codec,
-            isKeyframe: isKeyframe,
-            isParity: isParity,
-            groupIndex: groupIndex,
-            shardIndexInGroup: shardIndexInGroup,
-            groupDataCount: groupDataCount,
+            of: EncodedVideoFrame(
+                frameID: frameID,
+                timestampUs: timestampUs,
+                codec: (flags & (1 << 1)) != 0 ? .hevc : .h264,
+                isKeyframe: (flags & (1 << 0)) != 0,
+                width: width,
+                height: height,
+                ackedInputID: ackedInputID,
+                encodeTimeUs: encodeTimeUs,
+                payload: Data()
+            ),
+            index: index,
+            isParity: (flags & (1 << 2)) != 0,
+            groupSize: groupSize,
             totalDataShards: totalDataShards,
-            width: width,
-            height: height,
-            ackedInputID: ackedInputID,
-            encodeTimeUs: encodeTimeUs,
-            payload: payload
+            payload: data.subdata(in: (s + headerSize)..<data.endIndex)
         )
     }
 }

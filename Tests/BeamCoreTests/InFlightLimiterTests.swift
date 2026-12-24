@@ -11,7 +11,7 @@ final class InFlightLimiterTests: XCTestCase {
     /// and late ACKs from pre-reconfigure frames do not block new ACKs.
     func testMidSessionReconfigureAfter600FramesContinuesMonotonicallyWithoutStaleAckBlocking() {
         let frameSeq = MonotonicFrameSequence()
-        let reassembler = FrameReassembler(maxBufferedFrames: 20)
+        let reassembler = FrameReassembler()
         let clientAck = ClientAckAccumulator()
         let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20))
 

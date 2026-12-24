@@ -17,7 +17,7 @@ final class QualityControllerTests: XCTestCase {
     private func assertLargeKeyframeCompletesAt5Mbps(payloadBytes: Int) throws {
         let link = SimulatedNetworkLink(downlinkMbps: 5.0, uplinkMbps: 5.0, rttSeconds: 0.060, udpLossRate: 0.0)
         let (hostE2EE, clientE2EE) = try makeE2EEPair()
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
 
         let payload = Data((0..<payloadBytes).map { UInt8($0 & 0xFF) })
         let keyframe = EncodedVideoFrame(
@@ -81,7 +81,7 @@ final class QualityControllerTests: XCTestCase {
             let seq = MonotonicFrameSequence()
             let ptsAdjuster = MonotonicPTSAdjuster()
             let announcer = LatestFrameAnnouncer()
-            let reassembler = FrameReassembler(maxBufferedFrames: 24)
+            let reassembler = FrameReassembler()
 
             var lastStoredPTSUs: Int64 = 0
             var hostReceivedKeyframeRequestAt: TimeInterval? = nil
@@ -165,7 +165,7 @@ final class QualityControllerTests: XCTestCase {
                     case .latestFrameNotice:
                         let body = plain.subdata(in: 1..<plain.count)
                         let notice = try XCTUnwrap(LatestFrameNoticePacket.decodeBody(body))
-                        let res = reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: arrived.deliverAt)
+                        let res = reassembler.hostAnnounced(latestFrameID: notice.latestFrameID, now: arrived.deliverAt)
                         if res.shouldRequestKeyframe && (arrived.deliverAt - lastKeyframeReqSentAt) >= 0.25 {
                             lastKeyframeReqSentAt = arrived.deliverAt
                             let req = OuterPacket(type: .encryptedControl, payload: Data("REQKEY".utf8))
@@ -177,7 +177,7 @@ final class QualityControllerTests: XCTestCase {
                 }
 
                 // Client polls stalled partial frames every 100ms
-                let stalledRes = reassembler.pollStalledFrames(now: now)
+                let stalledRes = reassembler.poll(now: now)
                 if stalledRes.shouldRequestKeyframe && (now - lastKeyframeReqSentAt) >= 0.25 {
                     lastKeyframeReqSentAt = now
                     let req = OuterPacket(type: .encryptedControl, payload: Data("REQKEY".utf8))
@@ -208,7 +208,7 @@ final class QualityControllerTests: XCTestCase {
     // MARK: - 3. 10 Minutes Normal -> Total Loss Detected Within 1 Second
 
     func testTenMinutesNormalThenTotalLossDetectedWithin1Second() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
         let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 30), ackStallTimeoutSeconds: 0.8)
 
         // Simulate 10 minutes (600 seconds @ 60fps = 36,000 frames) of 0% loss!
@@ -236,10 +236,10 @@ final class QualityControllerTests: XCTestCase {
 
         // Sudden TOTAL LOSS starting right after 10 minutes (at t = 600.0s)!
         // Case A: Client detects via Host latestFrameNotice gap within 1s -> 1s sliding loss rate jumps cleanly
-        let noticeT1 = tenMinMark + 0.10
-        let noticeT2 = tenMinMark + 0.30
-        _ = reassembler.reconcileLatestHostFrame(hostLatestFrameID: 36_020, now: noticeT1)
-        let gapRes = reassembler.reconcileLatestHostFrame(hostLatestFrameID: 36_020, now: noticeT2)
+        // (all video is lost, the pongs still arrive every 0.1s)
+        _ = reassembler.hostAnnounced(latestFrameID: 36_020, now: tenMinMark + 0.10)
+        _ = reassembler.somethingElseArrived(now: tenMinMark + 0.20)
+        let gapRes = reassembler.hostAnnounced(latestFrameID: 36_020, now: tenMinMark + 0.30)
         XCTAssertTrue(gapRes.shouldRequestKeyframe, "10분 정상 후 전체 손실 시 1초 안에 키프레임 요청이 발생해야 합니다.")
         let lossAtPlus0_9s = reassembler.recentLossStats(now: tenMinMark + 0.90).lossRate
         XCTAssertGreaterThan(lossAtPlus0_9s, 0.20, "10분 정상 후 전체 손실이 1초 안에 최근 1초 손실률에 반영되어야 합니다 (실측: \(lossAtPlus0_9s)).")
@@ -296,7 +296,7 @@ final class QualityControllerTests: XCTestCase {
         let estimator = LinkEstimator(defaultInitialRTTMs: 50)
         let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator, ackStallTimeoutSeconds: 2.0)
         let qc = CodingQualityController(config: StreamConfig(targetBitrateKbps: 8_000), linkEstimator: estimator)
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
         let clientAck = ClientAckAccumulator()
         let seq = MonotonicFrameSequence()
 
@@ -571,7 +571,7 @@ final class QualityControllerTests: XCTestCase {
             let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
             let qc = CodingQualityController(linkEstimator: estimator)
             let sendQueue = OrderedVideoSendQueue()
-            let reassembler = FrameReassembler(maxBufferedFrames: 24)
+            let reassembler = FrameReassembler()
             let clientAck = ClientAckAccumulator()
             let seq = MonotonicFrameSequence()
 

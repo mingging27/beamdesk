@@ -61,7 +61,7 @@ public final class ClientSession: ObservableObject {
     private var networkWatcher: NetworkWatcher?
     private let clipboardSync = ClientClipboardSync()
     private let unlockPolicy = BiometricUnlockPolicy()
-    private nonisolated let streamReceiver = ClientStreamReceiver(maxBufferedFrames: 20)
+    private nonisolated let streamReceiver = ClientStreamReceiver()
     private nonisolated let audioPlayer = AudioDecoderPlayer()
     private nonisolated let metrics = LatencyMetricsTracker()
     private nonisolated let counters = ClientTelemetryCounters()
@@ -476,9 +476,7 @@ public final class ClientSession: ObservableObject {
         receiver.onLinkPong = { pong, now in
             let rttMs = conn.linkPongReceived(pong, at: now)
             metrics.updatePingPong(rttMs: rttMs, hostTimestampNs: pong.hostTimeUs * 1_000, clientReceiveAt: now)
-            receiver.updateMaxBufferedFrames(
-                forInFlightLimit: InFlightFrameController.computeInFlightLimit(baseRTTMs: rttMs, targetFPS: StreamLimits.maxFPS)
-            )
+            receiver.roundTripMeasured(rttMs / 1_000)
             counters.lock.withLock { counters.hostReportedInFlightFrames = Int(pong.inFlightFrames) }
         }
         receiver.onRequestKeyframe = { [weak self] in

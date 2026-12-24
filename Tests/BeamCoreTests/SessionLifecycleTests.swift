@@ -486,7 +486,7 @@ final class SessionLifecycleTests: XCTestCase {
 
     func testOtherBug1MacRestartResetsFrameIDTo1IgnoresStaleAck5000AndDisplaysFromFirstKeyframe() {
         // 1. Old session reached frame #5000 on iPad
-        let reassembler = FrameReassembler(maxBufferedFrames: 20)
+        let reassembler = FrameReassembler()
         let ackAccum = ClientAckAccumulator()
         let keyframeSched = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
         let metrics = LatencyMetricsTracker()

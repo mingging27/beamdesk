@@ -26,7 +26,7 @@ final class SendOrderTests: XCTestCase {
     func testOrderedVideoSendQueuePreventsPFrameOvertakingKeyframe() {
         let pipe = SimulatedPipe<VideoShardPacket>(bandwidthMbps: 10.0, oneWayLatencySeconds: 0.020)
         let sendQueue = OrderedVideoSendQueue()
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
 
         let keyframe = EncodedVideoFrame(frameID: 1, timestampUs: 1_000, codec: .hevc, isKeyframe: true, width: 2360, height: 1534, payload: Data(repeating: 0xAA, count: 150_000))
         let kShards = FrameChunker.chunk(frame: keyframe, fecEnabled: false)
@@ -90,7 +90,7 @@ final class SendOrderTests: XCTestCase {
             let flow = InFlightFrameController(targetFPS: 60, linkEstimator: estimator)
             let qc = CodingQualityController(linkEstimator: estimator)
             let sendQueue = OrderedVideoSendQueue()
-            let reassembler = FrameReassembler(maxBufferedFrames: 24)
+            let reassembler = FrameReassembler()
             let clientAck = ClientAckAccumulator()
             let seq = MonotonicFrameSequence()
 
@@ -178,7 +178,7 @@ final class SendOrderTests: XCTestCase {
                     let plain = try clientE2EE.decryptMedia(arrived.packet.payload)
                     let shard = try XCTUnwrap(VideoShardPacket.decodeInner(plain))
                     let res = reassembler.ingest(shard, now: arrived.deliverAt)
-                    if let maxAb = res.allAbandonedFrameIDs.max(),
+                    if let maxAb = res.abandonedFrameIDs.max(),
                        let ack = clientAck.markProcessed(frameID: maxAb, flags: [.abandoned]) {
                         let enc = try clientE2EE.encryptMedia(ack.encodeInner())
                         let outer = OuterPacket(type: .encryptedMedia, payload: enc)
@@ -374,7 +374,7 @@ final class SendOrderTests: XCTestCase {
 
     func testKeyframeRequestSchedulerRetriesEvery0_25sAndSuppressesWhileReceivingKeyframe() {
         let sched = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
 
         // Initial request at t = 1.00 succeeds
         XCTAssertTrue(sched.requestNow(now: 1.00))
@@ -392,9 +392,9 @@ final class SendOrderTests: XCTestCase {
         let kFrame = EncodedVideoFrame(frameID: 10, timestampUs: 10_000, codec: .hevc, isKeyframe: true, width: 2360, height: 1534, payload: Data(repeating: 0xAA, count: 4_000))
         let kShards = FrameChunker.chunk(frame: kFrame, fecEnabled: false)
         _ = reassembler.ingest(kShards[0], now: 1.60)
-        XCTAssertTrue(reassembler.isReceivingKeyframe(now: 1.65))
+        XCTAssertTrue(reassembler.isReceivingKeyframe)
         XCTAssertFalse(
-            sched.pollRetry(isAwaitingKeyframe: true, isReceivingKeyframe: reassembler.isReceivingKeyframe(now: 1.80), now: 1.80),
+            sched.pollRetry(isAwaitingKeyframe: true, isReceivingKeyframe: reassembler.isReceivingKeyframe, now: 1.80),
             "키프레임을 이미 받는 중이면 재요청하지 않아야 합니다."
         )
     }
@@ -487,7 +487,7 @@ final class SendOrderTests: XCTestCase {
     // MARK: - Whole-Link Stall Preserves Partial Frame; Other-Traffic Stall Expires After 0.16s
 
     func testWholeLinkRadioStallDoesNotDiscardInProgressPartialFrame() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
         let f1 = EncodedVideoFrame(frameID: 1, timestampUs: 1_000, codec: .hevc, isKeyframe: true, width: 2360, height: 1534, payload: Data(repeating: 0xEE, count: 2_000))
         let shards = FrameChunker.chunk(frame: f1, fecEnabled: false)
         XCTAssertEqual(shards.count, 2)
@@ -496,8 +496,8 @@ final class SendOrderTests: XCTestCase {
         _ = reassembler.ingest(shards[0], now: 1.000)
 
         // Whole hotspot link freezes for 0.8s (ZERO packets arrive at all during t = 1.00..1.80)
-        let pollRes = reassembler.pollStalledFrames(now: 1.500)
-        XCTAssertTrue(pollRes.droppedFrameIDs.isEmpty, "링크 전체가 멈춘 동안(다른 패킷도 안 올 때) 받던 프레임을 버리면 안 됩니다.")
+        let pollRes = reassembler.poll(now: 1.500)
+        XCTAssertTrue(pollRes.abandonedFrameIDs.isEmpty, "링크 전체가 멈춘 동안(다른 패킷도 안 올 때) 받던 프레임을 버리면 안 됩니다.")
 
         // Stall releases at t = 1.800 and Shard 1 arrives -> frame MUST still assemble!
         let finalRes = reassembler.ingest(shards[1], now: 1.800)
@@ -507,8 +507,9 @@ final class SendOrderTests: XCTestCase {
         let f2 = EncodedVideoFrame(frameID: 2, timestampUs: 2_000, codec: .hevc, isKeyframe: false, width: 2360, height: 1534, payload: Data(repeating: 0x11, count: 2_000))
         let f3 = EncodedVideoFrame(frameID: 3, timestampUs: 3_000, codec: .hevc, isKeyframe: false, width: 2360, height: 1534, payload: Data(repeating: 0x22, count: 2_000))
         _ = reassembler.ingest(FrameChunker.chunk(frame: f2, fecEnabled: false)[0], now: 2.000)
+        _ = reassembler.somethingElseArrived(now: 2.100)
         let f3Res = reassembler.ingest(FrameChunker.chunk(frame: f3, fecEnabled: false)[0], now: 2.200)
-        XCTAssertEqual(f3Res.droppedFrameIDs, [2], "다른 패킷은 오는데 특정 프레임만 0.16초 이상 진행이 없으면 만료해야 합니다.")
+        XCTAssertEqual(f3Res.abandonedFrameIDs, [2, 3], "다른 패킷은 오는데 특정 프레임만 0.16초 이상 진행이 없으면 만료해야 합니다. 3은 2를 참조합니다.")
     }
 
     // MARK: - Helpers

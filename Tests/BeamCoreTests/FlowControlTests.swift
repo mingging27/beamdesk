@@ -122,7 +122,7 @@ final class FlowControlTests: XCTestCase {
     // MARK: - 5. Abandoned Frames Advance Cumulative UDP ACK Without Stalling Sender
 
     func testAbandonedFramesAdvanceCumulativeUDPAccWithoutStalling() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 20)
+        let reassembler = FrameReassembler()
         let clientAck = ClientAckAccumulator()
         let hostFlow = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 10)) // limit = 3
 
@@ -138,21 +138,23 @@ final class FlowControlTests: XCTestCase {
         clientAck.noteFrameObserved(1)
         _ = reassembler.ingest(f1Shards[0], now: 1.020)
 
-        // Frame 2 arrives completely at t=1.040 -> Frame 1 is abandoned and reported in droppedFrameIDs!
+        // Frame 2 arrives completely at t=1.040 -> the rest of frame 1 is asked for, but the answer never comes.
         let f2 = EncodedVideoFrame(frameID: 2, timestampUs: 2000, codec: .hevc, isKeyframe: false, width: 2360, height: 1534, payload: Data(repeating: 0x22, count: 500))
         let f2Shards = FrameChunker.chunk(frame: f2, fecEnabled: false)
         clientAck.noteFrameObserved(2)
         let res2 = reassembler.ingest(f2Shards[0], now: 1.040)
-        XCTAssertEqual(res2.droppedFrameIDs, [1], "포기한 프레임 번호가 droppedFrameIDs로 반환되어야 합니다.")
+        XCTAssertEqual(res2.missing, [MissingShards(frameID: 1, dataIndexes: [1])])
+        let abandoned = [1.14, 1.24, 1.34].flatMap { reassembler.somethingElseArrived(now: $0).abandonedFrameIDs }
+        XCTAssertEqual(abandoned, [1, 2], "포기한 프레임과 그 프레임을 참조하는 프레임의 번호가 반환되어야 합니다.")
 
-        // Client sends cumulative UDP ACK for abandoned frame 1
-        let dropAck = clientAck.markProcessed(frameID: 1, flags: [.abandoned])
+        // Client sends cumulative UDP ACK for the abandoned frames
+        let dropAck = clientAck.markProcessed(frameID: 2, flags: [.abandoned])
         XCTAssertNotNil(dropAck)
-        let hostRes = hostFlow.onFrameAck(dropAck!, now: 1.050)
+        let hostRes = hostFlow.onFrameAck(dropAck!, now: 1.350)
         XCTAssertTrue(hostRes.accepted)
         XCTAssertNil(hostRes.measuredRTTMs, "포기된 프레임의 ACK는 RTT 샘플을 오염시키지 않아야 합니다.")
-        XCTAssertEqual(hostFlow.inFlightCount, 2, "포기된 프레임도 처리 완료로 회신되어 전송 한도가 열려야 합니다.")
-        XCTAssertEqual(hostFlow.onCaptureArrival(now: 1.051), .encodeImmediately)
+        XCTAssertEqual(hostFlow.inFlightCount, 1, "포기된 프레임도 처리 완료로 회신되어 전송 한도가 열려야 합니다.")
+        XCTAssertEqual(hostFlow.onCaptureArrival(now: 1.351), .encodeImmediately)
     }
 
     // MARK: - 6. ACK Blackout Low-Frequency Recovery Keyframes & Recovery
@@ -538,7 +540,7 @@ private final class SimulatedStreamingScenario {
             linkEstimator: estimator
         )
         self.orderedSendQueue = OrderedVideoSendQueue()
-        self.reassembler = FrameReassembler(maxBufferedFrames: 24)
+        self.reassembler = FrameReassembler()
         self.clientAck = ClientAckAccumulator()
         self.decodeGate = DecodeQueueGate<EncodedVideoFrame>(maxPendingFrames: 3)
         self.drawGate = CoalescingDrawGate<EncodedVideoFrame>()
@@ -679,7 +681,7 @@ private final class SimulatedStreamingScenario {
         }
         clientAck.noteFrameObserved(shard.frameID)
         let res = reassembler.ingest(shard, now: arrivalTime)
-        if let maxDropped = res.allAbandonedFrameIDs.max() {
+        if let maxDropped = res.abandonedFrameIDs.max() {
             sendClientAck(frameID: maxDropped, flags: [.abandoned], at: arrivalTime)
         }
         if let frame = res.completedFrame {
@@ -726,8 +728,6 @@ private final class SimulatedStreamingScenario {
             if dec.fpsChanged {
                 flowController.updateTargetFPS(dec.targetFPS)
             }
-            let lim = flowController.currentLimit(now: arrivalTime)
-            reassembler.updateMaxBufferedFrames(forInFlightLimit: lim)
 
             if res.shouldDrainPendingSlot,
                let pendingCap = pendingCapturedAt,

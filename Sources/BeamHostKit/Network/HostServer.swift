@@ -496,11 +496,9 @@ public final class HostServer: @unchecked Sendable {
                 injectAndTrack(tracked)
             }
 
-        case .frameAck:
+        case .frameAck, .repairRequest:
             guard streamGate.canSendVideoOverUDP else { return }
-            guard let ack = FrameAckPacket.decodeBody(body) else { return }
-            let result = mediaPipeline.handleFrameAck(ack)
-            if result.accepted {
+            if let result = mediaPipeline.handleFeedback(innerType, body: body), result.accepted {
                 stateLock.withLock {
                     self.telemetry.inFlightFrames = result.inFlightCount
                     if let rtt = result.measuredRTTMs {

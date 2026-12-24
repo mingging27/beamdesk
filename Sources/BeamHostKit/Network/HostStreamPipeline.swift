@@ -2,8 +2,8 @@ import Foundation
 import BeamCore
 
 /// Shared macOS video transmit, ACK, pacing, and quality-control pipeline used by BOTH `HostServer` and `BeamSelfCheck`.
-/// Owns: encoded frame -> FEC sharding -> E2EE media encryption -> single ordered UDP send queue ->
-/// cumulative UDP ACK processing -> unified `LinkEstimator` -> `CodingQualityController` ->
+/// Owns: encoded frame -> FEC sharding -> E2EE media encryption -> single ordered UDP send queue -> sending lost packets
+/// again -> cumulative UDP ACK processing -> unified `LinkEstimator` -> `CodingQualityController` ->
 /// static-screen latest-frame announcements, ACK-stall recovery, and progressive sharpening.
 public final class HostStreamPipeline: @unchecked Sendable {
     private let mediaSendQueue: DispatchQueue
@@ -18,6 +18,10 @@ public final class HostStreamPipeline: @unchecked Sendable {
 
     // Accessed exclusively on `mediaSendQueue`
     private var orderedSendTimer: DispatchSourceTimer?
+    private var sentFrames = SentFrameStore()
+
+    /// Short enough not to notice, and longer than most of the moments in which a radio link loses everything.
+    private static let parityDelay: DispatchTimeInterval = .milliseconds(18)
 
     // Protected by `stateLock`
     private var userConfig: StreamConfig
@@ -136,6 +140,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             orderedSendTimer?.cancel()
             orderedSendTimer = nil
             orderedSendQueue.reset()
+            sentFrames.removeAll()
         }
     }
 
@@ -162,32 +167,54 @@ public final class HostStreamPipeline: @unchecked Sendable {
                 fecEnabled: self.qualityController.fecEnabled,
                 fecGroupSize: frame.isKeyframe ? min(4, fecGroup) : fecGroup
             )
-            var prepared: [(packet: OuterPacket, sizeBytes: Int)] = []
-            prepared.reserveCapacity(shards.count)
-            var bytesSent = 0
+            self.sentFrames.add(shards)
+            var packets = Self.encrypt(shards, with: session)
+            guard !packets.isEmpty else { return }
+            let bytesSent = packets.reduce(0) { $0 + $1.sizeBytes }
 
-            for shard in shards {
-                let inner = shard.encodeInner()
-                guard let encrypted = try? session.encryptMedia(inner) else { continue }
-                let outer = OuterPacket(type: .encryptedMedia, payload: encrypted)
-                let size = outer.encodedSize
-                bytesSent += size
-                prepared.append((outer, size))
+            // The packets of a small frame leave together, so whatever hits one of them hits all. The parity packet takes
+            // its own chance a moment later.
+            if !frame.isKeyframe, let last = shards.last, last.isParity, last.group == 0 {
+                let parity = packets.removeLast().packet
+                self.mediaSendQueue.asyncAfter(deadline: .now() + Self.parityDelay) { [weak self] in
+                    guard let self, self.canTransmit?() ?? false else { return }
+                    self.sendEncryptedUDP?(parity)
+                }
             }
-            guard !prepared.isEmpty else { return }
 
-            let now = ProcessInfo.processInfo.systemUptime
             self.flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: bytesSent)
-
-            _ = self.orderedSendQueue.enqueueFrame(
-                frameID: frame.frameID,
-                isKeyframe: frame.isKeyframe,
-                packets: prepared,
-                bandwidthBytesPerSec: self.pacingBytesPerSec(now: now),
-                now: now
-            )
-            self.pumpOrderedSendQueueOnMediaQueue()
+            self.enqueueOnMediaQueue(packets, of: frame.frameID, isKeyframe: frame.isKeyframe)
             self.onTelemetrySample?(bytesSent, encodeMs, Int(frame.width), Int(frame.height))
+        }
+    }
+
+    private static func encrypt(_ shards: [VideoShardPacket], with session: E2EESession) -> [(packet: OuterPacket, sizeBytes: Int)] {
+        shards.compactMap { shard in
+            guard let encrypted = try? session.encryptMedia(shard.encodeInner()) else { return nil }
+            let packet = OuterPacket(type: .encryptedMedia, payload: encrypted)
+            return (packet, packet.encodedSize)
+        }
+    }
+
+    private func enqueueOnMediaQueue(_ packets: [(packet: OuterPacket, sizeBytes: Int)], of frameID: UInt32, isKeyframe: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        orderedSendQueue.enqueueFrame(
+            frameID: frameID,
+            isKeyframe: isKeyframe,
+            packets: packets,
+            bandwidthBytesPerSec: pacingBytesPerSec(now: now),
+            now: now
+        )
+        pumpOrderedSendQueueOnMediaQueue()
+    }
+
+    private func sendAgain(_ request: RepairRequest) {
+        mediaSendQueue.async { [weak self] in
+            guard let self, self.canTransmit?() ?? false, let session = self.sessionProvider?() else { return }
+            for missing in request.frames {
+                let packets = Self.encrypt(self.sentFrames.shards(for: missing), with: session)
+                if !packets.isEmpty { self.enqueueOnMediaQueue(packets, of: missing.frameID, isKeyframe: false) }
+            }
         }
     }
 
@@ -201,6 +228,25 @@ public final class HostStreamPipeline: @unchecked Sendable {
             guard let self, self.canTransmit?() ?? false,
                   let encrypted = try? self.sessionProvider?()?.encryptMedia(inner) else { return }
             self.sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
+        }
+    }
+
+    /// Handles what the iPad says about the video.
+    /// - Returns: the result, if it was an acknowledgement.
+    @discardableResult
+    public func handleFeedback(
+        _ type: InnerPayloadType,
+        body: Data,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> InFlightFrameController.AckResult? {
+        switch type {
+        case .frameAck:
+            return FrameAckPacket.decodeBody(body).map { handleFrameAck($0, now: now) }
+        case .repairRequest:
+            if let request = RepairRequest(body: body) { sendAgain(request) }
+            return nil
+        default:
+            return nil
         }
     }
 

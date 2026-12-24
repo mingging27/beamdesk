@@ -116,11 +116,14 @@ final class FakeViewer: @unchecked Sendable {
     private let acks = ClientAckAccumulator()
     private var _newestFrameCapturedAt: TimeInterval = 0
     private var _framesShown = 0
+    private var _keyframesShown = 0
     private var _pongs = 0
 
     /// When the Mac captured the newest frame that arrived complete.
     var newestFrameCapturedAt: TimeInterval { lock.withLock { _newestFrameCapturedAt } }
     var framesShown: Int { lock.withLock { _framesShown } }
+    var keyframesShown: Int { lock.withLock { _keyframesShown } }
+    var framesRepaired: Int { lock.withLock { reassembler.totalFramesRepaired } }
     var pongs: Int { lock.withLock { _pongs } }
 
     @MainActor
@@ -146,25 +149,32 @@ final class FakeViewer: @unchecked Sendable {
             if let nonce = UDPProbeCodec.decodeNonce(from: Data(plaintext.dropFirst())) { connection.udpProbeAnswered(nonce: nonce) }
         case .videoShard:
             guard let shard = VideoShardPacket.decodeInner(plaintext) else { return }
-            let result = lock.withLock { reassembler.ingest(shard, now: now) }
-            if let frame = result.completedFrame {
-                lock.withLock {
-                    _framesShown += 1
-                    _newestFrameCapturedAt = Double(frame.timestampUs) / 1_000_000
-                }
-                acknowledge(frame.frameID, on: connection)
-            } else if let dropped = result.allAbandonedFrameIDs.max() {
-                acknowledge(dropped, flags: .abandoned, on: connection)
-            }
-            if result.shouldRequestKeyframe {
-                onMainQueue { connection.send(.requestKeyframe) }
-            }
+            act(on: lock.withLock { reassembler.ingest(shard, now: now) }, for: connection)
         case .linkPong:
             guard let pong = LinkPong(body: plaintext.dropFirst()) else { return }
             _ = connection.linkPongReceived(pong, at: now)
             lock.withLock { _pongs += 1 }
+            act(on: lock.withLock { reassembler.somethingElseArrived(now: now) }, for: connection)
         default:
             break
+        }
+    }
+
+    private func act(on result: ReassemblyResult, for connection: ClientConnection) {
+        if let dropped = result.abandonedFrameIDs.last { acknowledge(dropped, flags: .abandoned, on: connection) }
+        if !result.missing.isEmpty {
+            connection.secureSession.sendEncryptedUDP(RepairRequest(frames: result.missing).encodeInner())
+        }
+        for frame in result.completed.map(\.frame) {
+            lock.withLock {
+                _framesShown += 1
+                if frame.isKeyframe { _keyframesShown += 1 }
+                _newestFrameCapturedAt = Double(frame.timestampUs) / 1_000_000
+            }
+            acknowledge(frame.frameID, on: connection)
+        }
+        if result.shouldRequestKeyframe {
+            onMainQueue { connection.send(.requestKeyframe) }
         }
     }
 

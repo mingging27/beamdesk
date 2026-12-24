@@ -19,11 +19,21 @@
 |---|---|---|
 | 1. 화면 캡처·진입 제어 | NV12 프레임 캡처, 전송 한도 초과 시 인코딩 전 `pendingSlot` 1장 덮어쓰기, 정지 선명화·드롭 재시도 예약 | [ScreenCaptureEngine.swift](Sources/BeamHostKit/Capture/ScreenCaptureEngine.swift), [StaticScreenSharpener.swift](Sources/BeamCore/Transport/Sending/StaticScreenSharpener.swift), [DroppedFrameRetryController.swift](Sources/BeamCore/Transport/Sending/DroppedFrameRetryController.swift) |
 | 2. 하드웨어 인코딩 | 직렬 `encodeQueue`에서 HEVC 인코딩(옵션 C: `Speed=true`, `delay=1`, `DataRateLimits`), 출력 순서 번호 부여 | [VideoEncoder.swift](Sources/BeamMedia/VideoEncoder.swift), [EncoderOutputSequencer.swift](Sources/BeamCore/Transport/Sending/EncoderOutputSequencer.swift) |
-| 3. 분할·FEC·순서 보장 송신 | MTU 조각 분할 + XOR-FEC 패리티 생성, 키프레임 페이싱 및 앞 프레임 완료 전 다음 프레임 차단 | [HostStreamPipeline.swift](Sources/BeamHostKit/Network/HostStreamPipeline.swift), [FrameChunker.swift](Sources/BeamCore/Transport/Sending/FrameChunker.swift), [OrderedVideoSendQueue.swift](Sources/BeamCore/Transport/Sending/OrderedVideoSendQueue.swift) |
+| 3. 분할·FEC·순서 보장 송신 | MTU 조각 분할 + XOR-FEC 패리티 생성, 키프레임 페이싱 및 앞 프레임 완료 전 다음 프레임 차단, 최근에 보낸 조각을 보관했다가 요청받으면 다시 보냄 | [HostStreamPipeline.swift](Sources/BeamHostKit/Network/HostStreamPipeline.swift), [FrameChunker.swift](Sources/BeamCore/Transport/Sending/FrameChunker.swift), [OrderedVideoSendQueue.swift](Sources/BeamCore/Transport/Sending/OrderedVideoSendQueue.swift), [SentFrameStore.swift](Sources/BeamCore/Transport/Sending/SentFrameStore.swift) |
 | 4. 암호화·UDP 전송 | AES-256-GCM 암호화(리플레이 방지 창 2048), 검증된 UDP 피어로만 전송 | [E2EECrypto.swift](Sources/BeamCore/Crypto/E2EECrypto.swift), [DirectHostTransport.swift](Sources/BeamHostKit/Network/DirectHostTransport.swift) |
-| 5. UDP 수신·재조립 | 복호화, 조각 재조립·XOR-FEC 복구, 참조 손실 시 키프레임 대기, 최신 프레임 알림 비교 및 재요청 | [DirectClientTransport.swift](iPadClient/BeamClient/Network/DirectClientTransport.swift), [ClientStreamReceiver.swift](Sources/BeamMedia/ClientStreamReceiver.swift), [FrameReassembler.swift](Sources/BeamCore/Transport/Receiving/FrameReassembler.swift) |
-| 6. 디코딩·Metal 렌더링 | 디코딩 대기열 상한(>3장 비움) 관리, `VideoToolbox` 디코딩, 최대 1개 대기 최신 프레임 Metal 출력(GPU 완료 시까지 텍스처 유지) | [DecodeQueueGate.swift](Sources/BeamCore/Transport/Receiving/DecodeQueueGate.swift), [VideoDecoder.swift](Sources/BeamMedia/VideoDecoder.swift), [CoalescingDrawGate.swift](Sources/BeamCore/Transport/Receiving/CoalescingDrawGate.swift), [MetalVideoView.swift](iPadClient/BeamClient/Media/MetalVideoView.swift) |
+| 5. UDP 수신·재조립 | 복호화, 순서대로 재조립, 빠진 조각 복구(아래 "빠진 조각을 되찾는 순서") | [DirectClientTransport.swift](iPadClient/BeamClient/Network/DirectClientTransport.swift), [ClientStreamReceiver.swift](Sources/BeamMedia/ClientStreamReceiver.swift), [FrameReassembler.swift](Sources/BeamCore/Transport/Receiving/FrameReassembler.swift) |
+| 6. 디코딩·Metal 렌더링 | 도착한 프레임은 모두 순서대로 `VideoToolbox`로 디코딩하고, 화면에는 가장 새것만 Metal로 출력(GPU 완료 시까지 텍스처 유지) | [DecodeQueueGate.swift](Sources/BeamCore/Transport/Receiving/DecodeQueueGate.swift), [VideoDecoder.swift](Sources/BeamMedia/VideoDecoder.swift), [CoalescingDrawGate.swift](Sources/BeamCore/Transport/Receiving/CoalescingDrawGate.swift), [MetalVideoView.swift](iPadClient/BeamClient/Media/MetalVideoView.swift) |
 | 7. 누적 회신·흐름/화질 피드백 | iPad가 처리 완료 최신 프레임 번호를 프레임마다+0.1초 주기로 UDP 회신 → 맥 `LinkEstimator` 갱신 → 전송 한도·화질 조절 | [ClientAckAccumulator.swift](Sources/BeamCore/Transport/Receiving/ClientAckAccumulator.swift), [LinkEstimator.swift](Sources/BeamCore/Transport/LinkEstimator.swift), [InFlightFrameController.swift](Sources/BeamCore/Transport/Sending/InFlightFrameController.swift), [CodingQualityController.swift](Sources/BeamCore/Transport/Sending/CodingQualityController.swift) |
+
+### 빠진 조각을 되찾는 순서
+
+P-프레임은 바로 앞 프레임을 참조하므로, 한 장이 빠지면 그 뒤로는 디코딩할 수 없다. 그래서 뒤 프레임은 잠시 기다리게 하고, 빠른 방법부터 차례로 쓴다.
+
+1. **패리티** — 묶음마다 조각 하나까지는 바로 복구한다. 조각이 몇 개뿐인 작은 프레임(타자 칠 때)은 한꺼번에 나가서 한꺼번에 사라지기 쉬우므로, 패리티만 18ms 늦게 보낸다.
+2. **재요청** — iPad가 `RepairRequest`로 빠진 조각을 짚어 주면 맥이 `SentFrameStore`에서 꺼내 다시 보낸다. 왕복 한 번(핫스팟에서 0.05~0.12초)이면 끝나고 화질도 그대로다. 마지막 프레임이 빠진 것은 `LatestFrameNoticePacket`을 받고 안다.
+3. **키프레임** — 두 번 물어도 안 오면 새로 받는다. 0.4초쯤 걸리고 잠깐 흐려진다.
+
+핫스팟이 잠시 멈춰 아무것도 안 오는 동안은 늦는 것이지 빠진 것이 아니므로 시간을 세지 않는다(`FrameReassembler.clock`).
 
 ---
 
@@ -50,7 +60,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 | 화질이 너무 빨리 떨어지거나 회복이 느림 | [CodingQualityController.swift](Sources/BeamCore/Transport/Sending/CodingQualityController.swift) |
 | 영상 지연 누적, 전송 중 프레임·바이트 한도, RTT/멈춤 판정 | [InFlightFrameController.swift](Sources/BeamCore/Transport/Sending/InFlightFrameController.swift), [LinkEstimator.swift](Sources/BeamCore/Transport/LinkEstimator.swift) |
 | 키프레임 전송 중 앞지르기, 조각 분할·페이싱 | [OrderedVideoSendQueue.swift](Sources/BeamCore/Transport/Sending/OrderedVideoSendQueue.swift), [HostStreamPipeline.swift](Sources/BeamHostKit/Network/HostStreamPipeline.swift), [PacketPacer.swift](Sources/BeamCore/Transport/Sending/PacketPacer.swift) |
-| 패킷 손실 복구, 정지 화면 누락, 키프레임 재요청 | [FrameReassembler.swift](Sources/BeamCore/Transport/Receiving/FrameReassembler.swift), [LatestFrameAnnouncer.swift](Sources/BeamCore/Transport/Sending/LatestFrameAnnouncer.swift), [KeyframeRequestScheduler.swift](Sources/BeamCore/Transport/Receiving/KeyframeRequestScheduler.swift) |
+| 패킷 손실 복구, 정지 화면 누락, 키프레임 재요청 | [FrameReassembler.swift](Sources/BeamCore/Transport/Receiving/FrameReassembler.swift), [RepairRequest.swift](Sources/BeamCore/Transport/Packets/RepairRequest.swift), [SentFrameStore.swift](Sources/BeamCore/Transport/Sending/SentFrameStore.swift), [LatestFrameAnnouncer.swift](Sources/BeamCore/Transport/Sending/LatestFrameAnnouncer.swift), [KeyframeRequestScheduler.swift](Sources/BeamCore/Transport/Receiving/KeyframeRequestScheduler.swift) |
 | 정지 화면 선명화, 커서 깜빡임 판정, 드롭 프레임 재인코딩 | [StaticScreenSharpener.swift](Sources/BeamCore/Transport/Sending/StaticScreenSharpener.swift), [DroppedFrameRetryController.swift](Sources/BeamCore/Transport/Sending/DroppedFrameRetryController.swift), [ScreenCaptureEngine.swift](Sources/BeamHostKit/Capture/ScreenCaptureEngine.swift) |
 | 인코더 속도·화질·비트레이트 상한, 디코더 오류 복구 | [VideoEncoder.swift](Sources/BeamMedia/VideoEncoder.swift), [VideoDecoder.swift](Sources/BeamMedia/VideoDecoder.swift), [ClientStreamReceiver.swift](Sources/BeamMedia/ClientStreamReceiver.swift) |
 | FPS·비트레이트·해상도·타임아웃 공통 상수 | [StreamLimits.swift](Sources/BeamCore/Protocol/StreamLimits.swift) |
@@ -75,8 +85,8 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
    - 전송 한도를 넘으면 인코딩 *전* 단계에서 `pendingSlot`에 최신 원본 1장만 덮어쓰고, 회신이 돌아오면 그 1장을 인코딩해 보낸다.
 
 2. **영상 프레임의 전송 순서를 바꾸지 않는다**
-   - 큰 키프레임 조각을 페이싱으로 나눠 보내는 도중 다음 P-프레임이 먼저 나가면, iPad가 P-프레임을 먼저 완성하면서 수신 중이던 키프레임을 폐기해 화면이 멈춘다.
-   - 모든 영상 조각은 `OrderedVideoSendQueue` 단일 대기열을 통과해 앞 프레임의 마지막 조각이 나간 뒤에만 다음 프레임을 보낸다. 키프레임 송신 중 새 화면은 대기 칸에 덮어쓴다(회신·최신 프레임 알림은 예외).
+   - iPad는 뒤 프레임의 조각이 오면 앞 프레임은 다 나갔다고 보고, 아직 없는 조각을 빠진 것으로 여겨 다시 달라고 한다. 순서가 섞이면 멀쩡한 조각까지 다시 보내게 된다.
+   - 모든 영상 조각은 `OrderedVideoSendQueue` 단일 대기열을 통과해 앞 프레임의 마지막 조각이 나간 뒤에만 다음 프레임을 보낸다. 키프레임 송신 중 새 화면은 대기 칸에 덮어쓴다(최신 프레임 알림과 작은 프레임의 늦은 패리티는 예외).
 
 3. **VideoToolbox 함수는 잠금(lock)을 잡고 부르지 않는다**
    - `VTSessionSetProperty`, `VTCompressionSessionEncodeFrame`, `VTCompressionSessionInvalidate`를 락 내부에서 호출하면, 내부 인코딩 완료 콜백이 같은 락을 기다리며 교착(deadlock)될 수 있다.

@@ -24,6 +24,7 @@ final class LoopbackNetwork: @unchecked Sendable {
     private var stalledUntil: TimeInterval = 0
     private var isCut = false
     private var isUplinkCut = false
+    private var downlinkPacketsToLose = 0
     private var reachable: [String: TransportPathKind] = [:]
     private var refusing: Set<String> = []
 
@@ -59,6 +60,9 @@ final class LoopbackNetwork: @unchecked Sendable {
     /// The Mac hears nothing from the iPad, but not the other way round.
     func setUplinkCut(_ cut: Bool) { lock.withLock { isUplinkCut = cut } }
 
+    /// The next UDP packets to the iPad disappear.
+    func loseDownlink(packets: Int) { lock.withLock { downlinkPacketsToLose = packets } }
+
     /// Existing connections never deliver anything again, and nobody is told.
     func dropConnections() {
         client.forgetConnections()
@@ -78,6 +82,10 @@ final class LoopbackNetwork: @unchecked Sendable {
     func send(_ lane: Lane, _ deliver: @escaping () -> Void) {
         lock.withLock {
             guard !isCut, !(isUplinkCut && (lane == .tcpUp || lane == .udpUp)) else { return }
+            if lane == .udpDown, downlinkPacketsToLose > 0 {
+                downlinkPacketsToLose -= 1
+                return
+            }
             lanes[lane.rawValue].append(InFlight(dueAt: Self.now + delay, deliver: deliver))
         }
     }

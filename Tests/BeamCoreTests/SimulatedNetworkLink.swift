@@ -245,6 +245,10 @@ public final class FakeClientTransport: ClientTransportLayer, @unchecked Sendabl
     }
 }
 
+extension ReassemblyResult {
+    var completedFrame: EncodedVideoFrame? { completed.last?.frame }
+}
+
 extension LinkEstimator {
     /// Records an acknowledgement that arrives at `now`, `rttMs` after its frame was sent.
     func recordAck(rttMs: Double, bytesPerSec: Double? = nil, now: TimeInterval) {

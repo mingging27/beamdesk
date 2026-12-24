@@ -14,10 +14,9 @@ final class LossRecoveryTests: XCTestCase {
         XCTAssertFalse(window.accept(200), "중복 패킷은 여전히 차단해야 합니다.")
     }
 
-    /// groupIndex is currently UInt8 -> 300KB keyframe with fecGroupSize=2 overflows UInt8 (> 255 groups)
-    /// and protocolVersion must be bumped above 2.
+    /// A 300 KB keyframe has more than 255 packets.
     func testProtocolVersionBumpedAndLarge300KBKeyframeGroupIndexDoesNotOverflow() {
-        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 3, "3단계 와이어 변경(groupIndex UInt16 등)으로 프로토콜 버전을 올려야 합니다.")
+        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 3, "3단계 와이어 변경(조각 번호 UInt16 등)으로 프로토콜 버전을 올려야 합니다.")
         let frame = EncodedVideoFrame(
             frameID: 1,
             timestampUs: 1000,
@@ -28,16 +27,16 @@ final class LossRecoveryTests: XCTestCase {
             payload: Data(repeating: 0xCC, count: 300_000)
         )
         let shards = FrameChunker.chunk(frame: frame, fecEnabled: true, fecGroupSize: 2)
-        // 300,000 / 1072 = 280 data shards -> 140 groups; with 600KB or groupSize=1 it would wrap UInt8.
-        // Verify groupIndex type is UInt16 (bitWidth == 16)
-        let first = shards[0]
-        XCTAssertEqual(MemoryLayout.size(ofValue: first.groupIndex), 2, "groupIndex는 UInt16(2바이트)이어야 합니다.")
+        let arrived = shards.compactMap { VideoShardPacket.decodeInner($0.encodeInner()) }
+        XCTAssertEqual(arrived, shards)
+        XCTAssertEqual(arrived.filter { !$0.isParity }.map(\.index), Array(0..<280), "조각 번호가 255를 넘어도 그대로 전해져야 합니다.")
+        XCTAssertEqual(arrived.filter(\.isParity).map(\.group), Array(0..<140))
     }
 
     /// At 5 Mbps (625 KB/s) with 0% loss, a 150 KB keyframe takes ~240ms to arrive.
     /// Current 0.12s limit from `createdAt` drops it mid-transfer even though shards arrive steadily every ~1.8ms!
     func test150KBKeyframeAt5MbpsZeroLossMustAssembleWithout0_12sTimeoutDrop() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
         let keyframe = EncodedVideoFrame(
             frameID: 1,
             timestampUs: 1_000_000,
@@ -64,7 +63,7 @@ final class LossRecoveryTests: XCTestCase {
 
     /// After losing a reference frame (frame #2 lost), subsequent P-frame #3 MUST NOT be emitted for decoding!
     func testMissingReferenceFrameBlocksSubsequentPFramesUntilKeyframe() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
 
         // Frame 1 (Keyframe) completes cleanly
         let f1 = EncodedVideoFrame(frameID: 1, timestampUs: 1000, codec: .hevc, isKeyframe: true, width: 2360, height: 1534, payload: Data(repeating: 0x11, count: 600))
@@ -75,14 +74,19 @@ final class LossRecoveryTests: XCTestCase {
         // Frame 3 (P-frame) arrives at t=1.033 -> references missing Frame 2!
         let f3 = EncodedVideoFrame(frameID: 3, timestampUs: 3000, codec: .hevc, isKeyframe: false, width: 2360, height: 1534, payload: Data(repeating: 0x33, count: 600))
         let r3 = reassembler.ingest(FrameChunker.chunk(frame: f3, fecEnabled: false)[0], now: 1.033)
-        XCTAssertNil(r3.completedFrame, "참조 프레임(2)을 잃었으면 키프레임이 올 때까지 후속 P-프레임(3)을 디코딩으로 넘기면 안 됩니다.")
-        XCTAssertTrue(r3.shouldRequestKeyframe, "참조 프레임 유실 시 키프레임을 요청해야 합니다.")
+        XCTAssertNil(r3.completedFrame, "참조 프레임(2)을 잃었으면 후속 P-프레임(3)을 디코딩으로 넘기면 안 됩니다.")
+        XCTAssertEqual(r3.missing, [MissingShards(frameID: 2)], "참조 프레임 유실 시 먼저 다시 보내 달라고 해야 합니다.")
+
+        // It does not come, although other packets do.
+        let later = [1.13, 1.23, 1.33].map { reassembler.somethingElseArrived(now: $0) }
+        XCTAssertTrue(later.allSatisfy { $0.completed.isEmpty })
+        XCTAssertTrue(later.contains(where: \.shouldRequestKeyframe), "다시 받지 못하면 키프레임을 요청해야 합니다.")
     }
 
     /// After 10 minutes (36,000 frames) of 0% loss, losing 10 frames in 1 second
     /// MUST report high recent loss rate (~100%), NOT lifetime 10/36010 ≈ 0.027%!
     func testLossRateUsesRecent1SecondWindowNotLifetimeCumulative() {
-        let reassembler = FrameReassembler(maxBufferedFrames: 24)
+        let reassembler = FrameReassembler()
 
         // 10 minutes @ 60fps = 36,000 clean frames (simulate fast with 600 frames over 10s, same bug applies!)
         for fid: UInt32 in 1...600 {

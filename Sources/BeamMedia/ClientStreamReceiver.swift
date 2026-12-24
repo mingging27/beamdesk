@@ -3,11 +3,11 @@ import CoreVideo
 import BeamCore
 
 /// Shared client-side encrypted UDP media receiver used by BOTH the iPad app and `BeamSelfCheck`.
-/// Owns the full hot path: E2EE media decryption -> frame reassembly (FEC) -> bounded VideoToolbox decode ->
-/// cumulative UDP frame ACKs -> throttled & retried keyframe requests.
+/// Owns the full hot path: E2EE media decryption -> frame reassembly -> VideoToolbox decode -> cumulative UDP frame
+/// ACKs, repair requests for lost packets and, when those do not help, keyframe requests.
 public final class ClientStreamReceiver: @unchecked Sendable {
     private let lock = NSLock()
-    private let reassembler: FrameReassembler
+    private let reassembler = FrameReassembler()
     private let ackAccumulator = ClientAckAccumulator()
     private let keyframeScheduler: KeyframeRequestScheduler
     public let videoDecoder = VideoDecoder()
@@ -22,8 +22,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     public var onLinkPong: (@Sendable (LinkPong, TimeInterval) -> Void)?
     public var onPacketArrival: (@Sendable (TimeInterval) -> Void)?
 
-    public init(maxBufferedFrames: Int = 20, keyframeMinIntervalSeconds: TimeInterval = 0.25) {
-        self.reassembler = FrameReassembler(maxBufferedFrames: maxBufferedFrames)
+    public init(keyframeMinIntervalSeconds: TimeInterval = 0.25) {
         self.keyframeScheduler = KeyframeRequestScheduler(minIntervalSeconds: keyframeMinIntervalSeconds)
         wireDecoderCallbacks()
     }
@@ -81,15 +80,13 @@ public final class ClientStreamReceiver: @unchecked Sendable {
 
         case .latestFrameNotice:
             guard let notice = LatestFrameNoticePacket.decodeBody(plaintext.dropFirst()) else { return }
-            act(
-                on: lock.withLock { reassembler.reconcileLatestHostFrame(hostLatestFrameID: notice.latestFrameID, now: now) },
-                now: now
-            )
+            act(on: lock.withLock { reassembler.hostAnnounced(latestFrameID: notice.latestFrameID, now: now) }, now: now)
 
         case .linkPong:
             if let pong = LinkPong(body: plaintext.dropFirst()) {
                 onLinkPong?(pong, now)
             }
+            act(on: lock.withLock { reassembler.somethingElseArrived(now: now) }, now: now)
 
         case .audioFrame:
             if let audioPkt = AudioFramePacket.decodeInner(plaintext) {
@@ -111,28 +108,25 @@ public final class ClientStreamReceiver: @unchecked Sendable {
         sendCumulativeUDPFrameAck(frameID: frameID, flags: [.superseded])
     }
 
-    /// Periodic 0.1s maintenance: re-sends latest cumulative ACK, abandons stalled partial frames, and retries keyframe requests.
+    /// Periodic 0.1s maintenance: re-sends latest cumulative ACK, gives up on frames that are lost for good, and retries
+    /// keyframe requests.
     public func pollPeriodicMaintenance(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        // 1. Re-send latest cumulative UDP ACK so a single lost ACK never triggers a 1s host stall
-        if let ack = ackAccumulator.latestAckForRetransmit() { send(ack) }
+        // Re-send latest cumulative UDP ACK so a single lost ACK never triggers a 1s host stall
+        if let ack = ackAccumulator.latestAckForRetransmit() { send(ack.encodeInner()) }
 
-        // 2. Abandon partial frames whose shards stopped arriving while other traffic continued
-        act(on: lock.withLock { reassembler.pollStalledFrames(now: now) }, now: now)
+        act(on: lock.withLock { reassembler.poll(now: now) }, now: now)
 
-        // 3. Retry keyframe request every 0.25s while awaiting a keyframe and none is actively arriving
-        let (awaitingReasm, receivingKey) = lock.withLock {
-            (reassembler.isAwaitingKeyframe, reassembler.isReceivingKeyframe(now: now))
-        }
+        // Retry keyframe request every 0.25s while awaiting a keyframe and none is actively arriving
+        let (awaitingReasm, receivingKey) = lock.withLock { (reassembler.isAwaitingKeyframe, reassembler.isReceivingKeyframe) }
         let awaitingAny = awaitingReasm || videoDecoder.isAwaitingKeyframe
         if keyframeScheduler.pollRetry(isAwaitingKeyframe: awaitingAny, isReceivingKeyframe: receivingKey, now: now) {
             onRequestKeyframe?()
         }
     }
 
-    public func updateMaxBufferedFrames(forInFlightLimit limit: Int) {
-        lock.withLock {
-            reassembler.updateMaxBufferedFrames(forInFlightLimit: limit)
-        }
+    /// Call with every measured round trip. It decides how long to wait for a packet that was asked for.
+    public func roundTripMeasured(_ seconds: TimeInterval) {
+        lock.withLock { reassembler.roundTrip += (seconds - reassembler.roundTrip) / 8 }
     }
 
     public func recentLossStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (lossRate: Double, sampleCount: Int) {
@@ -141,6 +135,10 @@ public final class ClientStreamReceiver: @unchecked Sendable {
 
     public var totalFECRecoveries: Int {
         lock.withLock { reassembler.totalFECRecoveries }
+    }
+
+    public var totalFramesRepaired: Int {
+        lock.withLock { reassembler.totalFramesRepaired }
     }
 
     public var totalFramesDropped: Int {
@@ -174,11 +172,12 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     // MARK: - Reacting to what the reassembler found
 
     private func act(on result: ReassemblyResult, now: TimeInterval) {
-        if let newestAbandoned = result.allAbandonedFrameIDs.max() {
+        if let newestAbandoned = result.abandonedFrameIDs.last {
             sendCumulativeUDPFrameAck(frameID: newestAbandoned, flags: [.abandoned])
         }
-        if let completedFrame = result.completedFrame {
-            videoDecoder.decode(completedFrame, reassemblyMs: result.reassemblyMs, completedAt: now)
+        if !result.missing.isEmpty { send(RepairRequest(frames: result.missing).encodeInner()) }
+        for completed in result.completed {
+            videoDecoder.decode(completed.frame, reassemblyMs: completed.reassemblyMs, completedAt: now)
         }
         if result.shouldRequestKeyframe {
             requestKeyframeThrottled(now: now)
@@ -186,11 +185,11 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     }
 
     private func sendCumulativeUDPFrameAck(frameID: UInt32, flags: FrameAckFlags) {
-        if let ack = ackAccumulator.markProcessed(frameID: frameID, flags: flags) { send(ack) }
+        if let ack = ackAccumulator.markProcessed(frameID: frameID, flags: flags) { send(ack.encodeInner()) }
     }
 
-    private func send(_ ack: FrameAckPacket) {
-        guard let encrypted = try? sessionProvider?()?.encryptMedia(ack.encodeInner()) else { return }
+    private func send(_ inner: Data) {
+        guard let encrypted = try? sessionProvider?()?.encryptMedia(inner) else { return }
         sendEncryptedUDP?(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 

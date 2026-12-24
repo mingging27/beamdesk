@@ -322,7 +322,7 @@ final class BeamCoreTests: XCTestCase {
         }
         XCTAssertEqual(completed?.completedFrame?.ackedInputID, 42)
         XCTAssertEqual(completed?.completedFrame?.encodeTimeUs, 4_250)
-        XCTAssertGreaterThan(completed?.reassemblyMs ?? 0, 0)
+        XCTAssertGreaterThan(completed?.completed.first?.reassemblyMs ?? 0, 0)
     }
 
     func testE2EEAndUDPProbeRoundtrip() throws {

@@ -1,387 +1,297 @@
 import Foundation
 
 public struct ReassemblyResult: Sendable {
-    public let completedFrame: EncodedVideoFrame?
-    public let shouldRequestKeyframe: Bool
-    public let reassemblyMs: Double
-    /// Frame IDs abandoned/expired due to missing shards or host-notice gap.
-    public let droppedFrameIDs: [UInt32]
-    /// Completed P-frame ID suppressed because a prior reference frame was lost (`awaitingKeyframe == true`).
-    public let suppressedFrameID: UInt32?
-
-    public var allAbandonedFrameIDs: [UInt32] {
-        droppedFrameIDs + (suppressedFrameID.map { [$0] } ?? [])
+    public struct Completed: Sendable {
+        public let frame: EncodedVideoFrame
+        /// From its first packet until it could be decoded.
+        public let reassemblyMs: Double
     }
 
-    init(
-        completedFrame: EncodedVideoFrame? = nil,
-        shouldRequestKeyframe: Bool = false,
-        reassemblyMs: Double = 0,
-        droppedFrameIDs: [UInt32] = [],
-        suppressedFrameID: UInt32? = nil
-    ) {
-        self.completedFrame = completedFrame
-        self.shouldRequestKeyframe = shouldRequestKeyframe
-        self.reassemblyMs = reassemblyMs
-        self.droppedFrameIDs = droppedFrameIDs
-        self.suppressedFrameID = suppressedFrameID
+    /// In the order in which they have to be decoded.
+    public internal(set) var completed: [Completed] = []
+    /// To be sent again by the Mac.
+    public internal(set) var missing: [MissingShards] = []
+    public internal(set) var shouldRequestKeyframe = false
+    /// Frames that will never be decoded, because they or a frame they refer to got lost for good.
+    public internal(set) var abandonedFrameIDs: [UInt32] = []
+}
+
+/// Puts frames together again and hands them on in order, because each one refers to the one before.
+///
+/// A single lost packet per group is replaced with the help of its parity packet. Whatever else is missing is asked for
+/// again, which takes one round trip, while newer frames wait. Only when that does not help either, everything up to
+/// the next keyframe is given up.
+public final class FrameReassembler {
+    /// Smoothed, in seconds. Decides how long the answer to a repair request may take.
+    public var roundTrip: TimeInterval = 0.05
+
+    public private(set) var totalFramesDropped = 0
+    public private(set) var totalFECRecoveries = 0
+    public private(set) var totalFramesRepaired = 0
+
+    private var frames: [UInt32: FrameBuffer] = [:]
+    /// The newest frame that was handed on or given up. Packets of older ones come too late.
+    private var newestFinished: UInt32?
+    /// The newest frame of which a packet arrived.
+    private var newestSeen: UInt32 = 0
+    /// The Mac has sent every packet of the frames up to this one.
+    private var newestAnnounced: UInt32 = 0
+    /// At the beginning, and when a frame is lost for good.
+    private var needsKeyframe = true
+    private var lastPacketAt: TimeInterval = 0
+    /// Hardly moves while nothing arrives at all. So the packets that a phone held back are late, but not lost.
+    private var clock: TimeInterval = 0
+    /// Of the last second.
+    private var outcomes: [(time: TimeInterval, wasLost: Bool)] = []
+
+    /// Pings alone make a packet arrive every 0.1 s.
+    private static let longestUsualSilence: TimeInterval = 0.1
+    /// Longer than the longest stall that was measured on a phone hotspot (1.4 s).
+    private static let longestWait: TimeInterval = 2.5
+    /// More frames than this are never on their way at once.
+    private static let longestGap: UInt32 = 64
+
+    public init() {}
+
+    public func reset() {
+        frames.removeAll()
+        newestFinished = nil
+        newestSeen = 0
+        newestAnnounced = 0
+        needsKeyframe = true
+        lastPacketAt = 0
+        outcomes.removeAll()
+    }
+
+    // MARK: - What arrives
+
+    public func ingest(_ shard: VideoShardPacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
+        advanceClock(to: now)
+        guard shard.frameID > newestFinished ?? 0 else { return ReassemblyResult() }
+        newestSeen = max(newestSeen, shard.frameID)
+        // Taken out while it changes, so that its packets are not copied.
+        var frame = frames.removeValue(forKey: shard.frameID) ?? newBuffer(for: shard.frameID, at: now)
+        if frame.add(shard, clock: clock) { totalFECRecoveries += 1 }
+        frames[shard.frameID] = frame
+        return takeStock(at: now)
+    }
+
+    /// The Mac says which frame it sent last. That reveals a loss which no later frame would show.
+    public func hostAnnounced(latestFrameID: UInt32, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
+        newestAnnounced = max(newestAnnounced, latestFrameID)
+        return somethingElseArrived(now: now)
+    }
+
+    /// Call for every other packet of the Mac.
+    public func somethingElseArrived(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
+        advanceClock(to: now)
+        return takeStock(at: now)
+    }
+
+    /// Call from time to time.
+    public func poll(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
+        takeStock(at: now)
+    }
+
+    /// The decoder could not use a frame, so it cannot use the ones after it either.
+    public func markAwaitingKeyframe() {
+        needsKeyframe = true
+    }
+
+    /// Nothing more can be shown until a keyframe arrives.
+    public var isAwaitingKeyframe: Bool { needsKeyframe && newestFinished != nil }
+
+    public var isReceivingKeyframe: Bool { frames.values.contains(where: \.isKeyframe) }
+
+    /// Share of the frames of the last second that did not arrive complete the first time, and how many there were.
+    public func recentLossStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (lossRate: Double, sampleCount: Int) {
+        outcomes.removeAll { $0.time < now - 1 }
+        guard !outcomes.isEmpty else { return (0, 0) }
+        return (Double(outcomes.filter(\.wasLost).count) / Double(outcomes.count), outcomes.count)
+    }
+
+    private func advanceClock(to now: TimeInterval) {
+        clock += min(max(0, now - lastPacketAt), Self.longestUsualSilence)
+        lastPacketAt = max(lastPacketAt, now)
+    }
+
+    private func newBuffer(for id: UInt32, at now: TimeInterval) -> FrameBuffer {
+        FrameBuffer(id: id, noticedAt: now, clock: clock)
+    }
+
+    // MARK: - Taking stock
+
+    private func takeStock(at now: TimeInterval) -> ReassemblyResult {
+        var result = ReassemblyResult()
+        if needsKeyframe { dropFramesBeforeKeyframe(&result, at: now) }
+        noticeMissingFrames(at: now)
+        handOnCompleteFrames(&result, at: now)
+        giveUpLostFrames(&result, at: now)
+        result.missing = askForMissingPackets()
+        return result
+    }
+
+    private var newestSent: UInt32 { max(newestSeen, newestAnnounced) }
+
+    /// Nothing refers to what came before a keyframe.
+    private func dropFramesBeforeKeyframe(_ result: inout ReassemblyResult, at now: TimeInterval) {
+        if let keyframe = frames.values.filter(\.isKeyframe).map(\.id).max() {
+            abandonFrames(upTo: keyframe - 1, &result, at: now)
+        } else if newestSent > newestFinished ?? 0 {
+            abandonFrames(upTo: newestSent, &result, at: now)
+            result.shouldRequestKeyframe = true
+        }
+    }
+
+    /// Makes an entry for every frame of which nothing arrived although newer ones were sent.
+    private func noticeMissingFrames(at now: TimeInterval) {
+        guard let oldest = needsKeyframe ? frames.keys.min() : newestFinished.map({ $0 + 1 }), oldest <= newestSent else { return }
+        for id in max(oldest, newestSent - min(newestSent, Self.longestGap))...newestSent where frames[id] == nil {
+            frames[id] = newBuffer(for: id, at: now)
+        }
+    }
+
+    private func handOnCompleteFrames(_ result: inout ReassemblyResult, at now: TimeInterval) {
+        while let id = nextToDecode, let frame = frames[id], let picture = frame.assembled() {
+            // Only a keyframe leaves something behind.
+            abandonFrames(upTo: id - 1, &result, at: now)
+            frames.removeValue(forKey: id)
+            newestFinished = id
+            needsKeyframe = false
+            if frame.wasAskedFor { totalFramesRepaired += 1 }
+            outcomes.append((now, wasLost: frame.wasAskedFor))
+            result.completed.append(.init(frame: picture, reassemblyMs: max(0, now - frame.noticedAt) * 1_000))
+        }
+    }
+
+    private var nextToDecode: UInt32? {
+        if !needsKeyframe, let next = newestFinished.map({ $0 + 1 }), frames[next]?.isComplete == true { return next }
+        return frames.values.filter { $0.isKeyframe && $0.isComplete }.map(\.id).max()
+    }
+
+    private func giveUpLostFrames(_ result: inout ReassemblyResult, at now: TimeInterval) {
+        // Long enough to ask twice.
+        let patience = max(StreamLimits.shardInactivityTimeoutSeconds, 2.5 * roundTrip + 0.03)
+        let lost = frames.values.filter {
+            !$0.isComplete && (clock - $0.lastProgressAt > patience || now - $0.noticedAt > Self.longestWait)
+        }
+        guard let newestLost = lost.map(\.id).max() else { return }
+        needsKeyframe = true
+        abandonFrames(upTo: newestLost, &result, at: now)
+        dropFramesBeforeKeyframe(&result, at: now)
+        if !isReceivingKeyframe { result.shouldRequestKeyframe = true }
+    }
+
+    private func abandonFrames(upTo newest: UInt32, _ result: inout ReassemblyResult, at now: TimeInterval) {
+        guard newest > newestFinished ?? 0 else { return }
+        for frame in frames.values where frame.id <= newest {
+            frames.removeValue(forKey: frame.id)
+            result.abandonedFrameIDs.append(frame.id)
+            if !frame.isComplete {
+                totalFramesDropped += 1
+                outcomes.append((now, wasLost: true))
+            }
+        }
+        result.abandonedFrameIDs.sort()
+        newestFinished = newest
+    }
+
+    private func askForMissingPackets() -> [MissingShards] {
+        let answerTakes = 1.25 * roundTrip + 0.01
+        return frames.keys.sorted().compactMap { id in
+            let wasSentCompletely = id < newestSeen || id <= newestAnnounced
+            return frames[id]?.askForMissing(everything: wasSentCompletely, clock: clock, repeatAfter: answerTakes)
+        }
     }
 }
 
-/// Low-latency frame reassembler with:
-/// - 0ms XOR-FEC single-loss recovery (`UInt16` group indices for 300KB+ keyframes)
-/// - Last-shard inactivity timeout (allows 150KB/300KB keyframes to complete at 5 Mbps with 0% loss)
-/// - Reference-loss P-frame suppression (keeps last clean image until a fresh keyframe arrives)
-/// - Recent 1-second sliding loss rate (detects total loss within 1s even after 10 minutes of clean frames)
-/// - Last-frame loss detection via host `LatestFrameNoticePacket` reconciliation + stalled-frame polling
-public final class FrameReassembler {
-    private struct GroupBuffer {
-        let expectedDataCount: Int
-        var dataShards: [UInt8: Data] = [:]
-        var parityShard: Data?
+/// What has arrived of one frame, which may be nothing.
+private struct FrameBuffer {
+    let id: UInt32
+    let noticedAt: TimeInterval
+    /// On the clock of the reassembler, like all other times here.
+    private(set) var lastProgressAt: TimeInterval
+    /// When each data packet was asked for last. `everything` stands for the whole frame.
+    private var askedAt: [Int: TimeInterval] = [:]
+    private static let everything = -1
 
-        var isComplete: Bool {
-            dataShards.count == expectedDataCount
+    /// Any packet of the frame, because each one describes it.
+    private var sample: VideoShardPacket?
+    private var data: [Data?] = []
+    private var parity: [Int: Data] = [:]
+    private var arrivedCount = 0
+    private var newestGroup = 0
+
+    init(id: UInt32, noticedAt: TimeInterval, clock: TimeInterval) {
+        self.id = id
+        self.noticedAt = noticedAt
+        lastProgressAt = clock
+    }
+
+    var isKeyframe: Bool { sample?.isKeyframe ?? false }
+    var isComplete: Bool { sample != nil && arrivedCount == data.count }
+    var wasAskedFor: Bool { !askedAt.isEmpty }
+
+    /// Returns true when a lost packet could be replaced with the help of this one.
+    mutating func add(_ shard: VideoShardPacket, clock: TimeInterval) -> Bool {
+        lastProgressAt = clock
+        if sample == nil {
+            sample = shard
+            data = Array(repeating: nil, count: Int(shard.totalDataShards))
         }
-
-        mutating func tryRecoverMissingShard() -> Bool {
-            guard !isComplete,
-                  dataShards.count == expectedDataCount - 1,
-                  let parity = parityShard,
-                  parity.count >= 2,
-                  let parityLenXOR = parity.readBigEndianUInt16(at: 0) else {
-                return false
-            }
-
-            guard let missing = (0..<UInt8(expectedDataCount)).first(where: { dataShards[$0] == nil }) else { return false }
-
-            var recoveredLength = parityLenXOR
-            for (_, shard) in dataShards {
-                recoveredLength ^= UInt16(shard.count)
-            }
-            let targetLen = Int(recoveredLength)
-            guard targetLen <= parity.count - 2 else { return false }
-
-            var recoveredBytes = [UInt8](repeating: 0, count: targetLen)
-            let pStart = parity.startIndex + 2
-            for b in 0..<targetLen {
-                recoveredBytes[b] = parity[pStart + b]
-            }
-            for (_, shard) in dataShards {
-                let limit = min(targetLen, shard.count)
-                shard.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-                    for b in 0..<limit {
-                        recoveredBytes[b] ^= base[b]
-                    }
-                }
-            }
-
-            dataShards[missing] = Data(recoveredBytes)
-            return true
-        }
-    }
-
-    private struct FrameBuffer {
-        let frameID: UInt32
-        let timestampUs: UInt64
-        let codec: VideoCodec
-        let isKeyframe: Bool
-        let totalDataShards: Int
-        let width: UInt16
-        let height: UInt16
-        let ackedInputID: UInt32
-        let encodeTimeUs: UInt32
-        let createdAt: TimeInterval
-        var lastShardReceivedAt: TimeInterval
-        var groups: [UInt16: GroupBuffer] = [:]
-
-        var receivedDataCount: Int {
-            groups.values.reduce(0) { $0 + $1.dataShards.count }
-        }
-
-        func assembleIfComplete() -> EncodedVideoFrame? {
-            guard receivedDataCount == totalDataShards else { return nil }
-            let sortedGroupKeys = groups.keys.sorted()
-            var assembled = Data()
-            for gKey in sortedGroupKeys {
-                guard let group = groups[gKey], group.isComplete else { return nil }
-                for idx in 0..<UInt8(group.expectedDataCount) {
-                    guard let shard = group.dataShards[idx] else { return nil }
-                    assembled.append(shard)
-                }
-            }
-            return EncodedVideoFrame(
-                frameID: frameID,
-                timestampUs: timestampUs,
-                codec: codec,
-                isKeyframe: isKeyframe,
-                width: width,
-                height: height,
-                ackedInputID: ackedInputID,
-                encodeTimeUs: encodeTimeUs,
-                payload: assembled
-            )
-        }
-    }
-
-    private var activeFrames: [UInt32: FrameBuffer] = [:]
-    private var lastCompletedFrameID: UInt32 = 0
-    private var hasCompletedAnyFrame = false
-    private var awaitingKeyframe: Bool = false
-
-    /// Scales with the sender's in-flight frame limit (up to 14 frames at 200ms/60fps + jitter margin).
-    private var maxBufferedFrames: Int
-    /// Inactivity timeout measured ONLY when OTHER packets are still arriving while this frame has no progress
-    /// (prevents discarding in-progress partial frames during whole-link cellular hotspot stalls).
-    private let maxShardInactivitySeconds = StreamLimits.shardInactivityTimeoutSeconds
-    /// Absolute age safety ceiling (above maximum 1.4s hotspot stall).
-    private let maxAbsoluteFrameAgeSeconds: TimeInterval = 2.5
-    /// Grace delay before declaring a missing host-announced latest frame lost.
-    private let missingFrameGraceSeconds = StreamLimits.shardInactivityTimeoutSeconds
-
-    // Recent 1-second sliding window of frame delivery outcomes
-    private var recentOutcomes: [(time: TimeInterval, dropped: Bool)] = []
-    private var lastClockTime: TimeInterval = 0
-    /// Most recent time ANY packet (video shard or LatestFrameNotice) arrived over UDP.
-    private var lastAnyPacketReceivedAt: TimeInterval = 0
-
-    // Tracks host's announced latest frame when we haven't completed it yet
-    private var pendingGapTargetFrameID: UInt32 = 0
-    private var pendingGapFirstSeenAt: TimeInterval? = nil
-
-    public private(set) var totalFramesDropped: Int = 0
-    public private(set) var totalFECRecoveries: Int = 0
-
-    public var isAwaitingKeyframe: Bool { awaitingKeyframe }
-
-    public init(maxBufferedFrames: Int = 20) {
-        self.maxBufferedFrames = max(4, maxBufferedFrames)
-    }
-
-    public func updateMaxBufferedFrames(forInFlightLimit limit: Int) {
-        self.maxBufferedFrames = max(16, limit + 4)
-    }
-
-    public func reset() {
-        activeFrames.removeAll()
-        lastCompletedFrameID = 0
-        hasCompletedAnyFrame = false
-        awaitingKeyframe = false
-        recentOutcomes.removeAll()
-        lastAnyPacketReceivedAt = 0
-        pendingGapTargetFrameID = 0
-        pendingGapFirstSeenAt = nil
-    }
-
-    /// True if a keyframe is currently being assembled and has received a shard recently.
-    public func isReceivingKeyframe(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        let activityRef = max(lastAnyPacketReceivedAt, now)
-        for buf in activeFrames.values where buf.isKeyframe {
-            // Either shards are actively arriving, or the whole link is paused (< maxAbsoluteFrameAgeSeconds)
-            if !isLeftBehind(buf) && (activityRef - buf.createdAt) <= maxAbsoluteFrameAgeSeconds {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Other packets kept arriving, but none for this frame. During a stall of the whole link this stays false.
-    private func isLeftBehind(_ frame: FrameBuffer) -> Bool {
-        lastAnyPacketReceivedAt - frame.lastShardReceivedAt > maxShardInactivitySeconds
-    }
-
-    /// Gives up on the partly received frames for which `isLost` holds, and returns their IDs in order.
-    private func abandonFrames(at now: TimeInterval, where isLost: (FrameBuffer) -> Bool) -> [UInt32] {
-        let lost = activeFrames.values.filter(isLost).map(\.frameID).sorted()
-        for id in lost {
-            activeFrames.removeValue(forKey: id)
-            countLostFrame(at: now)
-        }
-        return lost
-    }
-
-    /// Counts the frames of which nothing at all arrived, and returns their IDs. `known` were counted already.
-    private func countMissingFrames(in range: ClosedRange<UInt32>, except known: [UInt32], at now: TimeInterval) -> [UInt32] {
-        let missing = range.prefix(64).filter { !known.contains($0) }
-        for _ in missing { countLostFrame(at: now) }
-        return missing
-    }
-
-    private func countLostFrame(at now: TimeInterval) {
-        totalFramesDropped += 1
-        recordOutcome(dropped: true, at: now)
-    }
-
-    /// Forces reference-loss gating (e.g. after client decode error) so subsequent P-frames wait for a keyframe.
-    public func markAwaitingKeyframe() {
-        awaitingKeyframe = true
-    }
-
-    public func ingest(_ shard: VideoShardPacket, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
-        lastClockTime = max(lastClockTime, now)
-        lastAnyPacketReceivedAt = max(lastAnyPacketReceivedAt, now)
-
-        if hasCompletedAnyFrame && shard.frameID <= lastCompletedFrameID {
-            return ReassemblyResult()
-        }
-
-        var droppedIDs = abandonFrames(at: now) {
-            // The frame of this very shard is making progress right now.
-            (isLeftBehind($0) && $0.frameID != shard.frameID)
-                || now - $0.createdAt > maxAbsoluteFrameAgeSeconds
-                || shard.frameID > $0.frameID + UInt32(maxBufferedFrames)
-        }
-        if !droppedIDs.isEmpty {
-            awaitingKeyframe = true
-        }
-
-        // Remove from dictionary before mutating to avoid Copy-on-Write dictionary copies on every shard.
-        var frame = activeFrames.removeValue(forKey: shard.frameID) ?? FrameBuffer(
-            frameID: shard.frameID,
-            timestampUs: shard.timestampUs,
-            codec: shard.codec,
-            isKeyframe: shard.isKeyframe,
-            totalDataShards: Int(shard.totalDataShards),
-            width: shard.width,
-            height: shard.height,
-            ackedInputID: shard.ackedInputID,
-            encodeTimeUs: shard.encodeTimeUs,
-            createdAt: now,
-            lastShardReceivedAt: now
-        )
-        frame.lastShardReceivedAt = now
-
-        var group = frame.groups.removeValue(forKey: shard.groupIndex) ?? GroupBuffer(expectedDataCount: Int(shard.groupDataCount))
+        newestGroup = max(newestGroup, shard.group)
         if shard.isParity {
-            group.parityShard = shard.payload
-        } else {
-            group.dataShards[shard.shardIndexInGroup] = shard.payload
+            parity[shard.group] = shard.payload
+        } else if data.indices.contains(Int(shard.index)), data[Int(shard.index)] == nil {
+            data[Int(shard.index)] = shard.payload
+            arrivedCount += 1
         }
-
-        if group.tryRecoverMissingShard() {
-            totalFECRecoveries += 1
-        }
-        frame.groups[shard.groupIndex] = group
-
-        if let completed = frame.assembleIfComplete() {
-            let reassemblyMs = max(0, (now - frame.createdAt) * 1_000.0)
-
-            droppedIDs += abandonFrames(at: now) { $0.frameID < shard.frameID }
-            var isMissingAny = false
-            if hasCompletedAnyFrame && completed.frameID > lastCompletedFrameID + 1 {
-                let between = (lastCompletedFrameID + 1)...(completed.frameID - 1)
-                isMissingAny = !countMissingFrames(in: between, except: droppedIDs, at: now).isEmpty
-            }
-
-            lastCompletedFrameID = completed.frameID
-            hasCompletedAnyFrame = true
-            recordOutcome(dropped: false, at: now)
-
-            if completed.frameID >= pendingGapTargetFrameID {
-                pendingGapTargetFrameID = 0
-                pendingGapFirstSeenAt = nil
-            }
-
-            if completed.isKeyframe {
-                awaitingKeyframe = false
-            } else if awaitingKeyframe || isMissingAny || !droppedIDs.isEmpty {
-                // Reference frame was lost (or already waiting for keyframe):
-                // Suppress P-frame decoding and preserve the last clean displayed image until a keyframe arrives!
-                awaitingKeyframe = true
-                return ReassemblyResult(
-                    shouldRequestKeyframe: true,
-                    reassemblyMs: reassemblyMs,
-                    droppedFrameIDs: droppedIDs,
-                    suppressedFrameID: completed.frameID
-                )
-            }
-
-            return ReassemblyResult(completedFrame: completed, reassemblyMs: reassemblyMs, droppedFrameIDs: droppedIDs)
-        }
-
-        activeFrames[shard.frameID] = frame
-        return ReassemblyResult(shouldRequestKeyframe: !droppedIDs.isEmpty, droppedFrameIDs: droppedIDs)
+        return replaceLostPacket(ofGroup: shard.group)
     }
 
-    /// Expires partial frames ONLY when OTHER packets have continued arriving for `> maxShardInactivitySeconds`
-    /// while that frame made no progress (never discards an in-progress frame during a whole-link hotspot stall).
-    public func pollStalledFrames(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ReassemblyResult {
-        lastClockTime = max(lastClockTime, now)
-        let expired = abandonFrames(at: now) { isLeftBehind($0) || now - $0.createdAt > maxAbsoluteFrameAgeSeconds }
-        guard !expired.isEmpty else { return ReassemblyResult() }
-        awaitingKeyframe = true
-        return ReassemblyResult(shouldRequestKeyframe: true, droppedFrameIDs: expired)
+    private mutating func replaceLostPacket(ofGroup group: Int) -> Bool {
+        guard let parity = parity[group], let size = (sample?.groupSize).map(Int.init) else { return false }
+        let range = min(group * size, data.count)..<min((group + 1) * size, data.count)
+        let lost = range.filter { data[$0] == nil }
+        guard lost.count == 1, let replacement = XORParity.recover(from: parity, others: range.compactMap { data[$0] }) else { return false }
+        data[lost[0]] = replacement
+        arrivedCount += 1
+        return true
     }
 
-    /// Reconciles host's periodically announced latest `frameID` against iPad's reassembler state.
-    /// Detects last-frame loss (even when ALL shards of the final frame vanished before screen froze) well within 1s.
-    public func reconcileLatestHostFrame(
-        hostLatestFrameID: UInt32,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) -> ReassemblyResult {
-        lastClockTime = max(lastClockTime, now)
-        lastAnyPacketReceivedAt = max(lastAnyPacketReceivedAt, now)
-        guard hostLatestFrameID != 0 else { return ReassemblyResult() }
+    func assembled() -> EncodedVideoFrame? {
+        guard isComplete, let sample else { return nil }
+        return EncodedVideoFrame(
+            frameID: sample.frameID,
+            timestampUs: sample.timestampUs,
+            codec: sample.codec,
+            isKeyframe: sample.isKeyframe,
+            width: sample.width,
+            height: sample.height,
+            ackedInputID: sample.ackedInputID,
+            encodeTimeUs: sample.encodeTimeUs,
+            payload: data.reduce(into: Data(capacity: data.count * FrameChunker.maxShardPayloadBytes)) { $0.append($1 ?? Data()) }
+        )
+    }
 
-        if hasCompletedAnyFrame && hostLatestFrameID <= lastCompletedFrameID {
-            pendingGapTargetFrameID = 0
-            pendingGapFirstSeenAt = nil
-            return ReassemblyResult()
+    /// - Parameter everything: the Mac has sent the whole frame. Otherwise only groups that are over count, because their
+    ///   parity packet comes last and may still replace a lost one.
+    mutating func askForMissing(everything: Bool, clock: TimeInterval, repeatAfter: TimeInterval) -> MissingShards? {
+        func isDue(_ key: Int) -> Bool {
+            guard let last = [askedAt[key], askedAt[Self.everything]].compactMap({ $0 }).max() else { return true }
+            return clock - last >= repeatAfter
         }
-
-        // A partly received frame is given up as soon as it is left behind; one of which nothing arrived gets some time.
-        if let partial = activeFrames[hostLatestFrameID] {
-            if !isLeftBehind(partial) {
-                pendingGapTargetFrameID = hostLatestFrameID
-                pendingGapFirstSeenAt = nil
-                return ReassemblyResult()
-            }
-        } else if pendingGapTargetFrameID != hostLatestFrameID {
-            pendingGapTargetFrameID = hostLatestFrameID
-            pendingGapFirstSeenAt = now
-            return ReassemblyResult()
-        } else if now - (pendingGapFirstSeenAt ?? now) < missingFrameGraceSeconds {
-            return ReassemblyResult()
+        guard let sample else {
+            guard everything, isDue(Self.everything) else { return nil }
+            askedAt[Self.everything] = clock
+            return MissingShards(frameID: id)
         }
-
-        // Confirmed missing/stalled latest frame -> abandon up to hostLatestFrameID and request keyframe!
-        var dropped = abandonFrames(at: now) { $0.frameID <= hostLatestFrameID }
-        let firstMissing = hasCompletedAnyFrame ? lastCompletedFrameID + 1 : hostLatestFrameID
-        dropped += countMissingFrames(in: firstMissing...hostLatestFrameID, except: dropped, at: now)
-        dropped.sort()
-
-        awaitingKeyframe = true
-        lastCompletedFrameID = max(lastCompletedFrameID, hostLatestFrameID)
-        hasCompletedAnyFrame = true
-        pendingGapTargetFrameID = 0
-        pendingGapFirstSeenAt = nil
-
-        return ReassemblyResult(shouldRequestKeyframe: true, droppedFrameIDs: dropped)
-    }
-
-    private func recordOutcome(dropped: Bool, at now: TimeInterval) {
-        recentOutcomes.append((time: now, dropped: dropped))
-        pruneRecentOutcomes(now: now)
-    }
-
-    private func pruneRecentOutcomes(now: TimeInterval) {
-        let cutoff = now - 1.0
-        if let firstValid = recentOutcomes.firstIndex(where: { $0.time >= cutoff }) {
-            if firstValid > 0 {
-                recentOutcomes.removeFirst(firstValid)
-            }
-        } else if !recentOutcomes.isEmpty {
-            recentOutcomes.removeAll(keepingCapacity: true)
-        }
-    }
-
-    /// Recent 1-second sliding frame loss rate (`[0.0, 1.0]`) along with sample count in the 1s window.
-    public func recentLossStats(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (lossRate: Double, sampleCount: Int) {
-        let evalTime = max(now, lastClockTime)
-        pruneRecentOutcomes(now: evalTime)
-        guard !recentOutcomes.isEmpty else { return (0, 0) }
-        let dropped = recentOutcomes.reduce(0) { $0 + ($1.dropped ? 1 : 0) }
-        return (Double(dropped) / Double(recentOutcomes.count), recentOutcomes.count)
+        let missing = data.indices.filter {
+            let group = $0 / Int(sample.groupSize)
+            return data[$0] == nil && (everything || group < newestGroup || parity[group] != nil) && isDue($0)
+        }.prefix(Int(UInt8.max))
+        guard !missing.isEmpty else { return nil }
+        missing.forEach { askedAt[$0] = clock }
+        return MissingShards(frameID: id, dataIndexes: missing.map { UInt16($0) })
     }
 }

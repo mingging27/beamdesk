@@ -205,7 +205,7 @@ public enum LocalUDPSelfCheck {
             queueLabel: "com.beamdesk.selfcheck.stress.tx",
             config: StreamConfig(adaptiveBitrate: false)
         )
-        let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
+        let clientReceiver = ClientStreamReceiver()
 
         let stateLock = NSLock()
         final class StressState: @unchecked Sendable {
@@ -269,10 +269,8 @@ public enum LocalUDPSelfCheck {
                 guard let outer = OuterPacket.decode(datagram),
                       outer.type == .encryptedMedia,
                       let plain = try? pair.hostE2EE.decryptMedia(outer.payload),
-                      let first = plain.first,
-                      InnerPayloadType(rawValue: first) == .frameAck,
-                      let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
-                hostPipeline.handleFrameAck(ack)
+                      let type = plain.first.flatMap(InnerPayloadType.init(rawValue:)) else { continue }
+                hostPipeline.handleFeedback(type, body: plain.dropFirst())
             }
         }
         hostRead.resume()
@@ -452,7 +450,7 @@ public enum LocalUDPSelfCheck {
 
         let captureEngine = ScreenCaptureEngine()
         let hostPipeline = HostStreamPipeline(queueLabel: "com.beamdesk.selfcheck.loop.tx")
-        let clientReceiver = ClientStreamReceiver(maxBufferedFrames: 24)
+        let clientReceiver = ClientStreamReceiver()
 
         let hostToClientShaper: RealtimeUDPShaper? = impairment.map {
             RealtimeUDPShaper(
@@ -618,13 +616,11 @@ public enum LocalUDPSelfCheck {
                 guard let outer = OuterPacket.decode(datagram),
                       outer.type == .encryptedMedia,
                       let plain = try? pair.hostE2EE.decryptMedia(outer.payload),
-                      let first = plain.first,
-                      InnerPayloadType(rawValue: first) == .frameAck,
-                      let ack = FrameAckPacket.decodeBody(plain.dropFirst()) else { continue }
+                      let type = plain.first.flatMap(InnerPayloadType.init(rawValue:)) else { continue }
                 let now = ProcessInfo.processInfo.systemUptime
                 let loss = clientReceiver.recentLossStats(now: now)
                 hostPipeline.updateClientLossReport(lossRate1s: loss.lossRate, sampleCount1s: loss.sampleCount, now: now)
-                hostPipeline.handleFrameAck(ack, now: now)
+                hostPipeline.handleFeedback(type, body: plain.dropFirst(), now: now)
             }
         }
         hostRead.resume()
