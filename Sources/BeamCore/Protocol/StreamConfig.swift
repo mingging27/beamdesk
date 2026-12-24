@@ -140,7 +140,7 @@ public struct StreamConfig: Codable, Equatable, Sendable {
         self.codec = codec
         self.fps = StreamLimits.clampFPS(fps)
         self.resolutionPreset = resolutionPreset
-        self.targetBitrateKbps = targetBitrateKbps
+        self.targetBitrateKbps = StreamLimits.clampBitrateKbps(targetBitrateKbps)
         self.adaptiveBitrate = adaptiveBitrate
         self.fecEnabled = fecEnabled
         self.audioEnabled = audioEnabled
@@ -224,7 +224,7 @@ public struct StreamConfigPatch: Codable, Equatable, Sendable {
         if let codec { out.codec = codec }
         if let fps { out.fps = StreamLimits.clampFPS(fps) }
         if let resolutionPreset { out.resolutionPreset = resolutionPreset }
-        if let targetBitrateKbps { out.targetBitrateKbps = targetBitrateKbps }
+        if let targetBitrateKbps { out.targetBitrateKbps = StreamLimits.clampBitrateKbps(targetBitrateKbps) }
         if let adaptiveBitrate { out.adaptiveBitrate = adaptiveBitrate }
         if let fecEnabled { out.fecEnabled = fecEnabled }
         if let audioEnabled { out.audioEnabled = audioEnabled }

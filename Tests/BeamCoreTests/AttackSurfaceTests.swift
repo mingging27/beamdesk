@@ -135,4 +135,25 @@ final class AttackSurfaceTests: XCTestCase {
         XCTAssertEqual(rig.server.authCoordinator.currentActiveUDPConnID, ObjectIdentifier(samePlace))
         await rig.tearDown()
     }
+
+    // MARK: - Numbers that make no sense
+
+    func testInputIsIgnoredWhenItsNumbersAreNone() {
+        for bad in [Float.nan, .infinity, -.infinity] {
+            let inputs: [InputEvent] = [
+                .mouseMove(x: bad, y: 0, seq: 1), .mouseMoveDelta(dx: 0, dy: bad, seq: 1), .mouseDown(button: 0, x: bad, y: 0, clickCount: 1),
+                .mouseUp(button: 0, x: 0, y: bad), .scroll(dx: 0, dy: bad, isPrecise: true), .scrollEnd(vx: bad, vy: 0)
+            ]
+            for input in inputs { XCTAssertNil(InputEvent.decode(input.encode()), "\(input)") }
+        }
+    }
+
+    func testTheBitrateStaysWithinItsLimitsWhoeverSetsIt() throws {
+        for (asked, allowed) in [(Int.max, 40_000), (Int.min, 1_200), (0, 1_200), (12_000, 12_000)] {
+            XCTAssertEqual(StreamConfigPatch(targetBitrateKbps: asked).applied(to: .codingDefault()).targetBitrateKbps, allowed)
+            let json = String(decoding: try JSONEncoder().encode(StreamConfig.codingDefault()), as: UTF8.self)
+                .replacingOccurrences(of: "\"targetBitrateKbps\":12000", with: "\"targetBitrateKbps\":\(asked)")
+            XCTAssertEqual(try JSONDecoder().decode(StreamConfig.self, from: Data(json.utf8)).targetBitrateKbps, allowed)
+        }
+    }
 }

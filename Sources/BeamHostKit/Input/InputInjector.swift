@@ -163,6 +163,8 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     private func movePointer(byX dx: Float, y dy: Float, seq: UInt32) {
         guard isNewest(seq) else { return }
+        // More than any display is wide. macOS takes the distance as a whole number.
+        let dx = max(-10_000, min(10_000, dx)), dy = max(-10_000, min(10_000, dy))
         let current = pointerPosition
         let movement = makeMovement(to: CGPoint(
             x: max(displayBounds.minX, min(displayBounds.maxX - 1, current.x + CGFloat(dx))),

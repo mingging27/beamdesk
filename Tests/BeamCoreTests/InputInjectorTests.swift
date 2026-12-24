@@ -176,6 +176,12 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertEqual(finish(injector), [Event(0), Event(0)])
     }
 
+    func testAnImpossiblyLongMovementOnlyMovesThePointer() {
+        let injector = makeInjector()
+        injector.handle(.mouseMoveDelta(dx: .greatestFiniteMagnitude, dy: -.greatestFiniteMagnitude, seq: 1))
+        XCTAssertEqual(finish(injector), [Event(.mouseMoved, clickCount: 0)])
+    }
+
     func testAShortcutThatIsTurnedOffPressesNothing() {
         let off: [String: Any] = ["enabled": false]
         let injector = makeInjector(settings: ["60": off, "61": off])

@@ -202,8 +202,9 @@ public extension Data {
         return result
     }
 
+    /// `nil` also when it is infinite or not a number, which nothing that reads one could use.
     func readBigEndianFloat(at offset: Int) -> Float? {
-        guard let bits = readBigEndianUInt32(at: offset) else { return nil }
-        return Float(bitPattern: bits)
+        guard let value = readBigEndianUInt32(at: offset).map(Float.init(bitPattern:)), value.isFinite else { return nil }
+        return value
     }
 }
