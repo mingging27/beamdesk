@@ -27,7 +27,23 @@
 
 ---
 
-## 2. 이걸 고치려면 이 파일
+## 2. 연결이 만들어지고 이어지는 방식
+
+```
+NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectClientTransport ══ TCP·UDP ══ DirectHostTransport ─▶ HostServer
+ (iPad 네트워크)     (판단만 함)          (판단을 실행)          (소켓)                              (소켓)          (세션·캡처)
+```
+
+- **판단과 실행을 나눴다.** `ClientLinkMachine`은 소켓도 시계도 없는 값 타입이라, 이벤트를 넣고 나온 동작만 보면 되는 테스트로 모든 재연결 상황을 확인한다. 제한 시간은 모두 `ClientLinkMachine.Limits`에 있다.
+- **연결마다 번호(`ClientLinkID`)가 있다.** 옛 연결에서 늦게 온 이벤트는 번호가 달라 버려진다.
+- **경로 순서**는 `ConnectRoutePlanner`가 정한다. 같은 대역의 Wi-Fi면 집 주소 먼저, 핫스팟처럼 데이터 요금이 드는 망이면 Tailscale 먼저.
+- **끊김 감지**는 0.1초마다 오가는 UDP 신호(`LinkPing`/`LinkPong`)로 한다. 핫스팟에서 실측한 0.3~1.4초 멈춤은 끊김으로 보지 않는다.
+- **맥은 `ClientPresence`로 iPad를 본다.** 3초 동안 조용하면 눌린 버튼을 놓고 전송을 쉬고, 60초면 세션을 끝낸다.
+- **밖(Tailscale)에서는 `RemoteQuality`가 상한을 정한다.** `LinkSettling`이 안정됐다고 볼 때까지는 15fps·3Mbps이고, 그 안에서 `CodingQualityController`가 조절한다.
+
+---
+
+## 3. 이걸 고치려면 이 파일
 
 | 고치고 싶은 문제 / 기능 | 먼저 볼 파일 |
 |---|---|
@@ -41,12 +57,18 @@
 | 터치 탭·드래그·핀치 줌, 외장 키보드 단축키, 화면 키보드 한글 | [RemoteInputView.swift](iPadClient/BeamClient/Input/RemoteInputView.swift), [RemoteHardwareKeyboard.swift](iPadClient/BeamClient/Input/RemoteHardwareKeyboard.swift), [RemoteSoftKeyboard.swift](iPadClient/BeamClient/Input/RemoteSoftKeyboard.swift), [InputInteractionLogic.swift](Sources/BeamCore/Input/InputInteractionLogic.swift) |
 | 맥 마우스·키보드 주입, 키 반복, 눌린 키 해제 | [InputInjector.swift](Sources/BeamHostKit/Input/InputInjector.swift), [KeyCodeMap.swift](Sources/BeamCore/Protocol/KeyCodeMap.swift) |
 | QR 페어링, 상호 인증, 잠금·사전 제한, Touch ID, 클립보드 규칙 | [PairingSessionManager.swift](Sources/BeamCore/Crypto/PairingSessionManager.swift), [HostAuthCoordinator.swift](Sources/BeamCore/Crypto/HostAuthCoordinator.swift), [ClientSecureSession.swift](Sources/BeamCore/Crypto/ClientSecureSession.swift), [ConnectionGuards.swift](Sources/BeamCore/Crypto/ConnectionGuards.swift), [UnlockAndIdlePolicy.swift](Sources/BeamCore/Crypto/UnlockAndIdlePolicy.swift), [ClipboardPrivacy.swift](Sources/BeamCore/Crypto/ClipboardPrivacy.swift) |
-| 연결·재연결·제어 메시지·프로토콜 버전 불일치 | [HostServer.swift](Sources/BeamHostKit/Network/HostServer.swift), [HostControlHandler.swift](Sources/BeamHostKit/Network/HostControlHandler.swift), [ClientConnection.swift](iPadClient/BeamClient/Network/ClientConnection.swift), [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift) |
+| 재연결이 늦거나 너무 자주 일어남, 경로 순서, 제한 시간 | [ClientLinkMachine.swift](Sources/BeamCore/Transport/Connecting/ClientLinkMachine.swift), [ConnectRoutePlanner.swift](Sources/BeamCore/Transport/Connecting/ConnectRoutePlanner.swift), [ClientConnection.swift](Sources/BeamCore/Transport/Connecting/ClientConnection.swift) |
+| 맥 쪽 세션·캡처 시작과 중지, 맥 주소 변경, 제어 메시지 | [HostServer.swift](Sources/BeamHostKit/Network/HostServer.swift), [HostControlHandler.swift](Sources/BeamHostKit/Network/HostControlHandler.swift), [DirectHostTransport.swift](Sources/BeamHostKit/Network/DirectHostTransport.swift), [ClientPresence.swift](Sources/BeamCore/Transport/Connecting/ClientPresence.swift) |
+| 밖(Tailscale)에서의 화질과 처음 10초 | [RemoteQuality.swift](Sources/BeamCore/Protocol/RemoteQuality.swift), [LinkSettling.swift](Sources/BeamCore/Transport/Connecting/LinkSettling.swift) |
+| 스크롤 방향·속도·관성 | [RemoteInputView.swift](iPadClient/BeamClient/Input/RemoteInputView.swift), [Scrolling.swift](Sources/BeamCore/Input/Scrolling.swift), [InputInjector.swift](Sources/BeamHostKit/Input/InputInjector.swift) |
+| 프롬프트 입력창, 글이 안 들어가거나 Enter가 빠짐 | [PromptComposerView.swift](iPadClient/BeamClient/Views/PromptComposerView.swift), [PromptComposer.swift](iPadClient/BeamClient/Models/PromptComposer.swift), [PromptDraft.swift](Sources/BeamCore/Input/PromptDraft.swift), [TextPaster.swift](Sources/BeamHostKit/Input/TextPaster.swift) |
+| 맥 클립보드 동기화와 접근 | [ClipboardMonitor.swift](Sources/BeamHostKit/Input/ClipboardMonitor.swift), [PasteboardAccess.swift](Sources/BeamHostKit/Input/PasteboardAccess.swift) |
+| 패킷 형식, 프로토콜 버전 불일치 | [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift), [Messages.swift](Sources/BeamCore/Protocol/Messages.swift) |
 | 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift) |
 
 ---
 
-## 3. 꼭 지켜야 하는 5가지 규칙과 이유
+## 4. 꼭 지켜야 하는 6가지 규칙과 이유
 
 1. **이미 압축한 프레임은 버리지 않는다**
    - P-프레임은 직전 인코딩 결과를 참조하므로, 인코딩이 끝난 프레임을 송신 전에 버리면 iPad의 참조 체인이 깨져 화면 깨짐과 불필요한 키프레임 재요청이 연쇄 발생한다.
@@ -67,3 +89,13 @@
 5. **상호 인증이 끝나기 전에는 아무 상태도 바꾸지 않는다**
    - 미인증 접속이 `activeTCPConnID`, 영상 전송 UDP 주소, `E2EESession`, 등록 기기 키를 건드리면, 같은 네트워크의 다른 기기가 기존 화면을 끊거나 세션을 가로챌 수 있다.
    - 인증 전 수신은 4KB·5초로 제한하고 기기 이름 등 평문 정보를 노출하지 않으며, 양측 HMAC 검증과(페어링 시) 맥 승인까지 끝난 뒤에만 활성 세션과 키를 교체한다.
+
+6. **세션 전환은 한 줄로, 화면 캡처는 `refreshCapture()`로만 켜고 끈다**
+   - 옛 연결을 정리하는 코드가 새 연결의 캡처를 뒤늦게 꺼 버리면, 재연결은 됐는데 화면이 멈춘 채 남는다(실제로 있던 문제).
+   - 세션을 시작하고 끝내는 일은 모두 `sessionLock` 안에서 하고, 캡처는 직접 `start`/`stop`을 부르지 않고 `refreshCapture()`가 지금 상태에 맞춘다.
+
+---
+
+## 5. 맥이나 iPad 없이 테스트하는 방법
+
+`Tests/BeamCoreTests/LoopbackRig.swift`는 실제 iPad 연결 코드와 실제 맥 서버를 메모리 안 네트워크로 잇는다. 지연, 멈춤, 끊김, 주소 변경을 마음대로 만들 수 있고, 화면 캡처·입력·클립보드는 가짜(`HostDoubles.swift`)라서 권한이 필요 없다. 연결이나 입력 문제를 고칠 때는 여기에 실패하는 테스트를 먼저 만든다.
