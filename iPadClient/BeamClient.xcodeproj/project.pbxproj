@@ -231,7 +231,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/zsh;
-			shellScript = "PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  COMMIT=\"$(git -C \"${SRCROOT}/..\" rev-parse --short=7 HEAD 2>/dev/null || echo dev)\"\n  BDATE=\"$(date +%Y-%m-%d)\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamGitCommit $COMMIT\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamGitCommit string $COMMIT\" \"$PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamBuildDate $BDATE\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamBuildDate string $BDATE\" \"$PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $COMMIT\" \"$PLIST\" 2>/dev/null || true\nfi\n";
+			shellScript = "PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  COMMIT=\"$(git -C \"${SRCROOT}/..\" rev-parse --short=7 HEAD 2>/dev/null || echo dev)\"\n  BDATE=\"$(date +%Y-%m-%d)\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamGitCommit $COMMIT\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamGitCommit string $COMMIT\" \"$PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :BeamBuildDate $BDATE\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :BeamBuildDate string $BDATE\" \"$PLIST\"\n  NUMBER=\"$(git -C \"${SRCROOT}/..\" rev-list --count HEAD 2>/dev/null || echo 1)\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $NUMBER\" \"$PLIST\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -112,6 +112,8 @@ try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT_EOF
 
 GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo dev)"
+# macOS and iPadOS compare CFBundleVersion as a number, so a commit hash does not work there.
+BUILD_NUMBER="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
 BUILD_DATE="$(date +%Y-%m-%d)"
 
 cat > "$CONTENTS_DIR/Info.plist" << PLIST_EOF
@@ -138,7 +140,7 @@ cat > "$CONTENTS_DIR/Info.plist" << PLIST_EOF
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>${GIT_COMMIT}</string>
+    <string>${BUILD_NUMBER}</string>
     <key>BeamGitCommit</key>
     <string>${GIT_COMMIT}</string>
     <key>BeamBuildDate</key>
