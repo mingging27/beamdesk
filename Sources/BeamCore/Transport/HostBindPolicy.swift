@@ -1,43 +1,27 @@
 import Foundation
 
-/// Identifies a specific Wi-Fi network using interface + default gateway IP + gateway ARP MAC (and optional SSID).
-/// Works on macOS without requiring Location Services permission.
+/// Names a Wi-Fi by its router. Works on macOS without the permission for the location.
 public struct WiFiNetworkSignature: Codable, Equatable, Sendable {
     let interfaceName: String
     let gatewayIP: String
+    /// `nil` right after joining a Wi-Fi, until the Mac has talked to the router.
     public let gatewayMAC: String?
-    let ssid: String?
 
-    public init(interfaceName: String, gatewayIP: String, gatewayMAC: String? = nil, ssid: String? = nil) {
+    public init(interfaceName: String, gatewayIP: String, gatewayMAC: String? = nil) {
         self.interfaceName = interfaceName
         self.gatewayIP = gatewayIP
         self.gatewayMAC = gatewayMAC?.lowercased()
-        self.ssid = ssid
-    }
-
-    /// Two signatures match if they share the same router MAC (when known) or same gatewayIP + interface (+ SSID if known).
-    func matches(_ other: WiFiNetworkSignature) -> Bool {
-        if let macA = gatewayMAC, !macA.isEmpty, let macB = other.gatewayMAC, !macB.isEmpty {
-            return macA == macB && gatewayIP == other.gatewayIP
-        }
-        if let ssidA = ssid, !ssidA.isEmpty, let ssidB = other.ssid, !ssidB.isEmpty {
-            return ssidA == ssidB && gatewayIP == other.gatewayIP
-        }
-        return interfaceName == other.interfaceName && gatewayIP == other.gatewayIP
     }
 
     public var displaySummary: String {
-        if let ssid, !ssid.isEmpty {
-            return "\(ssid) (\(gatewayIP))"
-        }
-        if let mac = gatewayMAC, !mac.isEmpty {
-            return "\(interfaceName) · GW \(gatewayIP) (\(mac))"
-        }
-        return "\(interfaceName) · GW \(gatewayIP)"
+        "\(interfaceName) · GW \(gatewayIP)" + (gatewayMAC.map { " (\($0))" } ?? "")
     }
 }
 
-/// Automatically turns off "집 Wi-Fi 접속" when MacBook moves to a different Wi-Fi network.
+/// Knows the home Wi-Fi, and turns "집 Wi-Fi 접속" off when the Mac moves to another one.
+///
+/// Countless routers call themselves 192.168.0.1. So a Wi-Fi only counts as the home one, or as another one, once the
+/// router's own hardware address is known.
 public struct HomeWiFiGuard: Equatable, Sendable {
     public private(set) var homeSignature: WiFiNetworkSignature?
     public private(set) var allowHomeWiFi: Bool
@@ -47,36 +31,33 @@ public struct HomeWiFiGuard: Equatable, Sendable {
         self.homeSignature = homeSignature
     }
 
-    /// Explicitly enables or disables Home Wi-Fi access. Enabling records the current Wi-Fi as Home Wi-Fi if available.
+    /// Whether the Mac may be reached through the Wi-Fi it is in. `nil` means that there is none, or one behind a VPN.
+    public func acceptsLAN(in currentWiFi: WiFiNetworkSignature?) -> Bool {
+        allowHomeWiFi && (currentWiFi == nil || currentWiFi?.gatewayMAC != nil)
+    }
+
+    /// Whoever turns it on means the Wi-Fi of this moment.
     public mutating func setAllowHomeWiFi(_ enabled: Bool, currentWiFi: WiFiNetworkSignature?) {
         allowHomeWiFi = enabled
-        if enabled, let currentWiFi {
-            homeSignature = currentWiFi
-        }
+        if enabled, let currentWiFi { registerCurrentAsHome(currentWiFi) }
     }
 
+    /// While the router is unknown nothing is remembered, and `evaluateNetworkChange` does it later.
     public mutating func registerCurrentAsHome(_ currentWiFi: WiFiNetworkSignature?) {
-        homeSignature = currentWiFi
+        homeSignature = currentWiFi?.gatewayMAC == nil ? nil : currentWiFi
     }
 
-    /// Evaluates a Wi-Fi network change. Returns `true` if `allowHomeWiFi` was automatically turned OFF.
+    /// Call with every change of the network. Returns `true` when it turned `allowHomeWiFi` off.
     @discardableResult
     public mutating func evaluateNetworkChange(currentWiFi: WiFiNetworkSignature?) -> Bool {
-        guard allowHomeWiFi else { return false }
-        guard let currentWiFi else {
-            // Wi-Fi temporarily disconnected; preserve homeSignature and wait for rejoin
-            return false
-        }
-        guard let homeSignature else {
-            // First observed Wi-Fi while enabled becomes home baseline
+        guard allowHomeWiFi, let currentWiFi, let router = currentWiFi.gatewayMAC else { return false }
+        guard let homeSignature, let homeRouter = homeSignature.gatewayMAC else {
             self.homeSignature = currentWiFi
             return false
         }
-        if !currentWiFi.matches(homeSignature) {
-            allowHomeWiFi = false
-            return true
-        }
-        return false
+        guard router != homeRouter || currentWiFi.gatewayIP != homeSignature.gatewayIP else { return false }
+        allowHomeWiFi = false
+        return true
     }
 }
 

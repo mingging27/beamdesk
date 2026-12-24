@@ -29,8 +29,13 @@ public enum WiFiSignatureReader {
         let isLAN = addresses.contains { $0.interfaceName == iface && $0.kind == .lan }
         guard isLAN else { return nil }
 
-        let gatewayMAC = lookupARPMAC(for: gw)
-        return WiFiNetworkSignature(interfaceName: iface, gatewayIP: gw, gatewayMAC: gatewayMAC, ssid: nil)
+        return WiFiNetworkSignature(interfaceName: iface, gatewayIP: gw, gatewayMAC: lookupARPMAC(for: gw) ?? lookupARPMACAfterPing(gw))
+    }
+
+    /// The Mac learns the hardware address of the router when it first sends something there, whether that is answered or not.
+    private static func lookupARPMACAfterPing(_ ip: String) -> String? {
+        _ = runCommand("/sbin/ping", arguments: ["-c", "1", "-W", "300", ip])
+        return lookupARPMAC(for: ip)
     }
 
     private static func lookupARPMAC(for ip: String) -> String? {

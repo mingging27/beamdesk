@@ -268,7 +268,7 @@ final class HostViewModel: ObservableObject {
     }
 
     var allowedBindAddresses: [(ip: String, pathKind: TransportPathKind)] {
-        HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: homeWiFiGuard.allowHomeWiFi)
+        HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: homeWiFiGuard.acceptsLAN(in: currentWiFiSignature))
     }
 
     func toggleServer() {
@@ -503,10 +503,8 @@ final class HostViewModel: ObservableObject {
     /// Mac may just have woken up. Reading the addresses is cheap; the full refresh only follows when it is needed.
     private func checkAddresses() {
         guard isServerRunning else { return }
-        // Right after joining a Wi-Fi the router's MAC address is not known yet, so it may still not be the home one.
-        let mayNotBeHome = allowHomeWiFi && homeWiFiGuard.homeSignature?.gatewayMAC != nil
-            && currentWiFiSignature != nil && currentWiFiSignature?.gatewayMAC == nil
-        if NetworkDiscovery.localAddresses() != networkAddresses || mayNotBeHome {
+        let isRouterUnknown = allowHomeWiFi && !homeWiFiGuard.acceptsLAN(in: currentWiFiSignature)
+        if NetworkDiscovery.localAddresses() != networkAddresses || isRouterUnknown {
             refreshSystemInfo()
         } else {
             server?.updateBindAddresses(allowedBindAddresses)
@@ -608,9 +606,7 @@ final class HostViewModel: ObservableObject {
     private func persistHomeWiFiState() {
         let ud = UserDefaults.standard
         ud.set(homeWiFiGuard.allowHomeWiFi, forKey: Keys.allowHomeWiFi)
-        if let sig = homeWiFiGuard.homeSignature, let data = try? JSONEncoder().encode(sig) {
-            ud.set(data, forKey: Keys.homeWiFiSignature)
-        }
+        ud.set(homeWiFiGuard.homeSignature.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.homeWiFiSignature)
     }
 
     private func updatePowerAssertion() {
