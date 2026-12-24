@@ -227,6 +227,31 @@ final class BeamCoreTests: XCTestCase {
         XCTAssertEqual(tracker.collectExpiredNoChange(at: 13.51), [2])
     }
 
+    func testOnlyAPictureThatIsLateCountsAsAStall() {
+        let metrics = LatencyMetricsTracker()
+        func present(_ frameID: UInt32, at now: TimeInterval) {
+            metrics.onFramePresented(
+                frameID: frameID, ackedInputID: 0, encodeMs: 5, reassemblyMs: 1, decodeMs: 5, presentWaitMs: 20,
+                hostTimestampUs: 0, frameCompletedAt: now - 0.03, presentedAt: now
+            )
+        }
+        func stalls() -> Int {
+            metrics.snapshot(pathKind: .tailscale, inFlightFrames: 0, fps: 0, bitrateMbps: 0, codec: .hevc, width: 0, height: 0).stallCount
+        }
+        present(1, at: 10)
+
+        // A key after a pause of two seconds, visible after 0.15 s.
+        metrics.recordInputSent(inputID: 1, at: 12)
+        metrics.onInputCaptureResult(inputID: 1, captured: true, frameID: 2)
+        present(2, at: 12.15)
+        XCTAssertEqual(stalls(), 0, "화면이 바뀔 일이 없던 시간은 멈춤이 아닙니다.")
+
+        metrics.recordInputSent(inputID: 2, at: 13)
+        metrics.onInputCaptureResult(inputID: 2, captured: true, frameID: 3)
+        present(3, at: 13.4)
+        XCTAssertEqual(stalls(), 1)
+    }
+
     func testLatencyMetricsNeverExcludesSlowIPadDisplayAndTracksPendingWait() {
         let metrics = LatencyMetricsTracker()
 

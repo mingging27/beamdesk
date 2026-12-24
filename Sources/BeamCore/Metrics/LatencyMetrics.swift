@@ -307,15 +307,11 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
     ) {
         lock.withLock {
             // 1. Stall detection (>= 0.3s gap when frames are flowing or a captured click was pending)
-            if let prevPresent = lastPresentedAt {
-                let gap = presentedAt - prevPresent
-                let wasWaitingForClick = !capturedPending.isEmpty
-                // Only count gaps as stalls if either a captured click was waiting OR packets had stalled mid-flow
-                if gap >= 0.30 && (wasWaitingForClick || (lastActivityAt != nil && (frameCompletedAt - prevPresent) >= 0.30 && reassemblyMs >= 150)) {
-                    if !activeStallFlaggedForPending {
-                        stallCount += 1
-                    }
-                }
+            if let prevPresent = lastPresentedAt, !activeStallFlaggedForPending {
+                // Nothing was late while nothing had to change, so a click counts from when it was made.
+                let clickWaited = capturedPending.values.map(\.sentAt).min().map { presentedAt - max(prevPresent, $0) >= 0.30 } ?? false
+                let packetsStalled = lastActivityAt != nil && frameCompletedAt - prevPresent >= 0.30 && reassemblyMs >= 150
+                if clickWaited || packetsStalled { stallCount += 1 }
             }
             lastPresentedAt = presentedAt
             activeStallFlaggedForPending = false
