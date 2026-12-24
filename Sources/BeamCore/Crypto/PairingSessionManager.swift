@@ -49,7 +49,7 @@ public final class PairingSessionManager: @unchecked Sendable {
 
     private let lock = NSLock()
     private let ttlSeconds: TimeInterval
-    private var active: ActivePairing? = nil
+    private var active: ActivePairing?
 
     public init(ttlSeconds: TimeInterval = PairingSessionManager.defaultTTLSeconds) {
         self.ttlSeconds = max(10.0, ttlSeconds)

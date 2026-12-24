@@ -5,7 +5,7 @@ import BeamCore
 /// Where the picture lies on the iPad's screen. The renderer draws it there, and touches are translated back with it.
 final class ViewportTransformState: @unchecked Sendable {
     private let lock = NSLock()
-    private var videoSize: CGSize = CGSize(width: StreamLimits.codingMaxLongEdge, height: 1534)
+    private var videoSize = CGSize(width: StreamLimits.codingMaxLongEdge, height: 1534)
     private var zoomScale: CGFloat = 1.0
     private var panOffsetNDC: CGPoint = .zero
 

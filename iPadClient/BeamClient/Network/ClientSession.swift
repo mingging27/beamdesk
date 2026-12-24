@@ -18,7 +18,7 @@ private final class ClientTelemetryCounters: @unchecked Sendable {
 /// (never RemoteSessionView, RemoteInputView, or HomeView).
 @MainActor
 final class ClientHUDState: ObservableObject {
-    @Published var snapshot: MeasurementHUDSnapshot = MeasurementHUDSnapshot()
+    @Published var snapshot = MeasurementHUDSnapshot()
     init() {}
 }
 
@@ -28,16 +28,16 @@ final class ClientHUDState: ObservableObject {
 final class ClientSession: ObservableObject {
     @Published private(set) var state: ClientLinkMachine.Status = .idle
     @Published var displays: [DisplayInfo] = []
-    @Published var activeConfig: StreamConfig = StreamConfig.codingDefault()
+    @Published var activeConfig = StreamConfig.codingDefault()
     @Published var isAudioMuted: Bool = false {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
     /// Shown for a few seconds.
     @Published private(set) var briefNotice: String?
-    @Published var securityAlertBanner: String? = nil
+    @Published var securityAlertBanner: String?
     /// Why the Mac cannot send a picture right now.
-    @Published private(set) var hostNotice: String? = nil
-    @Published private(set) var metalRendererError: String? = nil
+    @Published private(set) var hostNotice: String?
+    @Published private(set) var metalRendererError: String?
     /// While the prompt window is open, the keyboard writes there and not on the Mac.
     @Published var isPromptOpen = false
 

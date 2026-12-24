@@ -15,7 +15,7 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
-    private var clientNonce: Data = Data()
+    private var clientNonce = Data()
     private var clientDeviceID: String = ""
     private var authMode: HandshakeAuthMode = .registered
 
@@ -138,9 +138,9 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     private var phase: Phase = .idle
     private var authMode: HandshakeAuthMode = .registered
-    private var activeAuthKeyData: Data? = nil
-    private var e2eeSession: E2EESession? = nil
-    private var keySaveErrorMessage: String? = nil
+    private var activeAuthKeyData: Data?
+    private var e2eeSession: E2EESession?
+    private var keySaveErrorMessage: String?
 
     public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
         self.transport = transport
@@ -230,8 +230,8 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     /// If pairing succeeded and a new 256-bit persistent key was granted, persists it to `keyStore` and upgrades mode to `.registered`.
     @discardableResult
     func confirmHostInfoAuthenticated(hostID: UUID, grantedDeviceKey: String?) -> Data? {
-        var newKeyData: Data? = nil
-        var saveErr: String? = nil
+        var newKeyData: Data?
+        var saveErr: String?
         if let grantedDeviceKey, let decoded = PairingKeyCodec.decode256BitKey(grantedDeviceKey) {
             let status = keyStore.saveDeviceKey(grantedDeviceKey, for: hostID)
             if let code = status.errorCode {

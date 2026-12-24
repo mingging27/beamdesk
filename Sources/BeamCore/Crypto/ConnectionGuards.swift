@@ -8,7 +8,7 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         let connectedAt: TimeInterval
         var bytesReceived: Int = 0
         var awaitingUserApproval: Bool = false
-        var approvalStartedAt: TimeInterval? = nil
+        var approvalStartedAt: TimeInterval?
         var authenticated: Bool = false
     }
 

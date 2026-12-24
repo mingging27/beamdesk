@@ -25,7 +25,7 @@ public final class BiometricUnlockPolicy: @unchecked Sendable {
     let clockSource: ClockSource
     private let nowProvider: @Sendable () -> TimeInterval
     private var unlocked: Bool = false
-    private var backgroundedAt: TimeInterval? = nil
+    private var backgroundedAt: TimeInterval?
 
     public init(
         reauthAfterBackgroundSeconds: TimeInterval = BiometricUnlockPolicy.defaultReauthBackgroundSeconds,

@@ -89,7 +89,7 @@ public final class VideoEncoder: @unchecked Sendable {
     // Owned EXCLUSIVELY by `encodeQueue` (never touched under `callbackLock` or from VT callbacks)
     private var session: VTCompressionSession?
     private var codec: VideoCodec = .hevc
-    private var width: Int32 = Int32(StreamLimits.codingMinLongEdge)
+    private var width = Int32(StreamLimits.codingMinLongEdge)
     private var height: Int32 = 1080
     private var fps: Int = StreamLimits.maxFPS
     private var bitrateKbps: Int = StreamLimits.defaultCodingBitrateKbps

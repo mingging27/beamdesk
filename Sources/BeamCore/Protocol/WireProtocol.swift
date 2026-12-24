@@ -119,7 +119,7 @@ public final class TCPPacketDeframer {
     public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: (received: UInt8, expected: UInt8)?) {
         buffer.append(chunk)
         var packets: [OuterPacket] = []
-        var mismatch: (received: UInt8, expected: UInt8)? = nil
+        var mismatch: (received: UInt8, expected: UInt8)?
 
         while buffer.count >= 4 {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }

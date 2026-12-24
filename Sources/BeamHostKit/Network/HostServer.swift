@@ -38,7 +38,7 @@ public final class HostServer: @unchecked Sendable {
 
     private let hostID: String
     private let hostName: String
-    internal var streamConfig: StreamConfig = StreamConfig.codingDefault()
+    internal var streamConfig = StreamConfig.codingDefault()
     internal var clientPixelSize: (width: Int, height: Int) = (
         StreamLimits.defaultClientWidthPx,
         StreamLimits.defaultClientHeightPx

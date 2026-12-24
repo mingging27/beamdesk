@@ -7,7 +7,7 @@ struct RemoteSessionView: View {
     let host: SavedHost
     @ObservedObject var store: ClientSettingsStore
     @ObservedObject var session: ClientSession
-    var oneTimePairingKey: Data? = nil
+    var oneTimePairingKey: Data?
     let onExit: () -> Void
 
     @State private var inputMode: InputControlMode = .directTouch

@@ -24,14 +24,14 @@ public final class LinkEstimator: @unchecked Sendable {
 
     private var rttWindow10s: [(time: TimeInterval, rttMs: Double)] = []
     private var rttWindow1s: [(time: TimeInterval, rttMs: Double)] = []
-    private var cachedBaseRTTMs: Double? = nil
+    private var cachedBaseRTTMs: Double?
     private var cachedBaseRTTAt: TimeInterval = -.infinity
     private var cachedBaseRTTSampleCount: Int = 0
 
     private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
-    private var measuredThroughputBps: Double? = nil
+    private var measuredThroughputBps: Double?
 
-    private var lastAckReceivedAt: TimeInterval? = nil
+    private var lastAckReceivedAt: TimeInterval?
     private var stallEndedAt: TimeInterval = -.infinity
     private var consecutiveQueuedAcks: Int = 0
     private var lastQueueingObservedAt: TimeInterval = -.infinity

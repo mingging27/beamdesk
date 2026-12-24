@@ -39,14 +39,14 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     /// Changes affecting less than 0.5% of screen area (e.g. blinking cursor) do not re-trigger full-screen sharpening.
     let tinyDirtyAreaThreshold: Double
 
-    private var lastMotionAt: TimeInterval? = nil
+    private var lastMotionAt: TimeInterval?
     private var needsSharpening: Bool = false
     private var completedPasses: Int = 0
-    private var lastPassAt: TimeInterval? = nil
+    private var lastPassAt: TimeInterval?
     private var inputDeferredUntil: TimeInterval = -.infinity
     private var passGeneration: UInt64 = 0
     private var nextPassToken: UInt64 = 0
-    private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)? = nil
+    private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)?
     private let pendingPassTimeoutSeconds: TimeInterval = 1.0
     /// The size limit of the current cycle, fixed by its first pass.
     private var cycleLimitBytes: Int?

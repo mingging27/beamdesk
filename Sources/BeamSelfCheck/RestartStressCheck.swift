@@ -198,7 +198,7 @@ extension LocalUDPSelfCheck {
                 break
             }
 
-            var recoveredMs: Double? = nil
+            var recoveredMs: Double?
             while (ProcessInfo.processInfo.systemUptime - restartStart) < 1.0 {
                 let (fid, sz) = stateLock.withLock { (st.lastDecodedFrameID, st.lastDecodedSize) }
                 if fid > prevFrameID && sz.0 == targetW && sz.1 == targetH {

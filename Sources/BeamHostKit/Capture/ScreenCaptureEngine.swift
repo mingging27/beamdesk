@@ -34,7 +34,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
 
     // Owned EXCLUSIVELY by `videoQueue` (never read or mutated from other queues)
     private var stream: SCStream?
-    private var activeConfig: StreamConfig = StreamConfig()
+    private var activeConfig = StreamConfig()
     private var activeOutputDimensions: (width: Int, height: Int) = (StreamLimits.codingMinLongEdge, 1080)
     private var hooks: CaptureHooks?
     private var activePipelineGeneration: UInt64 = 0

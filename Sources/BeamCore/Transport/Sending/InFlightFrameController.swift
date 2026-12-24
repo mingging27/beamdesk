@@ -55,7 +55,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var lastKnownFrameBytes: Int = 0
 
     private var hasPendingFrame: Bool = false
-    private var lastRecoveryKeyframeAt: TimeInterval? = nil
+    private var lastRecoveryKeyframeAt: TimeInterval?
     private var isInAckStallRecovery: Bool = false
 
     public init(
@@ -320,9 +320,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
             let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
 
-            var measuredRTT: Double? = nil
-            var ackedSentAt: TimeInterval? = nil
-            var sampleBps: Double? = nil
+            var measuredRTT: Double?
+            var ackedSentAt: TimeInterval?
+            var sampleBps: Double?
             let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
 
             if isCleanDelivery {

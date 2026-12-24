@@ -20,8 +20,8 @@ struct ActivityLogEntry: Identifiable, Equatable {
 final class HostViewModel: ObservableObject {
     // Server & Session State
     @Published private(set) var isServerRunning: Bool = false
-    @Published private(set) var connectedClientName: String? = nil
-    @Published private(set) var telemetry: StreamTelemetry = StreamTelemetry()
+    @Published private(set) var connectedClientName: String?
+    @Published private(set) var telemetry = StreamTelemetry()
 
     // Rolling Telemetry History
     @Published private(set) var rttHistory: [Double] = []
@@ -31,10 +31,10 @@ final class HostViewModel: ObservableObject {
     let permissions = PermissionManager()
     @Published private(set) var displays: [DisplayInfo] = []
     @Published private(set) var networkAddresses: [NetworkAddressInfo] = []
-    @Published private(set) var cachedTailscaleIP: String? = nil
+    @Published private(set) var cachedTailscaleIP: String?
     @Published private(set) var cachedPreferredLANIP: String = "127.0.0.1"
-    @Published private(set) var currentWiFiSignature: WiFiNetworkSignature? = nil
-    @Published var homeWiFiAutoDisabledNotice: String? = nil
+    @Published private(set) var currentWiFiSignature: WiFiNetworkSignature?
+    @Published var homeWiFiAutoDisabledNotice: String?
 
     // Persisted Configuration (NO PIN, NO keys in UserDefaults!)
     let hostName: String
@@ -83,19 +83,19 @@ final class HostViewModel: ObservableObject {
     }
 
     // Single Registered Device (Keychain-backed) & Temporary 2-Min Single-Use QR Pairing
-    @Published private(set) var registeredDevice: RegisteredDevice? = nil
-    @Published private(set) var activePairing: PairingSessionManager.ActivePairing? = nil
+    @Published private(set) var registeredDevice: RegisteredDevice?
+    @Published private(set) var activePairing: PairingSessionManager.ActivePairing?
     @Published private(set) var pairingRemainingSeconds: Int = 0
-    @Published private(set) var qrCodeImage: NSImage? = nil
-    @Published private(set) var pairingNotice: String? = nil
+    @Published private(set) var qrCodeImage: NSImage?
+    @Published private(set) var pairingNotice: String?
     /// Shown as a sheet. Taking it away without an answer, in whatever way, turns the iPad down.
-    @Published var pendingApproval: PendingPairingRequest? = nil {
+    @Published var pendingApproval: PendingPairingRequest? {
         didSet { if oldValue?.id != pendingApproval?.id { oldValue?.resolve(approved: false) } }
     }
 
     // Activity Logs
     @Published private(set) var logs: [ActivityLogEntry] = []
-    @Published var lastErrorBanner: String? = nil
+    @Published var lastErrorBanner: String?
 
     private var server: HostServer?
     private let clipboardMonitor: ClipboardMonitor

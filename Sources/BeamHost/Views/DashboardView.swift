@@ -3,7 +3,7 @@ import BeamCore
 
 struct DashboardView: View {
     @ObservedObject var viewModel: HostViewModel
-    @State private var copiedTag: String? = nil
+    @State private var copiedTag: String?
 
     var body: some View {
         ScrollView {

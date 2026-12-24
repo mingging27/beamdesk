@@ -80,7 +80,7 @@ public enum CodingResolutionCalculator {
 }
 
 public enum QualityPreset: String, Codable, CaseIterable, Sendable, Identifiable {
-    case coding = "coding"
+    case coding
 
     public var id: String { rawValue }
 

@@ -17,8 +17,8 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
 
     private let lock = NSLock()
     private var drawScheduled: Bool = false
-    private var pendingSlot: Slot? = nil
-    private var lastTakenPayload: Payload? = nil
+    private var pendingSlot: Slot?
+    private var lastTakenPayload: Payload?
 
     public init() {}
 

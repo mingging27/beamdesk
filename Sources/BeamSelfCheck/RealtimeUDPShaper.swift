@@ -84,7 +84,8 @@ final class RealtimeUDPShaper: @unchecked Sendable {
             timer?.cancel()
             timer = nil
             return
-        } else if head >= 256 {
+        }
+        if head >= 256 {
             pending.removeFirst(head)
             head = 0
         }
