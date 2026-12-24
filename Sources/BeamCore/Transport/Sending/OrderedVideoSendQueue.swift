@@ -12,8 +12,8 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
         public let isKeyframe: Bool
         public let isLastShardOfFrame: Bool
         public let packet: OuterPacket
-        let sizeBytes: Int
-        let sendAt: TimeInterval
+        public let sizeBytes: Int
+        public let sendAt: TimeInterval
 
         public init(
             frameID: UInt32,
@@ -168,7 +168,7 @@ public final class OrderedVideoSendQueue: @unchecked Sendable {
         }
     }
 
-    func nextDueTime() -> TimeInterval? {
+    public func nextDueTime() -> TimeInterval? {
         lock.withLock {
             headIndex < queue.count ? queue[headIndex].sendAt : nil
         }

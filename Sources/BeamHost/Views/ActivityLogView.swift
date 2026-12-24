@@ -1,7 +1,7 @@
 import SwiftUI
 import BeamCore
 
-struct ActivityLogView: View {
+public struct ActivityLogView: View {
     @ObservedObject var viewModel: HostViewModel
     @State private var searchText: String = ""
 
@@ -13,7 +13,7 @@ struct ActivityLogView: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("실시간 활동 및 보안 로그")

@@ -1,11 +1,11 @@
 import SwiftUI
 import AppKit
 
-struct MenuBarStatusView: View {
+public struct MenuBarStatusView: View {
     @ObservedObject var viewModel: HostViewModel
     let openMainWindow: () -> Void
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle()
@@ -19,12 +19,6 @@ struct MenuBarStatusView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-            }
-
-            if viewModel.isServerRunning, viewModel.cachedTailscaleIP == nil {
-                Label("Tailscale 꺼짐 — 밖에서는 접속 불가", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
             }
 
             if viewModel.connectedClientName != nil {

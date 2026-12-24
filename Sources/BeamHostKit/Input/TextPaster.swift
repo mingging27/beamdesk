@@ -16,7 +16,7 @@ final class TextPaster {
 
     init(
         pasteboard: any PasteboardAccess,
-        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
         pressKey: @escaping (_ macKeyCode: UInt16, _ modifiers: BeamModifiers) -> Void
     ) {
         self.pasteboard = pasteboard

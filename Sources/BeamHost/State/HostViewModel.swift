@@ -8,39 +8,39 @@ import CoreImage.CIFilterBuiltins
 import BeamCore
 import BeamHostKit
 
-struct ActivityLogEntry: Identifiable, Equatable {
-    let id = UUID()
-    let timestamp: Date
-    let level: BeamLogLevel
-    let message: String
+public struct ActivityLogEntry: Identifiable, Equatable {
+    public let id = UUID()
+    public let timestamp: Date
+    public let level: BeamLogLevel
+    public let message: String
 }
 
 /// Lives as long as the app, so its timers and monitors are never stopped.
 @MainActor
-final class HostViewModel: ObservableObject {
+public final class HostViewModel: ObservableObject {
     // Server & Session State
-    @Published private(set) var isServerRunning: Bool = false
-    @Published private(set) var connectedClientName: String?
-    @Published private(set) var telemetry = StreamTelemetry()
+    @Published public private(set) var isServerRunning: Bool = false
+    @Published public private(set) var connectedClientName: String? = nil
+    @Published public private(set) var telemetry: StreamTelemetry = StreamTelemetry()
 
     // Rolling Telemetry History
-    @Published private(set) var rttHistory: [Double] = []
-    @Published private(set) var bitrateHistory: [Double] = []
+    @Published public private(set) var rttHistory: [Double] = []
+    @Published public private(set) var bitrateHistory: [Double] = []
 
     // Permissions & Hardware
-    let permissions = PermissionManager()
-    @Published private(set) var displays: [DisplayInfo] = []
-    @Published private(set) var networkAddresses: [NetworkAddressInfo] = []
-    @Published private(set) var cachedTailscaleIP: String?
-    @Published private(set) var cachedPreferredLANIP: String = "127.0.0.1"
-    @Published private(set) var currentWiFiSignature: WiFiNetworkSignature?
-    @Published var homeWiFiAutoDisabledNotice: String?
+    public let permissions = PermissionManager()
+    @Published public private(set) var displays: [DisplayInfo] = []
+    @Published public private(set) var networkAddresses: [NetworkAddressInfo] = []
+    @Published public private(set) var cachedTailscaleIP: String? = nil
+    @Published public private(set) var cachedPreferredLANIP: String = "127.0.0.1"
+    @Published public private(set) var currentWiFiSignature: WiFiNetworkSignature? = nil
+    @Published public var homeWiFiAutoDisabledNotice: String? = nil
 
     // Persisted Configuration (NO PIN, NO keys in UserDefaults!)
-    let hostName: String
-    let hostID: String
-    @Published var listenPort: UInt16 { didSet { UserDefaults.standard.set(Int(listenPort), forKey: Keys.listenPort) } }
-    @Published var streamConfig: StreamConfig {
+    public let hostName: String
+    public let hostID: String
+    @Published public var listenPort: UInt16 { didSet { UserDefaults.standard.set(Int(listenPort), forKey: Keys.listenPort) } }
+    @Published public var streamConfig: StreamConfig {
         didSet {
             if let data = try? JSONEncoder().encode(streamConfig) {
                 UserDefaults.standard.set(data, forKey: Keys.streamConfig)
@@ -52,11 +52,11 @@ final class HostViewModel: ObservableObject {
     }
 
     // Home Wi-Fi Access Policy (auto-turns OFF when Mac moves to a different Wi-Fi!)
-    @Published private(set) var homeWiFiGuard: HomeWiFiGuard
+    @Published public private(set) var homeWiFiGuard: HomeWiFiGuard
 
-    var allowHomeWiFi: Bool { homeWiFiGuard.allowHomeWiFi }
+    public var allowHomeWiFi: Bool { homeWiFiGuard.allowHomeWiFi }
 
-    @Published var preventSleepWhileRunning: Bool {
+    @Published public var preventSleepWhileRunning: Bool {
         didSet {
             UserDefaults.standard.set(preventSleepWhileRunning, forKey: Keys.preventSleep)
             updatePowerAssertion()
@@ -64,13 +64,13 @@ final class HostViewModel: ObservableObject {
     }
 
     // Idle Auto-Disconnect (configurable / toggleable, default 30 minutes)
-    @Published var idleDisconnectEnabled: Bool {
+    @Published public var idleDisconnectEnabled: Bool {
         didSet {
             UserDefaults.standard.set(idleDisconnectEnabled, forKey: Keys.idleDisconnectEnabled)
             server?.updateIdleDisconnectPolicy(enabled: idleDisconnectEnabled, timeoutMinutes: idleDisconnectMinutes)
         }
     }
-    @Published var idleDisconnectMinutes: Int {
+    @Published public var idleDisconnectMinutes: Int {
         didSet {
             let clamped = max(1, min(240, idleDisconnectMinutes))
             if clamped != idleDisconnectMinutes {
@@ -83,19 +83,19 @@ final class HostViewModel: ObservableObject {
     }
 
     // Single Registered Device (Keychain-backed) & Temporary 2-Min Single-Use QR Pairing
-    @Published private(set) var registeredDevice: RegisteredDevice?
-    @Published private(set) var activePairing: PairingSessionManager.ActivePairing?
-    @Published private(set) var pairingRemainingSeconds: Int = 0
-    @Published private(set) var qrCodeImage: NSImage?
-    @Published private(set) var pairingNotice: String?
+    @Published public private(set) var registeredDevice: RegisteredDevice? = nil
+    @Published public private(set) var activePairing: PairingSessionManager.ActivePairing? = nil
+    @Published public private(set) var pairingRemainingSeconds: Int = 0
+    @Published public private(set) var qrCodeImage: NSImage? = nil
+    @Published public private(set) var pairingNotice: String? = nil
     /// Shown as a sheet. Taking it away without an answer, in whatever way, turns the iPad down.
-    @Published var pendingApproval: PendingPairingRequest? {
+    @Published public var pendingApproval: PendingPairingRequest? = nil {
         didSet { if oldValue?.id != pendingApproval?.id { oldValue?.resolve(approved: false) } }
     }
 
     // Activity Logs
-    @Published private(set) var logs: [ActivityLogEntry] = []
-    @Published var lastErrorBanner: String?
+    @Published public private(set) var logs: [ActivityLogEntry] = []
+    @Published public var lastErrorBanner: String? = nil
 
     private var server: HostServer?
     private let clipboardMonitor: ClipboardMonitor
@@ -122,7 +122,7 @@ final class HostViewModel: ObservableObject {
         static let idleDisconnectMinutes = "beamdesk.host.idleDisconnectMinutes"
     }
 
-    init() {
+    public init() {
         let ud = UserDefaults.standard
         // Remove any legacy UserDefaults credentials so keys exist only in Keychain.
         LegacyCredentialCleaner.purgeMacLegacyDefaults(ud)
@@ -188,7 +188,7 @@ final class HostViewModel: ObservableObject {
         appendLog("BeamDesk Host 준비 완료 (256비트 QR 키 · Keychain · UDP 전용 영상)", level: .info)
     }
 
-    func refreshSystemInfo() {
+    public func refreshSystemInfo() {
         permissions.refresh()
         Task { @MainActor [weak self] in
             await self?.refreshSystemInfoAsync()
@@ -240,7 +240,7 @@ final class HostViewModel: ObservableObject {
         }
     }
 
-    func setAllowHomeWiFi(_ enabled: Bool) {
+    public func setAllowHomeWiFi(_ enabled: Bool) {
         let detectedWiFi = currentWiFiSignature
         homeWiFiGuard.setAllowHomeWiFi(enabled, currentWiFi: detectedWiFi)
         if enabled {
@@ -254,7 +254,7 @@ final class HostViewModel: ObservableObject {
         refreshSystemInfo()
     }
 
-    func registerCurrentWiFiAsHome() {
+    public func registerCurrentWiFiAsHome() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.refreshSystemInfoAsync()
@@ -267,11 +267,11 @@ final class HostViewModel: ObservableObject {
         }
     }
 
-    var allowedBindAddresses: [(ip: String, pathKind: TransportPathKind)] {
+    public var allowedBindAddresses: [(ip: String, pathKind: TransportPathKind)] {
         HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: homeWiFiGuard.allowHomeWiFi)
     }
 
-    func toggleServer() {
+    public func toggleServer() {
         if isServerRunning {
             stopServer()
         } else {
@@ -279,7 +279,7 @@ final class HostViewModel: ObservableObject {
         }
     }
 
-    func startServer() {
+    public func startServer() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -319,7 +319,7 @@ final class HostViewModel: ObservableObject {
         }
     }
 
-    func stopServer() {
+    public func stopServer() {
         guard let server else { return }
         cancelQRPairing()
         resolvePendingApproval(approved: false)
@@ -335,7 +335,7 @@ final class HostViewModel: ObservableObject {
 
     /// Awaited by `NSApplicationDelegate.applicationShouldTerminate` (.terminateLater) so held keys/buttons
     /// are released and the server finishes stopping (up to 2s) before the app exits.
-    func shutdownForTermination(maxWaitSeconds: TimeInterval = GracefulShutdownCoordinator.defaultTimeoutSeconds) async {
+    public func shutdownForTermination(maxWaitSeconds: TimeInterval = GracefulShutdownCoordinator.defaultTimeoutSeconds) async {
         cancelQRPairing(silent: true)
         resolvePendingApproval(approved: false)
         clipboardMonitor.stop()
@@ -361,13 +361,13 @@ final class HostViewModel: ObservableObject {
         startServer()
     }
 
-    func disconnectClient() {
+    public func disconnectClient() {
         server?.disconnectActiveClient()
     }
 
     // MARK: - Temporary 2-Min Single-Use 256-Bit QR Pairing & Revocation
 
-    func startQRPairing() {
+    public func startQRPairing() {
         guard let server else { return }
         pairingNotice = nil
 
@@ -428,7 +428,7 @@ final class HostViewModel: ObservableObject {
         qrCodeImage = payload.toURI().flatMap(renderQRCode)
     }
 
-    func cancelQRPairing(silent: Bool = false) {
+    public func cancelQRPairing(silent: Bool = false) {
         let wasActive = activePairing != nil
         server?.cancelPairing()
         hidePairingQR()
@@ -446,19 +446,19 @@ final class HostViewModel: ObservableObject {
         }
     }
 
-    func revokeRegisteredDevice() {
+    public func revokeRegisteredDevice() {
         HostKeychainStore.delete()
         registeredDevice = nil
         server?.revokeRegisteredDevice()
         appendLog("등록된 iPad 기기 및 키가 폐기되었습니다.", level: .warn)
     }
 
-    func applyQualityPreset(_ preset: QualityPreset) {
+    public func applyQualityPreset(_ preset: QualityPreset) {
         streamConfig = preset.apply(to: streamConfig)
         appendLog("화질 프로필 적용: \(preset.displayName)", level: .info)
     }
 
-    func resolvePendingApproval(approved: Bool) {
+    public func resolvePendingApproval(approved: Bool) {
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
         pendingApproval?.resolve(approved: approved)
@@ -475,13 +475,13 @@ final class HostViewModel: ObservableObject {
         return NSImage(cgImage: cgImage, size: NSSize(width: 240, height: 240))
     }
 
-    func copyToClipboard(_ value: String) {
+    public func copyToClipboard(_ value: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(value, forType: .string)
     }
 
-    func clearLogs() {
+    public func clearLogs() {
         logs.removeAll()
     }
 

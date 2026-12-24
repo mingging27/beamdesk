@@ -123,7 +123,7 @@ final class DroppedFrameRetryTests: XCTestCase {
         for i in 1...3 {
             XCTAssertEqual(flow.onCaptureArrival(now: 1.0 + Double(i) * 0.005), .encodeImmediately)
             XCTAssertTrue(flow.didBeginEncoding(fromPendingSlot: false, generation: 0))
-            flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, now: 1.0 + Double(i) * 0.005)
+            flow.didSubmitFrame(frameID: UInt32(i), wireBytes: 5_000, fromPendingSlot: false, fromPendingEncode: true, now: 1.0 + Double(i) * 0.005)
         }
         XCTAssertFalse(flow.canEncodeNow(now: 1.020))
 

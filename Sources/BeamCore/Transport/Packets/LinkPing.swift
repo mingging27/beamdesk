@@ -21,7 +21,7 @@ public struct LinkPing: Equatable, Sendable {
         self.init(sentAtUs: sentAtUs, lastRTTUs: lastRTTUs)
     }
 
-    func encodeInner() -> Data {
+    public func encodeInner() -> Data {
         var out = Data([InnerPayloadType.linkPing.rawValue])
         out.appendBigEndian(sentAtUs)
         out.appendBigEndian(lastRTTUs)
@@ -30,7 +30,7 @@ public struct LinkPing: Equatable, Sendable {
 }
 
 public struct LinkPong: Equatable, Sendable {
-    let echoedSentAtUs: UInt64
+    public let echoedSentAtUs: UInt64
     /// Mac clock, the same one that stamps video frames.
     public let hostTimeUs: UInt64
     public let inFlightFrames: UInt8

@@ -108,7 +108,7 @@ public final class UDPConnectionReaper: @unchecked Sendable {
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
     }
 
-    var trackedCount: Int {
+    public var trackedCount: Int {
         lock.withLock { lastValidAt.count }
     }
 
@@ -190,8 +190,6 @@ public final class SerializedControlSender: @unchecked Sendable {
 }
 
 public enum ClientTransportEvent: Sendable, Equatable {
-    /// The system cannot send anything to the Mac for now, but keeps trying.
-    case tcpWaiting(reason: String)
     case tcpReady
     case tcpPacket(OuterPacket)
     /// Sent at most once per link: the connection failed, was closed, or could not reach the Mac.

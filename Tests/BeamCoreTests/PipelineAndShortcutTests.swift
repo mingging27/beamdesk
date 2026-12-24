@@ -24,14 +24,14 @@ final class PipelineAndShortcutTests: XCTestCase {
         XCTAssertEqual(flow.inFlightCount, 0)
 
         // Stale gen0 callback arrives late -> REJECTED without adding ghost unacked frame or mutating pendingEncodeCount!
-        XCTAssertFalse(flow.didSubmitFrame(frameID: 10, wireBytes: 5_000, generation: gen0, now: 2.0))
+        XCTAssertFalse(flow.didSubmitFrame(frameID: 10, wireBytes: 5_000, fromPendingEncode: true, generation: gen0, now: 2.0))
         flow.didDropBeforeOutput(generation: gen0)
         XCTAssertEqual(flow.inFlightCount, 0, "이전 세대 파이프라인의 콜백이 새 파이프라인의 전송 중 개수를 오염시키면 안 됩니다.")
 
         // Current gen1 frame works normally and drains cleanly to 0 on ACK
         XCTAssertTrue(flow.didBeginEncoding(fromPendingSlot: false, generation: gen1))
         XCTAssertEqual(flow.inFlightCount, 1)
-        XCTAssertTrue(flow.didSubmitFrame(frameID: 11, wireBytes: 5_000, generation: gen1, now: 2.05))
+        XCTAssertTrue(flow.didSubmitFrame(frameID: 11, wireBytes: 5_000, fromPendingEncode: true, generation: gen1, now: 2.05))
         XCTAssertEqual(flow.inFlightCount, 1)
         let ack = flow.onFrameAck(FrameAckPacket(latestProcessedFrameID: 11), now: 2.08)
         XCTAssertTrue(ack.accepted)
@@ -296,8 +296,7 @@ final class PipelineAndShortcutTests: XCTestCase {
             } else {
                 bytes = 2_200
             }
-            flow.didBeginEncoding(fromPendingSlot: fromPending)
-            flow.didSubmitFrame(frameID: fid, wireBytes: bytes, now: t)
+            flow.didSubmitFrame(frameID: fid, wireBytes: bytes, fromPendingSlot: fromPending, now: t)
             downlink.enqueue(fid, sizeBytes: bytes, at: t)
         }
 

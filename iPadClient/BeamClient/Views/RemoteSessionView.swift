@@ -3,11 +3,11 @@ import BeamCore
 
 /// Edge-to-edge native 60Hz Metal remote desktop viewport with latency measurement HUD,
 /// collapsible floating toolbar, virtual modifier/function key bar, and display switcher.
-struct RemoteSessionView: View {
+public struct RemoteSessionView: View {
     let host: SavedHost
     @ObservedObject var store: ClientSettingsStore
     @ObservedObject var session: ClientSession
-    var oneTimePairingKey: Data?
+    var oneTimePairingKey: Data? = nil
     let onExit: () -> Void
 
     @State private var inputMode: InputControlMode = .directTouch
@@ -18,7 +18,7 @@ struct RemoteSessionView: View {
     @State private var showStatsSheet: Bool = false
     @State private var zoomLevel: CGFloat = 1.0
 
-    var body: some View {
+    public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 

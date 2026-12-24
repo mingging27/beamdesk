@@ -49,8 +49,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 - **경로 순서**는 `ConnectRoutePlanner`가 정한다. 같은 대역의 Wi-Fi면 집 주소 먼저, 핫스팟처럼 데이터 요금이 드는 망이면 Tailscale 먼저.
 - **끊김 감지**는 0.1초마다 오가는 UDP 신호(`LinkPing`/`LinkPong`)로 한다. 핫스팟에서 실측한 0.3~1.4초 멈춤은 끊김으로 보지 않는다. 입력이 있는 동안과 그 뒤 1.5초는 0.025초마다 보내서 폰의 무선이 잠들지 않게 한다.
 - **맥은 `ClientPresence`로 iPad를 본다.** 3초 동안 조용하면 눌린 버튼을 놓고 전송을 쉬고, 60초면 세션을 끝낸다.
-- **밖(Tailscale)에서는 `RemoteQuality`가 상한을 정한다.** `LinkSettling`이 안정됐다고 볼 때까지는 30fps·3Mbps이고, 그 안에서 `CodingQualityController`가 조절한다.
-- **느린 회선에서는 실제로 전달된 양에 맞춰 멈춰 선다.** 회선이 가득 차면(화면이 기다리고 패킷이 밀리면) 그때 전달된 양의 85%까지 화질을 내리고 머문다. 8초 뒤에 다시 올려 보고, 또 가득 차면 다음 시도까지 두 배로 기다린다(`LineLimit`). 타자처럼 조금만 보낼 때의 손실과 지연으로는 화질을 내리지 않는다.
+- **밖(Tailscale)에서는 `RemoteQuality`가 상한을 정한다.** `LinkSettling`이 안정됐다고 볼 때까지는 15fps·3Mbps이고, 그 안에서 `CodingQualityController`가 조절한다.
 
 ---
 
@@ -76,12 +75,9 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
 | 스크롤 방향·속도·관성 | [RemoteFingers.swift](iPadClient/BeamClient/Input/RemoteFingers.swift), [RemoteMouse.swift](iPadClient/BeamClient/Input/RemoteMouse.swift), [RemoteInputView.swift](iPadClient/BeamClient/Input/RemoteInputView.swift), [Scrolling.swift](Sources/BeamCore/Input/Scrolling.swift), [InputInjector.swift](Sources/BeamHostKit/Input/InputInjector.swift) |
 | 프롬프트 입력창, 글이 안 들어가거나 Enter가 빠짐 | [PromptComposerView.swift](iPadClient/BeamClient/Views/PromptComposerView.swift), [PromptComposer.swift](iPadClient/BeamClient/Models/PromptComposer.swift), [PromptDraft.swift](Sources/BeamCore/Input/PromptDraft.swift), [TextPaster.swift](Sources/BeamHostKit/Input/TextPaster.swift) |
 | 맥 클립보드 동기화와 접근 | [ClipboardMonitor.swift](Sources/BeamHostKit/Input/ClipboardMonitor.swift), [PasteboardAccess.swift](Sources/BeamHostKit/Input/PasteboardAccess.swift) |
-| 패킷 형식, 프로토콜 버전 불일치 | [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift), [ControlMessage.swift](Sources/BeamCore/Protocol/ControlMessage.swift), [InputEvent.swift](Sources/BeamCore/Protocol/InputEvent.swift), [StreamConfig.swift](Sources/BeamCore/Protocol/StreamConfig.swift) |
+| 패킷 형식, 프로토콜 버전 불일치 | [WireProtocol.swift](Sources/BeamCore/Protocol/WireProtocol.swift), [Messages.swift](Sources/BeamCore/Protocol/Messages.swift) |
 | 실제 접속이 느릴 때 원인 찾기 | `.build/connection-log`의 기록(왕복 시간, 단계별 지연, 잃은 조각, Tailscale 직접/중계): [ConnectionReport.swift](Sources/BeamCore/Metrics/ConnectionReport.swift), [ConnectionLog.swift](Sources/BeamHostKit/Diagnostics/ConnectionLog.swift), [TailscaleRoute.swift](Sources/BeamHostKit/Diagnostics/TailscaleRoute.swift) |
-| 집 Wi-Fi를 알아보는 방법, 맥이 받을 주소 | [HostBindPolicy.swift](Sources/BeamCore/Transport/HostBindPolicy.swift), [WiFiSignatureReader.swift](Sources/BeamHostKit/Network/WiFiSignatureReader.swift), [NetworkDiscovery.swift](Sources/BeamCore/Transport/NetworkDiscovery.swift) |
-| 저장된 맥 목록, 설정, 기기 키 보관 | [SavedHost.swift](iPadClient/BeamClient/Models/SavedHost.swift), [ClientSettingsStore.swift](iPadClient/BeamClient/Models/ClientSettingsStore.swift), [KeychainStore.swift](iPadClient/BeamClient/Models/KeychainStore.swift), [HostKeychainStore.swift](Sources/BeamHostKit/State/HostKeychainStore.swift) |
-| 맥 앱의 창과 메뉴 막대, 권한 안내 | [HostViewModel.swift](Sources/BeamHost/State/HostViewModel.swift), [DashboardView.swift](Sources/BeamHost/Views/DashboardView.swift), [MenuBarStatusView.swift](Sources/BeamHost/Views/MenuBarStatusView.swift), [PermissionManager.swift](Sources/BeamHostKit/Input/PermissionManager.swift) |
-| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [InputCaptureTracker.swift](Sources/BeamCore/Metrics/InputCaptureTracker.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift), [PipelineUDPCheck.swift](Sources/BeamSelfCheck/PipelineUDPCheck.swift) |
+| 지연 측정 HUD 및 종단간 자체 점검 | [LatencyMetrics.swift](Sources/BeamCore/Metrics/LatencyMetrics.swift), [InputCaptureTracker.swift](Sources/BeamCore/Metrics/InputCaptureTracker.swift), [ClientSession.swift](iPadClient/BeamClient/Network/ClientSession.swift), [LocalUDPSelfCheck.swift](Sources/BeamSelfCheck/LocalUDPSelfCheck.swift) |
 
 ---
 

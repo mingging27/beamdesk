@@ -44,17 +44,6 @@ final class FlowControlTests: XCTestCase {
 
     // MARK: - 3. Unacked Set & Reconnect Safety (No Frame-ID Subtraction Bug)
 
-    /// While somebody scrolls on a slow line, packets wait almost all the time. Only the first ones after a pause find
-    /// the line free.
-    func testAQueueThatLastsForSecondsDoesNotPassForTheUsualRoundTrip() {
-        let link = LinkEstimator()
-        for frame in 0..<600 {
-            let isJustAfterAPause = frame % 120 < 8
-            link.recordAck(rttMs: isJustAfterAPause ? 50 : 110, bytesPerSec: 500_000, now: Double(frame) / 60)
-        }
-        XCTAssertEqual(link.baseRTTMs(now: 10), 50, accuracy: 5)
-    }
-
     func testInFlightCountUsesUnackedSetAndResetsCleanlyOnReconnect() {
         let ctrl = InFlightFrameController(targetFPS: 60, linkEstimator: LinkEstimator(defaultInitialRTTMs: 20)) // limit = 4
 
@@ -125,8 +114,7 @@ final class FlowControlTests: XCTestCase {
         XCTAssertEqual(ack.inFlightCount, 2)
 
         // Drain waiting slot as frameID 4 (carrying final scene tag 6)
-        ctrl.didBeginEncoding(fromPendingSlot: true)
-        ctrl.didSubmitFrame(frameID: 4, now: 0.120)
+        ctrl.didSubmitFrame(frameID: 4, fromPendingSlot: true, now: 0.120)
         XCTAssertFalse(ctrl.pendingFrameWaiting)
         XCTAssertEqual(ctrl.inFlightCount, 3)
     }
@@ -191,8 +179,7 @@ final class FlowControlTests: XCTestCase {
 
         // At t = 1.05s (> 1.0s without ACK): triggers 1st recovery keyframe
         XCTAssertTrue(ctrl.shouldSendRecoveryKeyframe(now: 1.05))
-        ctrl.didBeginEncoding(fromPendingSlot: true)
-        ctrl.didSubmitFrame(frameID: 4, isRecoveryKeyframe: true, now: 1.05)
+        ctrl.didSubmitFrame(frameID: 4, fromPendingSlot: true, isRecoveryKeyframe: true, now: 1.05)
         XCTAssertTrue(ctrl.inAckStallRecovery)
 
         // Immediately after (t = 1.50s): suppressed because recovery keyframes must be low frequency
@@ -202,8 +189,7 @@ final class FlowControlTests: XCTestCase {
 
         // At t = 2.10s (>= 1.0s after previous recovery keyframe): triggers 2nd recovery keyframe
         XCTAssertTrue(ctrl.shouldSendRecoveryKeyframe(now: 2.10))
-        ctrl.didBeginEncoding(fromPendingSlot: true)
-        ctrl.didSubmitFrame(frameID: 5, isRecoveryKeyframe: true, now: 2.10)
+        ctrl.didSubmitFrame(frameID: 5, fromPendingSlot: true, isRecoveryKeyframe: true, now: 2.10)
 
         // Now link recovers and client ACKs frame 5 at t = 2.15s!
         let ack = ctrl.onFrameAck(FrameAckPacket(latestProcessedFrameID: 5), now: 2.15)
@@ -665,8 +651,7 @@ private final class SimulatedStreamingScenario {
                 packets.append((outer, size))
             }
         }
-        flowController.didBeginEncoding(fromPendingSlot: fromPending)
-        flowController.didSubmitFrame(frameID: fid, wireBytes: wireTotal, isRecoveryKeyframe: false, now: sendTime)
+        flowController.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, isRecoveryKeyframe: false, now: sendTime)
         captureTimesByFrameID[fid] = capturedAt
         let pacingBps = flowController.pacingBandwidthBytesPerSec(
             isCongested: qualityController.isCurrentlyCongested,

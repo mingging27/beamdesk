@@ -11,12 +11,12 @@ import Foundation
 /// - Ignores tiny screen changes (e.g. blinking text cursor with `dirtyAreaRatio < 0.005`) once sharpening is complete.
 public final class StaticScreenSharpener: @unchecked Sendable {
     public struct SharpenPass: Equatable, Sendable {
-        let passIndex: Int
+        public let passIndex: Int
         public let maxFrameBytes: Int
         /// Monotonic sharpening cycle generation so stale completions from prior motion never count toward a new cycle.
-        let generation: UInt64
+        public let generation: UInt64
         /// Unique reservation token for matching `markPassEncoded` / `cancelPendingPass`.
-        let token: UInt64
+        public let token: UInt64
 
         public init(
             passIndex: Int,
@@ -32,21 +32,21 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    let idleTriggerSeconds: TimeInterval
-    let passIntervalSeconds: TimeInterval
-    let maxPasses: Int
-    let maxFrameBandwidthSeconds: Double
+    public let idleTriggerSeconds: TimeInterval
+    public let passIntervalSeconds: TimeInterval
+    public let maxPasses: Int
+    public let maxFrameBandwidthSeconds: Double
     /// Changes affecting less than 0.5% of screen area (e.g. blinking cursor) do not re-trigger full-screen sharpening.
-    let tinyDirtyAreaThreshold: Double
+    public let tinyDirtyAreaThreshold: Double
 
-    private var lastMotionAt: TimeInterval?
+    private var lastMotionAt: TimeInterval? = nil
     private var needsSharpening: Bool = false
     private var completedPasses: Int = 0
-    private var lastPassAt: TimeInterval?
+    private var lastPassAt: TimeInterval? = nil
     private var inputDeferredUntil: TimeInterval = -.infinity
     private var passGeneration: UInt64 = 0
     private var nextPassToken: UInt64 = 0
-    private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)?
+    private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)? = nil
     private let pendingPassTimeoutSeconds: TimeInterval = 1.0
     /// The size limit of the current cycle, fixed by its first pass.
     private var cycleLimitBytes: Int?
@@ -56,7 +56,7 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     private static let minPasses = 3
     private static let worthwhileBytes = 20_000
 
-    var completedPassCount: Int {
+    public var completedPassCount: Int {
         lock.withLock { completedPasses }
     }
 

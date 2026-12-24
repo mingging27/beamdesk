@@ -6,7 +6,7 @@ public struct PressedInputTracker {
 
     public init() {}
 
-    var hasHeldInputs: Bool {
+    public var hasHeldInputs: Bool {
         !pressedButtons.isEmpty || !pressedKeys.isEmpty
     }
 

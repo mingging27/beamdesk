@@ -3,10 +3,10 @@ import Foundation
 /// Identifies a specific Wi-Fi network using interface + default gateway IP + gateway ARP MAC (and optional SSID).
 /// Works on macOS without requiring Location Services permission.
 public struct WiFiNetworkSignature: Codable, Equatable, Sendable {
-    let interfaceName: String
-    let gatewayIP: String
+    public let interfaceName: String
+    public let gatewayIP: String
     public let gatewayMAC: String?
-    let ssid: String?
+    public let ssid: String?
 
     public init(interfaceName: String, gatewayIP: String, gatewayMAC: String? = nil, ssid: String? = nil) {
         self.interfaceName = interfaceName
@@ -16,7 +16,7 @@ public struct WiFiNetworkSignature: Codable, Equatable, Sendable {
     }
 
     /// Two signatures match if they share the same router MAC (when known) or same gatewayIP + interface (+ SSID if known).
-    func matches(_ other: WiFiNetworkSignature) -> Bool {
+    public func matches(_ other: WiFiNetworkSignature) -> Bool {
         if let macA = gatewayMAC, !macA.isEmpty, let macB = other.gatewayMAC, !macB.isEmpty {
             return macA == macB && gatewayIP == other.gatewayIP
         }

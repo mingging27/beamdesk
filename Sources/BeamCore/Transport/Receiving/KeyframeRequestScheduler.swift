@@ -4,7 +4,7 @@ import Foundation
 /// and retries every 0.25s while awaiting a keyframe (unless a keyframe is already being received).
 public final class KeyframeRequestScheduler: @unchecked Sendable {
     private let lock = NSLock()
-    let minIntervalSeconds: TimeInterval
+    public let minIntervalSeconds: TimeInterval
     private var lastRequestSentAt: TimeInterval = -.infinity
     private var pendingRetry: Bool = false
 

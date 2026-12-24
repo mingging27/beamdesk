@@ -3,11 +3,11 @@ import BeamCore
 
 /// What to capture and how large to send it.
 public struct CaptureRequest: Sendable {
-    let config: StreamConfig
-    let clientPixelWidth: Int
-    let clientPixelHeight: Int
+    public let config: StreamConfig
+    public let clientPixelWidth: Int
+    public let clientPixelHeight: Int
     /// Tighter long-edge limit chosen by the quality controller; nil uses the preset's own limit.
-    let maxLongEdge: Int?
+    public let maxLongEdge: Int?
 
     public init(config: StreamConfig, clientPixelWidth: Int, clientPixelHeight: Int, maxLongEdge: Int? = nil) {
         self.config = config
@@ -22,16 +22,16 @@ public struct CaptureHooks: Sendable {
     public typealias VideoFrameHandler = @Sendable (_ frame: EncodedVideoFrame, _ encodeMs: Double) -> Void
     public typealias FrameCapturedHandler = @Sendable (_ frameID: UInt32, _ capturedInputIDs: [UInt32], _ noChangeInputIDs: [UInt32]) -> Void
 
-    var flowController: InFlightFrameController
-    var sharpener: StaticScreenSharpener?
-    var inputCaptureTracker: InputCaptureTracker?
-    var isSendingKeyframe: (@Sendable () -> Bool)?
-    var keyframeBudgetBytes: (@Sendable () -> Int)?
-    var onVideoFrame: VideoFrameHandler
-    var onAudioPacket: (@Sendable (AudioFramePacket) -> Void)?
-    var onFrameCaptured: FrameCapturedHandler?
+    public var flowController: InFlightFrameController
+    public var sharpener: StaticScreenSharpener?
+    public var inputCaptureTracker: InputCaptureTracker?
+    public var isSendingKeyframe: (@Sendable () -> Bool)?
+    public var keyframeBudgetBytes: (@Sendable () -> Int)?
+    public var onVideoFrame: VideoFrameHandler
+    public var onAudioPacket: (@Sendable (AudioFramePacket) -> Void)?
+    public var onFrameCaptured: FrameCapturedHandler?
     /// The running capture stopped by itself. `userStopped` is true when the person ended it from the macOS menu bar.
-    var onCaptureStopped: (@Sendable (_ error: Error, _ userStopped: Bool) -> Void)?
+    public var onCaptureStopped: (@Sendable (_ error: Error, _ userStopped: Bool) -> Void)?
 
     public init(
         flowController: InFlightFrameController,

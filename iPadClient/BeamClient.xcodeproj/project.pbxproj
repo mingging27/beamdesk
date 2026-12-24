@@ -31,8 +31,6 @@
 		AA0000220000000000000001 /* RemoteMouse.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000210000000000000001 /* RemoteMouse.swift */; };
 		AA0000230000000000000001 /* RemoteFingers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* RemoteFingers.swift */; };
 		AA0000240000000000000001 /* ViewportTransformState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000001 /* ViewportTransformState.swift */; };
-		AA0000250000000000000001 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000240000000000000001 /* KeychainStore.swift */; };
-		AA0000260000000000000001 /* ClientSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000250000000000000001 /* ClientSettingsStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -61,8 +59,6 @@
 		BB0000210000000000000001 /* RemoteMouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteMouse.swift; sourceTree = "<group>"; };
 		BB0000220000000000000001 /* RemoteFingers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFingers.swift; sourceTree = "<group>"; };
 		BB0000230000000000000001 /* ViewportTransformState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewportTransformState.swift; sourceTree = "<group>"; };
-		BB0000240000000000000001 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
-		BB0000250000000000000001 /* ClientSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSettingsStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,8 +109,6 @@
 			isa = PBXGroup;
 			children = (
 				BB0000020000000000000001 /* SavedHost.swift */,
-				BB0000240000000000000001 /* KeychainStore.swift */,
-				BB0000250000000000000001 /* ClientSettingsStore.swift */,
 				BB0000010000000000000002 /* PromptComposer.swift */,
 			);
 			path = Models;
@@ -265,8 +259,6 @@
 			files = (
 				AA0000010000000000000001 /* BeamClientApp.swift in Sources */,
 				AA0000020000000000000001 /* SavedHost.swift in Sources */,
-				AA0000250000000000000001 /* KeychainStore.swift in Sources */,
-				AA0000260000000000000001 /* ClientSettingsStore.swift in Sources */,
 				AA0000010000000000000002 /* PromptComposer.swift in Sources */,
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
 				AA0000240000000000000001 /* ViewportTransformState.swift in Sources */,

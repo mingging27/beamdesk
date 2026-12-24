@@ -3,7 +3,7 @@ import Network
 import BeamCore
 
 /// `Network.framework` sockets for the iPad: TCP for control, UDP for media. Never relays and never sends video over TCP.
-final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
+public final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
     private let netQueue = DispatchQueue(label: "com.beamdesk.ipad.transport", qos: .userInteractive)
     private let lock = NSLock()
 
@@ -12,13 +12,13 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
     private var udpConn: NWConnection?
     private let deframer = TCPPacketDeframer()
 
-    var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
-    var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-    var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
+    public var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
+    public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+    public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
 
-    init() {}
+    public init() {}
 
-    func connect(link: ClientLinkID, address: String, port: UInt16) {
+    public func connect(link: ClientLinkID, address: String, port: UInt16) {
         disconnect()
         let options = NWProtocolTCP.Options()
         options.noDelay = true
@@ -33,8 +33,8 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
             deframer.reset()
         }
 
-        conn.stateUpdateHandler = { [weak self, weak conn] state in
-            guard let self, let conn, self.isCurrentTCP(conn) else { return }
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self, self.isCurrentTCP(conn) else { return }
             switch state {
             case .ready:
                 self.onEvent?(link, .tcpReady)
@@ -43,18 +43,16 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
                 self.closeTCP(conn, link: link, reason: "연결이 끊어졌습니다. (\(error.localizedDescription))")
             case .waiting(.posix(.ECONNREFUSED)):
                 self.closeTCP(conn, link: link, reason: "맥에서 BeamDesk가 실행 중이 아닙니다.")
-            case let .waiting(error):
-                // It may still succeed, for example while iPadOS asks about local network access.
-                // `ClientLinkMachine` decides how long that is worth waiting for.
-                self.onEvent?(link, .tcpWaiting(reason: Self.explanation(of: error, on: conn)))
             default:
+                // Any other wait may still succeed, for example while iPadOS asks about local network access.
+                // `ClientLinkMachine` decides how long that is worth waiting for.
                 break
             }
         }
         conn.start(queue: netQueue)
     }
 
-    func startUDP(address: String, port: UInt16) {
+    public func startUDP(address: String, port: UInt16) {
         let conn = NWConnection(host: NWEndpoint.Host(address), port: NWEndpoint.Port(integerLiteral: port), using: .udp)
         let (link, previous) = lock.withLock { () -> (ClientLinkID, NWConnection?) in
             let previous = udpConn
@@ -63,25 +61,25 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
         }
         previous?.cancel()
 
-        conn.stateUpdateHandler = { [weak self, weak conn] state in
-            guard let self, let conn, self.isCurrentUDP(conn), case let .failed(error) = state else { return }
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self, self.isCurrentUDP(conn), case let .failed(error) = state else { return }
             self.onEvent?(link, .udpFailed(reason: "영상용 UDP 연결이 끊어졌습니다. (\(error.localizedDescription))"))
         }
         conn.start(queue: netQueue)
         receiveUDP(on: conn, link: link)
     }
 
-    func disconnect() {
+    public func disconnect() {
         lock.withLock { takeConnections() }.forEach { $0.cancel() }
     }
 
-    func sendTCP(_ packet: OuterPacket) {
+    public func sendTCP(_ packet: OuterPacket) {
         let framed = packet.encodeTCPFramed()
         onBytesTransferred?(0, framed.count)
         lock.withLock { tcpConn }?.send(content: framed, completion: .idempotent)
     }
 
-    func sendUDP(_ packet: OuterPacket) {
+    public func sendUDP(_ packet: OuterPacket) {
         let raw = packet.encode()
         onBytesTransferred?(0, raw.count)
         lock.withLock { udpConn }?.send(content: raw, completion: .idempotent)
@@ -133,18 +131,6 @@ final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
     }
 
     // MARK: - Helpers
-
-    private static func explanation(of error: NWError, on conn: NWConnection) -> String {
-        if conn.currentPath?.unsatisfiedReason == .localNetworkDenied {
-            return "iPad 설정의 BeamDesk에서 [로컬 네트워크]를 켜 주세요."
-        }
-        switch error {
-        case .posix(.ENETDOWN), .posix(.ENETUNREACH), .posix(.EHOSTDOWN), .posix(.EHOSTUNREACH):
-            return "iPad가 지금 있는 네트워크에서는 맥까지 가는 길이 없습니다."
-        default:
-            return "응답이 없습니다. (\(error.localizedDescription))"
-        }
-    }
 
     private func isCurrentTCP(_ conn: NWConnection) -> Bool {
         lock.withLock { tcpConn === conn }

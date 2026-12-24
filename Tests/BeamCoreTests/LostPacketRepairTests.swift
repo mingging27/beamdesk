@@ -117,21 +117,6 @@ final class LostPacketRepairTests: XCTestCase {
         XCTAssertEqual(stats.lossRate, 0.05, accuracy: 0.001)
     }
 
-    /// One lost packet of a big frame is not a big loss, although the whole frame had to wait for it.
-    func testLossIsTheShareOfPackets() {
-        for id in UInt32(2)...20 {
-            let shards = shards(of: id, count: 10, withParity: true, groupSize: 10)
-            let now = 1.0 + Double(id) * 0.02
-            // Frame 5 gets a packet back with the help of the parity packet, frame 9 loses two and has to ask.
-            let lost: Set<Int> = id == 5 ? [3] : id == 9 ? [0, 7] : []
-            for (index, shard) in shards.enumerated() where !lost.contains(index) { _ = reassembler.ingest(shard, now: now) }
-            if id == 10 { for index in [0, 7] { _ = reassembler.ingest(self.shards(of: 9, count: 10)[index], now: now) } }
-        }
-        let stats = reassembler.recentLossStats(now: 1.45)
-        XCTAssertEqual(stats.sampleCount, 1 + 19 * 10)
-        XCTAssertEqual(stats.lossRate, 3 / 191, accuracy: 0.0001)
-    }
-
     // MARK: - On the Mac
 
     func testRequestsSurviveTheWire() {

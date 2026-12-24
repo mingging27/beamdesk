@@ -17,29 +17,29 @@ private final class ClientTelemetryCounters: @unchecked Sendable {
 /// Separate observable HUD model so 10Hz measurement updates re-render ONLY the HUD & telemetry views
 /// (never RemoteSessionView, RemoteInputView, or HomeView).
 @MainActor
-final class ClientHUDState: ObservableObject {
-    @Published var snapshot = MeasurementHUDSnapshot()
-    init() {}
+public final class ClientHUDState: ObservableObject {
+    @Published public var snapshot: MeasurementHUDSnapshot = MeasurementHUDSnapshot()
+    public init() {}
 }
 
 /// iPadOS observable session facade coordinating UI state, Touch ID key unlock, `ClientConnection`,
 /// `ClientStreamReceiver`, `ClientClipboardSync`, and HUD measurement telemetry.
 @MainActor
-final class ClientSession: ObservableObject {
-    @Published private(set) var state: ClientLinkMachine.Status = .idle
-    @Published var displays: [DisplayInfo] = []
-    @Published var activeConfig = StreamConfig.codingDefault()
-    @Published var isAudioMuted: Bool = false {
+public final class ClientSession: ObservableObject {
+    @Published public private(set) var state: ClientLinkMachine.Status = .idle
+    @Published public var displays: [DisplayInfo] = []
+    @Published public var activeConfig: StreamConfig = StreamConfig.codingDefault()
+    @Published public var isAudioMuted: Bool = false {
         didSet { audioPlayer.setMuted(isAudioMuted) }
     }
     /// Shown for a few seconds.
-    @Published private(set) var briefNotice: String?
-    @Published var securityAlertBanner: String?
+    @Published public private(set) var briefNotice: String?
+    @Published public var securityAlertBanner: String? = nil
     /// Why the Mac cannot send a picture right now.
-    @Published private(set) var hostNotice: String?
-    @Published private(set) var metalRendererError: String?
+    @Published public private(set) var hostNotice: String? = nil
+    @Published public private(set) var metalRendererError: String? = nil
     /// While the prompt window is open, the keyboard writes there and not on the Mac.
-    @Published var isPromptOpen = false
+    @Published public var isPromptOpen = false
 
     private(set) lazy var promptComposer = PromptComposer(
         send: { [weak self] message in
@@ -48,14 +48,14 @@ final class ClientSession: ObservableObject {
         },
         onPasted: { [weak self] in self?.isPromptOpen = false }
     )
-    let hudState = ClientHUDState()
-    nonisolated let transformState = ViewportTransformState()
-    let metalRenderer: MetalVideoRenderer?
+    public let hudState = ClientHUDState()
+    public nonisolated let transformState = ViewportTransformState()
+    public let metalRenderer: MetalVideoRenderer?
     /// Synchronous hook invoked before non-text input (click, drag, arrow, shortcut, virtual bar)
     /// so `RemoteInputSurfaceView` commits and resets any active Korean soft-keyboard IME buffer first.
-    var onBeforeNonTextInput: (() -> Void)?
+    public var onBeforeNonTextInput: (() -> Void)?
     /// Hook invoked when the app resigns active so `RemoteInputSurfaceView` clears local drag/key timers alongside a single remote release.
-    var onResetLocalInputState: (() -> Void)?
+    public var onResetLocalInputState: (() -> Void)?
 
     private let connection: ClientConnection
     private var networkWatcher: NetworkWatcher?
@@ -92,7 +92,7 @@ final class ClientSession: ObservableObject {
     private var ackRetransmitTimer: DispatchSourceTimer?
     private let ackRetransmitQueue = DispatchQueue(label: "com.beamdesk.ipad.ackretransmit", qos: .userInteractive)
 
-    init(
+    public init(
         transport: any ClientTransportLayer = DirectClientTransport(),
         keyStore: any ClientDeviceKeyStorage = KeychainDeviceKeyStorage()
     ) {
@@ -122,7 +122,7 @@ final class ClientSession: ObservableObject {
         }
     }
 
-    func connect(host: SavedHost, settings: ClientSettingsStore, oneTimePairingKey: Data? = nil) {
+    public func connect(host: SavedHost, settings: ClientSettingsStore, oneTimePairingKey: Data? = nil) {
         connectAuthTask?.cancel()
         connectAuthTask = nil
         activeHost = host
@@ -149,12 +149,12 @@ final class ClientSession: ObservableObject {
     }
 
     /// Connects to the same Mac again after a failure.
-    func reconnect() {
+    public func reconnect() {
         guard let activeHost, let activeSettings else { return }
         connect(host: activeHost, settings: activeSettings, oneTimePairingKey: unusedPairingKey)
     }
 
-    func disconnect() {
+    public func disconnect() {
         connectAuthTask?.cancel()
         connectAuthTask = nil
         unusedPairingKey = nil
@@ -218,13 +218,13 @@ final class ClientSession: ObservableObject {
         metrics.resetFrameTracking()
     }
 
-    func resetMeasurements() {
+    public func resetMeasurements() {
         metrics.reset()
         refreshHUDSnapshot()
     }
 
     /// Starts or stops the 10Hz HUD refresh timer based on whether either the HUD overlay or stats sheet is visible.
-    func setHUDVisible(_ visible: Bool) {
+    public func setHUDVisible(_ visible: Bool) {
         isHUDVisible = visible
         updateHUDRefreshTimer()
         if visible && state.isConnected {
@@ -249,7 +249,7 @@ final class ClientSession: ObservableObject {
 
     // MARK: - Controls & Input Sending
 
-    func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
+    public func sendInput(_ event: InputEvent, occurredAt: TimeInterval? = nil) {
         // Never transmit input before mutual auth + UDP verification complete.
         guard state.isConnected, connection.secureSession.isAuthenticated else { return }
         switch event {
@@ -274,7 +274,7 @@ final class ClientSession: ObservableObject {
     }
 
     /// Instructs Mac to release every held mouse button and keyboard key immediately (e.g. when app goes to background).
-    func releaseAllRemoteInputs() {
+    public func releaseAllRemoteInputs() {
         guard state.isConnected else { return }
         connection.send(.releaseAllInputs)
     }
@@ -288,17 +288,17 @@ final class ClientSession: ObservableObject {
     }
 
     /// Presses a key once, for a button on the screen.
-    func tapKey(_ macKeyCode: UInt16, modifiers: BeamModifiers = []) {
+    public func tapKey(_ macKeyCode: UInt16, modifiers: BeamModifiers = []) {
         sendInput(.keyDown(macKeyCode: macKeyCode, modifiers: modifiers))
         sendInput(.keyUp(macKeyCode: macKeyCode))
     }
 
-    func nextMouseSequence() -> UInt32 {
+    public func nextMouseSequence() -> UInt32 {
         mouseMoveSeq &+= 1
         return mouseMoveSeq
     }
 
-    func updateStreamConfig(_ config: StreamConfig) {
+    public func updateStreamConfig(_ config: StreamConfig) {
         var sanitized = config
         sanitized.fps = StreamLimits.clampFPS(config.fps)
         let patch = StreamConfigPatch.diff(from: activeConfig, to: sanitized)
@@ -307,23 +307,23 @@ final class ClientSession: ObservableObject {
         connection.send(.updateConfigPatch(patch))
     }
 
-    func applyQualityPreset(_ preset: QualityPreset) {
+    public func applyQualityPreset(_ preset: QualityPreset) {
         let patch = preset.patch()
         activeConfig = patch.applied(to: activeConfig)
         connection.send(.updateConfigPatch(patch))
     }
 
-    func selectDisplay(_ displayID: UInt32) {
+    public func selectDisplay(_ displayID: UInt32) {
         guard activeConfig.displayID != displayID else { return }
         activeConfig.displayID = displayID
         connection.send(.updateConfigPatch(StreamConfigPatch(displayID: displayID)))
     }
 
-    func requestKeyframeNow() {
+    public func requestKeyframeNow() {
         connection.send(.requestKeyframe)
     }
 
-    func pushLocalClipboardNow() {
+    public func pushLocalClipboardNow() {
         if state.isConnected, let notice = clipboardSync.pushLocalClipboard(clientDeviceID: clientDeviceID, over: connection) {
             showBriefly(notice)
         }

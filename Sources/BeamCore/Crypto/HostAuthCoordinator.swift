@@ -14,10 +14,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         public let pathKind: TransportPathKind
         public let clientDeviceID: String
         public let clientDeviceName: String
-        let remoteKey: String
-        let authMode: HandshakeAuthMode
-        let sharedSecret: SharedSecret
-        let transcript: Data
+        public let remoteKey: String
+        public let authMode: HandshakeAuthMode
+        public let sharedSecret: SharedSecret
+        public let transcript: Data
     }
 
     /// Whoever is rejected is told why and disconnected.
@@ -70,10 +70,10 @@ public final class HostAuthCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    let hostID: String
+    public let hostID: String
     public let pairingManager: PairingSessionManager
-    let preAuthGuard: PreAuthConnectionGuard
-    let rateLimiter: AuthRateLimiter
+    public let preAuthGuard: PreAuthConnectionGuard
+    public let rateLimiter: AuthRateLimiter
 
     private var registeredDevice: RegisteredDevice?
     private var pendingHandshakes: [ObjectIdentifier: PendingHandshake] = [:]
@@ -96,7 +96,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         self.rateLimiter = rateLimiter
     }
 
-    var currentRegisteredDevice: RegisteredDevice? {
+    public var currentRegisteredDevice: RegisteredDevice? {
         lock.withLock { registeredDevice }
     }
 

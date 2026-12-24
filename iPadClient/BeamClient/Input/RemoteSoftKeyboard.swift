@@ -2,7 +2,7 @@ import UIKit
 import BeamCore
 
 /// Hidden UITextField proxy that forwards coding `UIKeyCommand`s to `RemoteInputSurfaceView` even while soft keyboard is open.
-final class BeamIMETextField: UITextField {
+internal final class BeamIMETextField: UITextField {
     weak var shortcutDelegateView: RemoteInputSurfaceView?
 
     override var keyCommands: [UIKeyCommand]? {
@@ -12,7 +12,7 @@ final class BeamIMETextField: UITextField {
 
 /// On-screen iPadOS software keyboard & Korean Hangul IME proxy for `RemoteInputSurfaceView`.
 extension RemoteInputSurfaceView: UITextFieldDelegate {
-    func setupIMEProxy() {
+    internal func setupIMEProxy() {
         imeTextField.shortcutDelegateView = self
         imeTextField.alpha = 0.01
         imeTextField.autocorrectionType = .no
@@ -27,7 +27,7 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
         resetIMESentinel()
     }
 
-    func setSoftKeyboardVisible(_ visible: Bool) {
+    internal func setSoftKeyboardVisible(_ visible: Bool) {
         if visible {
             if !imeTextField.isFirstResponder {
                 resetIMESentinel()
@@ -42,7 +42,7 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
         }
     }
 
-    func resetIMESentinel() {
+    internal func resetIMESentinel() {
         isResettingIMEField = true
         imeTextField.text = imeSentinel
         imeProcessor.reset()
@@ -51,7 +51,7 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
 
     /// Commits any pending Korean syllable and resets both the hidden field and `SoftKeyboardIMEProcessor`
     /// before clicks, drags, arrow keys, shortcuts, Return, keyboard dismissal, or virtual bar buttons.
-    func commitAndResetIME() {
+    internal func commitAndResetIME() {
         guard !isApplyingIMEAction else { return }
         let currentText = imeTextField.text ?? ""
         let hasPending = (currentText != imeSentinel) || (imeTextField.markedTextRange != nil) || imeProcessor.hasPendingCommittedBuffer
@@ -64,7 +64,7 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
         applyIMEAction(action)
     }
 
-    @objc func imeEditingChanged() {
+    @objc internal func imeEditingChanged() {
         guard !isResettingIMEField else { return }
         let fullText = imeTextField.text ?? ""
         let markedStartOffset: Int? = imeTextField.markedTextRange.map { range in
@@ -99,13 +99,13 @@ extension RemoteInputSurfaceView: UITextFieldDelegate {
         }
     }
 
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         commitAndResetIME()
         session?.tapKey(KeyCodeMap.macKeyReturn, modifiers: stickyModifiers)
         return false
     }
 
-    func textFieldDidEndEditing(_ textField: UITextField) {
+    public func textFieldDidEndEditing(_ textField: UITextField) {
         commitAndResetIME()
         onSoftKeyboardDismissed?()
     }

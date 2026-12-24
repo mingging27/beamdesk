@@ -2,7 +2,7 @@ import Foundation
 
 /// Encodes/decodes encrypted UDP path verification probes (`InnerPayloadType.udpPathProbe` / `.udpPathAck`).
 public enum UDPProbeCodec {
-    static func encodeProbe(nonce: UInt64) -> Data {
+    public static func encodeProbe(nonce: UInt64) -> Data {
         var out = Data(capacity: 9)
         out.append(InnerPayloadType.udpPathProbe.rawValue)
         out.appendBigEndian(nonce)

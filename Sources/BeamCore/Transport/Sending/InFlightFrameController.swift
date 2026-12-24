@@ -2,9 +2,9 @@ import Foundation
 
 /// Host-side pre-encode in-flight frame & byte limiter with injectable time for deterministic simulation tests.
 /// - Counts in-flight frames strictly via an explicit unacknowledged frame map (NEVER `sentID - ackedID`).
-/// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)** of the
-///   quietest of the last 10 seconds, capped at 200ms (preventing self-induced queueing delay from inflating the window).
-/// - Additional byte-in-flight cap: what the line can carry in `baseRTT + 60ms`, while ALWAYS allowing at least 2 frames.
+/// - Dynamic frame limit: `ceil(clampedBaseRTT / frameInterval) + 2` where `baseRTT` is the **lower 10% (p10)**
+///   of RTT samples in the last 10s, capped at 200ms (preventing self-induced queueing delay from inflating the window).
+/// - Additional byte-in-flight cap: `measuredThroughputBytesPerSec * (baseRTT + 60ms)`, while ALWAYS allowing at least 2 frames.
 /// - Pre-encode gate: when at/above limit, caller does NOT encode and overwrites a single waiting slot;
 ///   already-encoded frames are never dropped.
 /// - On ACK arrival, immediately signals draining the waiting slot so the final static scene is always sent.
@@ -32,12 +32,12 @@ public final class InFlightFrameController: @unchecked Sendable {
         let wasAppLimited: Bool
     }
 
-    static let maxEffectiveRTTMs: Double = 200.0
-    static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
-    static let alwaysAllowedMinFrames: Int = 2
+    public static let maxEffectiveRTTMs: Double = 200.0
+    public static let byteBudgetHeadroomSeconds: TimeInterval = 0.060
+    public static let alwaysAllowedMinFrames: Int = 2
 
     private let lock = NSLock()
-    let linkEstimator: LinkEstimator
+    public let linkEstimator: LinkEstimator
     private var targetFPS: Int
     private let ackStallTimeoutSeconds: TimeInterval
     private let recoveryKeyframeIntervalSeconds: TimeInterval
@@ -55,7 +55,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var lastKnownFrameBytes: Int = 0
 
     private var hasPendingFrame: Bool = false
-    private var lastRecoveryKeyframeAt: TimeInterval?
+    private var lastRecoveryKeyframeAt: TimeInterval? = nil
     private var isInAckStallRecovery: Bool = false
 
     public init(
@@ -71,7 +71,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     /// Computes `ceil(clampedBaseRTT / frameInterval) + 2` with RTT clamped to `[0, 200ms]`.
-    static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
+    public static func computeInFlightLimit(baseRTTMs: Double, targetFPS: Int) -> Int {
         let fps = max(1, min(StreamLimits.maxFPS, targetFPS))
         let clampedRTT = max(0.0, min(Self.maxEffectiveRTTMs, baseRTTMs))
         let framesInRTT = (clampedRTT * Double(fps)) / 1_000.0
@@ -243,12 +243,15 @@ public final class InFlightFrameController: @unchecked Sendable {
         }
     }
 
-    /// The frame that was counted by `didBeginEncoding()` is encoded and will now be sent.
-    /// Ignores callbacks from a stale pipeline generation.
+    /// Records that a frame was produced/submitted and will be transmitted over UDP.
+    /// Pass `fromPendingEncode: true` when transitioning a frame that was counted via `didBeginEncoding()`.
+    /// If `generation` is provided and does not match `currentPipelineGeneration`, the stale callback is ignored cleanly.
     @discardableResult
     public func didSubmitFrame(
         frameID: UInt32,
         wireBytes: Int = 0,
+        fromPendingSlot: Bool = false,
+        fromPendingEncode: Bool = false,
         isRecoveryKeyframe: Bool = false,
         generation: UInt64? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -258,7 +261,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             if let gen = generation, gen != activePipelineGeneration {
                 return false
             }
-            pendingEncodeCount = max(0, pendingEncodeCount - 1)
+            if fromPendingEncode {
+                pendingEncodeCount = max(0, pendingEncodeCount - 1)
+            }
             let effectiveBytes = wireBytes > 0 ? wireBytes : lastKnownFrameBytes
             if wireBytes > 0 {
                 lastKnownFrameBytes = wireBytes
@@ -277,6 +282,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             )
             if frameID > highestSentFrameID {
                 highestSentFrameID = frameID
+            }
+            if fromPendingSlot {
+                hasPendingFrame = false
             }
             if isRecoveryKeyframe {
                 lastRecoveryKeyframeAt = now
@@ -320,9 +328,9 @@ public final class InFlightFrameController: @unchecked Sendable {
             let ackedBytes = ackedEntries.values.reduce(0) { $0 + $1.wireBytes }
             let oldestAckedSentAt = ackedEntries.values.map(\.sentAt).min()
 
-            var measuredRTT: Double?
-            var ackedSentAt: TimeInterval?
-            var sampleBps: Double?
+            var measuredRTT: Double? = nil
+            var ackedSentAt: TimeInterval? = nil
+            var sampleBps: Double? = nil
             let isCleanDelivery = !ack.flags.contains(.abandoned) && !ack.flags.contains(.retransmit)
 
             if isCleanDelivery {
@@ -441,9 +449,8 @@ public final class InFlightFrameController: @unchecked Sendable {
     }
 
     private func currentByteLimitLocked(now: TimeInterval) -> Int? {
-        guard linkEstimator.isRecentlyQueued(now: now), let capacity = linkEstimator.capacityBytesPerSec(now: now) else { return nil }
-        // While somebody types, little gets through because little is sent. That says nothing about the line.
-        let bps = max(capacity, Double(StreamLimits.minBitrateKbps) * 125)
+        guard let bps = linkEstimator.measuredThroughputBytesPerSec, bps > 0 else { return nil }
+        guard linkEstimator.isRecentlyQueued(now: now) else { return nil }
         let clampedBaseRTTSec = max(0.0, min(Self.maxEffectiveRTTMs, linkEstimator.baseRTTMs(now: now))) / 1_000.0
         let budget = bps * (clampedBaseRTTSec + Self.byteBudgetHeadroomSeconds)
         return max(1, Int(budget.rounded()))

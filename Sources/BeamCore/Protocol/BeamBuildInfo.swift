@@ -3,7 +3,7 @@ import Foundation
 /// Build metadata stamped into Mac (`build_mac_app.sh`) and iPad (`Xcode` build phase) Info.plists.
 /// Displayed in both Settings views and the iPad measurement HUD so installed builds are always identifiable.
 public enum BeamBuildInfo {
-    static var appVersion: String {
+    public static var appVersion: String {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? "1.0.0" : raw
@@ -15,7 +15,7 @@ public enum BeamBuildInfo {
         return raw.isEmpty ? "dev" : raw
     }
 
-    static var buildDate: String {
+    public static var buildDate: String {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "BeamBuildDate") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? "local" : raw

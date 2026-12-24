@@ -10,8 +10,6 @@ final class TypingSimulation {
         var oneWay: TimeInterval = 0.025
         var jitter: TimeInterval = 0.006
         var megabitsPerSecond = 20.0
-        /// The operator lets this much through and throws the rest away, as some do once a data plan is used up.
-        var policedMegabitsPerSecond: Double?
         /// Share of all packets that disappear one by one.
         var lossRate = 0.0
         /// Share of the time in which nothing gets through, in pieces of about `outageLength`.
@@ -32,19 +30,12 @@ final class TypingSimulation {
         var delays: [Double] = []
         var keyframes = 0
         var keysPressed = 0
-        /// Pictures with something new in them, per second in which the screen moved.
-        var picturesPerSecond: Double { Double(picturesShown) / secondsInMotion }
-        var picturesShown = 0
-        var secondsInMotion = 0.0
-        /// How often the quality went down.
-        var qualityDrops = 0
 
         func percentile(_ p: Double) -> Double { LatencyMetricsTracker.percentile(sorted: delays.sorted(), p: p) }
         var summary: String {
             String(
-                format: "p50 %.0f  p95 %.0f  p99 %.0f  max %.0f ms  (%d of %d keys, %d keyframes, %.0f pictures/s, %d quality drops)",
-                percentile(0.5), percentile(0.95), percentile(0.99), delays.max() ?? 0, delays.count, keysPressed, keyframes,
-                secondsInMotion > 0 ? picturesPerSecond : 0.0, qualityDrops
+                format: "p50 %.0f  p95 %.0f  p99 %.0f  max %.0f ms  (%d of %d keys, %d keyframes)",
+                percentile(0.5), percentile(0.95), percentile(0.99), delays.max() ?? 0, delays.count, keysPressed, keyframes
             )
         }
     }
@@ -73,15 +64,8 @@ final class TypingSimulation {
 
     private let network: Network
     private let activity: Activity
-    private var fps: Int
-    private var bitrateKbps: Int
-    private let config: StreamConfig
-    private let path: TransportPathKind?
-    /// nil keeps the quality.
-    private let quality: CodingQualityController?
-    private var settling = LinkSettling(startedAt: 0)
-    private var lastRTT: TimeInterval = 0
-    private var reportedLoss = (rate: 0.0, samples: 0)
+    private let fps: Int
+    private let bitrateKbps: Int
     private var random = DeterministicRNG(seed: 0x7E57_2026)
     private var events: [(at: TimeInterval, order: Int, run: () -> Void)] = []
     private var order = 0
@@ -89,7 +73,6 @@ final class TypingSimulation {
     private var result = Result()
     private let duration: TimeInterval
 
-    private var credit = (bytes: 0.0, at: 0.0)
     private var busyUntil = [0.0, 0.0]
     private var lastArrival = [0.0, 0.0]
     private var lastRadioActivity: TimeInterval = 0
@@ -113,28 +96,13 @@ final class TypingSimulation {
     private var pumpAt: TimeInterval?
     private var isDecoding = false
 
-    /// Keeps this quality all the time.
-    convenience init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, seconds: TimeInterval = 120) {
-        self.init(activity, on: network, config: StreamConfig(fps: fps, targetBitrateKbps: bitrateKbps), path: nil, seconds: seconds)
-    }
-
-    /// Adapts the quality as the app does.
-    convenience init(_ activity: Activity = .typing, on network: Network, path: TransportPathKind, seconds: TimeInterval = 120) {
-        self.init(activity, on: network, config: StreamConfig(), path: path, seconds: seconds)
-    }
-
-    private init(_ activity: Activity, on network: Network, config: StreamConfig, path: TransportPathKind?, seconds: TimeInterval) {
+    init(_ activity: Activity = .typing, on network: Network, fps: Int = 30, bitrateKbps: Int = 8_000, seconds: TimeInterval = 120) {
         self.network = network
         self.activity = activity
-        self.config = config
-        self.path = path
-        let start = path.map { config.limited(to: $0, isSettled: false) } ?? config
-        fps = start.fps
-        bitrateKbps = start.targetBitrateKbps
+        self.fps = fps
+        self.bitrateKbps = bitrateKbps
         duration = seconds
-        let estimator = LinkEstimator()
-        flow = InFlightFrameController(targetFPS: start.fps, linkEstimator: estimator)
-        quality = path == nil ? nil : CodingQualityController(config: start, linkEstimator: estimator)
+        flow = InFlightFrameController(targetFPS: fps, linkEstimator: LinkEstimator())
         planTrouble()
     }
 
@@ -142,10 +110,6 @@ final class TypingSimulation {
         captureScreen(newestKey: -1)
         every(0.05) { [unowned self] in self.hostMaintenance() }
         every(0.1) { [unowned self] in self.clientMaintenance() }
-        every(1) { [unowned self] in
-            let loss = self.reassembler.recentLossStats(now: self.now)
-            self.sendTCP(bytes: 180) { [unowned self] in self.lossReported(rate: loss.lossRate, samples: loss.sampleCount) }
-        }
         ping()
         switch activity {
         case .typing: type(from: 1)
@@ -200,13 +164,6 @@ final class TypingSimulation {
     @discardableResult
     private func send(_ direction: Direction, bytes: Int, _ deliver: @escaping () -> Void) -> Bool {
         let lane = direction.rawValue
-        if direction == .down, let limit = network.policedMegabitsPerSecond.map({ $0 * 125_000 }) {
-            // At most what fits into a tenth of a second passes at once.
-            credit.bytes = min(0.1 * limit, credit.bytes + (now - credit.at) * limit)
-            credit.at = now
-            guard credit.bytes >= Double(bytes) else { return false }
-            credit.bytes -= Double(bytes)
-        }
         busyUntil[lane] = max(busyUntil[lane], now) + Double(bytes) * 8 / (network.megabitsPerSecond * 1_000_000)
         let atRadio = busyUntil[lane] + network.oneWay * (direction == .down ? 0.6 : 0.1)
         guard random.nextUnitDouble() >= network.lossRate, !outages.contains(where: { $0.contains(atRadio) }) else { return false }
@@ -285,7 +242,6 @@ final class TypingSimulation {
     /// The whole picture changes with every refresh. Counts how old each change is when it becomes visible.
     private func scroll(from start: TimeInterval) {
         for gesture in stride(from: start, to: duration, by: 2) {
-            result.secondsInMotion += 1.5
             for step in 0..<90 {
                 at(gesture + Double(step) / 60) { [unowned self] in
                     self.pressedAt.append(self.now)
@@ -340,26 +296,9 @@ final class TypingSimulation {
         let lastInputAt = sentInputs.last?.at ?? -10
         after(now - lastInputAt < 1.5 ? 0.025 : 0.1) { [unowned self] in self.ping() }
         if now - lastInputAt < 0.1 { repeatInputs() }
-        let sentAt = now
-        send(.up, bytes: 140) { [unowned self, lastRTT] in
-            self.pingArrived(lastRTT: lastRTT)
-            self.send(.down, bytes: 150) { [unowned self] in self.pongArrived(sentAt: sentAt) }
+        send(.up, bytes: 140) { [unowned self] in
+            self.send(.down, bytes: 150) { [unowned self] in self.act(on: self.reassembler.somethingElseArrived(now: self.now)) }
         }
-    }
-
-    private func pongArrived(sentAt: TimeInterval) {
-        lastRTT = now - sentAt
-        reassembler.roundTrip += (lastRTT - reassembler.roundTrip) / 8
-        act(on: reassembler.somethingElseArrived(now: now))
-    }
-
-    private func pingArrived(lastRTT: TimeInterval) {
-        guard let quality, path == .tailscale, !settling.isSettled else { return }
-        settling.pingArrived(at: now, rtt: lastRTT)
-        guard settling.isSettled else { return }
-        let limits = config.limited(to: .tailscale, isSettled: true)
-        _ = quality.raiseLimits(fps: limits.fps, bitrateKbps: limits.targetBitrateKbps)
-        useQuality(of: quality)
     }
 
     // MARK: - The Mac
@@ -411,13 +350,13 @@ final class TypingSimulation {
         frameNumber += 1
         pictures[frameNumber] = picture
         let bytes = picture.isKeyframe
-            ? flow.keyframeBudgetBytes(isCongested: quality?.isCurrentlyCongested ?? false, fallbackKbps: bitrateKbps, now: now)
+            ? flow.keyframeBudgetBytes(isCongested: false, fallbackKbps: bitrateKbps, now: now)
             : Int(activity == .typing ? random(1_200...6_000) : random(0.7...1.3) * Double(bitrateKbps * 125 / fps))
         if picture.isKeyframe {
             result.keyframes += 1
             sendQueue.reservePendingKeyframe()
         }
-        flow.didSubmitFrame(frameID: frameNumber, wireBytes: bytes, now: now)
+        flow.didSubmitFrame(frameID: frameNumber, wireBytes: bytes, fromPendingEncode: true, now: now)
         let frame = EncodedVideoFrame(
             frameID: frameNumber,
             timestampUs: UInt64(now * 1_000_000),
@@ -429,7 +368,6 @@ final class TypingSimulation {
         )
         var shards = FrameChunker.chunk(frame: frame, fecEnabled: true, fecGroupSize: picture.isKeyframe ? 4 : 8)
         sentFrames.add(shards)
-        flow.updateFrameWireBytes(frameID: frameNumber, wireBytes: shards.reduce(0) { $0 + $1.encodeInner().count + 32 })
         if !picture.isKeyframe, shards.last?.group == 0 { parityToSendLater[frameNumber] = shards.removeLast() }
         enqueue(shards, isKeyframe: picture.isKeyframe)
         if picture.isKeyframe { sendQueue.releasePendingKeyframe() }
@@ -437,9 +375,8 @@ final class TypingSimulation {
     }
 
     private var bytesPerSecond: Double {
-        let isCongested = quality?.isCurrentlyCongested ?? false
-        let estimate = flow.pacingBandwidthBytesPerSec(isCongested: isCongested, fallbackKbps: bitrateKbps, now: now)
-        return PacketPacer.bytesPerSecond(estimate: estimate, isCongested: isCongested)
+        let estimate = flow.pacingBandwidthBytesPerSec(isCongested: false, fallbackKbps: bitrateKbps, now: now)
+        return PacketPacer.bytesPerSecond(estimate: estimate, isCongested: false)
     }
 
     private func enqueue(_ shards: [VideoShardPacket], isKeyframe: Bool) {
@@ -490,10 +427,7 @@ final class TypingSimulation {
                 self.act(on: self.reassembler.hostAnnounced(latestFrameID: notice.latestFrameID, now: self.now))
             }
         }
-        if flow.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendQueue.isSendingKeyframe(at: now)) {
-            adaptQuality(isAckStalled: true)
-            sendKeyframeNow()
-        }
+        if flow.shouldSendRecoveryKeyframe(now: now, isSendingKeyframe: sendQueue.isSendingKeyframe(at: now)) { sendKeyframeNow() }
     }
 
     private func keyframeRequested() {
@@ -512,33 +446,7 @@ final class TypingSimulation {
     }
 
     private func received(_ ack: FrameAckPacket) {
-        let result = flow.onFrameAck(ack, now: now)
-        if result.accepted { adaptQuality() }
-        if result.shouldDrainPendingSlot { drainWaitingPicture() }
-    }
-
-    private func adaptQuality(isAckStalled: Bool = false) {
-        guard let quality else { return }
-        _ = quality.evaluate(
-            now: now,
-            lossRate1s: reportedLoss.rate,
-            lossSampleCount1s: reportedLoss.samples,
-            deferredCaptureRatio1s: flow.deferredCaptureRatio1s(now: now),
-            isAckStalled: isAckStalled
-        )
-        useQuality(of: quality)
-    }
-
-    private func lossReported(rate: Double, samples: Int) {
-        reportedLoss = (rate, samples)
-        if samples >= 20, rate >= 0.05 { adaptQuality() }
-    }
-
-    private func useQuality(of quality: CodingQualityController) {
-        if quality.currentBitrateKbps < bitrateKbps { result.qualityDrops += 1 }
-        fps = quality.currentFPS
-        bitrateKbps = quality.currentBitrateKbps
-        flow.updateTargetFPS(fps)
+        if flow.onFrameAck(ack, now: now).shouldDrainPendingSlot { drainWaitingPicture() }
     }
 
     // MARK: - The iPad
@@ -618,7 +526,6 @@ final class TypingSimulation {
     private func shown(_ frameID: UInt32) {
         acknowledge(frameID)
         guard let picture = pictures[frameID] else { return }
-        if shownKeys <= picture.newestKey { result.picturesShown += 1 }
         while shownKeys <= picture.newestKey {
             result.delays.append((now - pressedAt[shownKeys]) * 1_000)
             shownKeys += 1

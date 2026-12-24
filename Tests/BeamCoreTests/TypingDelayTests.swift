@@ -14,12 +14,6 @@ final class TypingDelayTests: XCTestCase {
         check(TypingSimulation(.typing, on: .init(), seconds: 40).run(), p95: 160, p99: 170)
     }
 
-    /// By way of a relay in another country. Little gets through while somebody types, but only because little is sent.
-    func testLittleTrafficDoesNotPassForASlowLine() {
-        let relay = TypingSimulation.Network(oneWay: 0.055, jitter: 0.02, lossRate: 0.006, outageRate: 0.004)
-        check(TypingSimulation(.typing, on: relay, seconds: 120).run(), p95: 250, p99: 300)
-    }
-
     /// Radio links lose everything for a few hundredths of a second now and then.
     func testShortOutagesAreHardlyNoticedWhileTyping() {
         check(TypingSimulation(.typing, on: .init(lossRate: 0.003, outageRate: 0.01), seconds: 120).run(), p95: 180, p99: 260)
@@ -27,14 +21,6 @@ final class TypingDelayTests: XCTestCase {
 
     func testShortOutagesAreHardlyNoticedWhileScrolling() {
         check(TypingSimulation(.scrolling, on: .init(lossRate: 0.003, outageRate: 0.01), seconds: 40).run(), p95: 250, p99: 350)
-    }
-
-    /// Measured on a phone hotspot: about one packet in 200 got lost, and scrolling showed only 18 pictures a second.
-    func testAFewLostPacketsDoNotMakeScrollingChoppy() {
-        let hotspot = TypingSimulation.Network(oneWay: 0.021, jitter: 0.01, lossRate: 0.006, outageRate: 0.004)
-        let result = TypingSimulation(.scrolling, on: hotspot, fps: 60, seconds: 40).run()
-        check(result, p95: 120, p99: 160)
-        XCTAssertGreaterThan(result.picturesPerSecond, 50, result.summary)
     }
 
     /// Nothing can be shown during a stall, but nothing should be added to it either.

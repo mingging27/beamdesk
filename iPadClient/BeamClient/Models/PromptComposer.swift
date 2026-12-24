@@ -28,7 +28,7 @@ final class PromptComposer: ObservableObject {
         patience?.cancel()
         patience = Task { [weak self] in
             // Long enough for a reconnect on a phone hotspot.
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             if !Task.isCancelled { self?.draft.giveUpWaiting() }
         }
     }

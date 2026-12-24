@@ -7,7 +7,7 @@ public final class ClientAckAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var highestProcessedFrameID: UInt32 = 0
     private var activeFrameIDs: Set<UInt32> = []
-    private var lastAckPacket: FrameAckPacket?
+    private var lastAckPacket: FrameAckPacket? = nil
 
     public init() {}
 

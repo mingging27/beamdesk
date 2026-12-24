@@ -125,8 +125,7 @@ final class SendOrderTests: XCTestCase {
                     wireTotal += sz
                     prepared.append((outer, sz))
                 }
-                flow.didBeginEncoding(fromPendingSlot: fromPending)
-                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, now: t)
+                flow.didSubmitFrame(frameID: fid, wireBytes: wireTotal, fromPendingSlot: fromPending, now: t)
                 let pacingBps = flow.pacingBandwidthBytesPerSec(
                     isCongested: qc.isCurrentlyCongested,
                     fallbackKbps: qc.currentBitrateKbps,
@@ -307,16 +306,16 @@ final class SendOrderTests: XCTestCase {
         XCTAssertEqual(qc.currentLongEdge, 2360, "타이핑 중 화질(해상도)이 한 번도 내려가면 안 됩니다.")
     }
 
-    /// The loss rate of the few packets that typing needs MUST NOT trigger quality reduction,
-    /// while that of a moving picture DOES; low throughput only counts when deferredCaptureRatio1s >= 0.30.
+    /// Loss rate with fewer than 20 frames in last 1s MUST NOT trigger quality reduction,
+    /// while >= 20 samples DOES trigger backoff; throughputCongested requires deferredCaptureRatio1s >= 0.30.
     func testLossRateSampleCountGateAndDeferredCaptureRatioGate() {
         let link = LinkEstimator()
         let qc = CodingQualityController(linkEstimator: link)
 
-        // 50 packets in last 1s with 20% loss -> MUST NOT reduce quality!
+        // 5 samples in last 1s with 20% loss -> MUST NOT reduce quality!
         link.recordAck(rttMs: 40, bytesPerSec: 500_000, now: 1.0)
-        let smallSampleDec = qc.evaluate(now: 1.0, lossRate1s: 0.20, lossSampleCount1s: 50)
-        XCTAssertEqual(smallSampleDec.targetFPS, 60, "최근 1초에 온 조각이 적으면 손실률로 화질을 낮추면 안 됩니다.")
+        let smallSampleDec = qc.evaluate(now: 1.0, lossRate1s: 0.20, lossSampleCount1s: 5)
+        XCTAssertEqual(smallSampleDec.targetFPS, 60, "최근 1초 표본이 20장 미만이면 손실률로 화질을 낮추면 안 됩니다.")
 
         // Low throughput while deferredCaptureRatio1s < 0.30 (e.g. 0.10) -> MUST NOT trigger throughput congestion!
         for i in 1...10 {
@@ -326,18 +325,9 @@ final class SendOrderTests: XCTestCase {
             XCTAssertEqual(d.targetFPS, 60, "대기 칸 밀림 비율이 30% 미만이면 전송량 부족 혼잡으로 오판하면 안 됩니다.")
         }
 
-        // 25 frames of 10 packets with 20% loss -> MUST reduce FPS!
-        let realLossDec = qc.evaluate(now: 2.2, lossRate1s: 0.20, lossSampleCount1s: 250)
-        XCTAssertLessThan(realLossDec.targetFPS, 60, "움직이는 화면의 조각을 이렇게 많이 잃으면 화질을 낮춰야 합니다.")
-    }
-
-    /// Seen at home while typing: two lost packets a second, repaired without a visible delay, blurred the picture for ten seconds.
-    func testAFewLostPacketsNeverLowerTheQuality() {
-        let qc = CodingQualityController()
-        for step in 0..<20 {
-            _ = qc.evaluate(now: 1 + Double(step) * 0.1, lossRate1s: 3.0 / 30, lossSampleCount1s: 30)
-        }
-        XCTAssertEqual([qc.currentFPS, qc.currentBitrateKbps], [60, 12_000])
+        // Now >= 20 samples with 20% loss -> MUST reduce FPS!
+        let realLossDec = qc.evaluate(now: 2.2, lossRate1s: 0.20, lossSampleCount1s: 25)
+        XCTAssertLessThan(realLossDec.targetFPS, 60, "최근 1초 표본이 20장 이상이고 손실률이 5% 이상이면 화질을 낮춰야 합니다.")
     }
 
     // MARK: - Pipeline Restart Uses QualityController Current Values + Single-Flight Coalescer
@@ -347,7 +337,7 @@ final class SendOrderTests: XCTestCase {
         // Drop quality via real loss
         for i in 0..<8 {
             let t = 1.0 + Double(i) * 0.4
-            _ = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 300, deferredCaptureRatio1s: 0.5)
+            _ = qc.evaluate(now: t, lossRate1s: 0.25, lossSampleCount1s: 30, deferredCaptureRatio1s: 0.5)
         }
         XCTAssertLessThan(qc.currentFPS, 60)
         XCTAssertLessThan(qc.currentBitrateKbps, 12_000)

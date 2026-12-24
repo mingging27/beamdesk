@@ -42,7 +42,7 @@ enum SharpnessReport {
             print("[FAIL] 합성 화면을 만들지 못함")
             return 1
         }
-        let typical = [Connection(kbps: 3_000, fps: 30), Connection(kbps: 8_000, fps: 60), Connection(kbps: 12_000, fps: 60)]
+        let typical = [Connection(kbps: 3_000, fps: 15), Connection(kbps: 8_000, fps: 30), Connection(kbps: 12_000, fps: 60)]
         print("바뀐 직후 → 선명화 1회 → 2회 ... (크기와, 글자 부분이 원본과 비슷한 정도. dB가 클수록 선명)")
         for connection in typical + arguments.compactMap(Connection.init(argument:)) {
             print("\n[\(connection.title)]")

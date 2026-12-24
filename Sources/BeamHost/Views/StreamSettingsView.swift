@@ -1,10 +1,10 @@
 import SwiftUI
 import BeamCore
 
-struct StreamSettingsView: View {
+public struct StreamSettingsView: View {
     @ObservedObject var viewModel: HostViewModel
 
-    var body: some View {
+    public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("화질 · 코딩 기본 설정")
@@ -84,7 +84,7 @@ struct StreamSettingsView: View {
                     } header: {
                         Text("밖에서 접속할 때 (Tailscale)")
                     } footer: {
-                        Text("처음 10초는 데이터를 적게 쓰고, 연결이 안정되면 올립니다. 글자 선명도(해상도)는 집과 같습니다.")
+                        Text("처음 10초는 15fps로 시작해 연결이 안정되면 올립니다. 글자 선명도(해상도)는 집과 같습니다.")
                     }
 
                     Section("전송 · 오디오 · 동기화") {

@@ -11,7 +11,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     private let ackAccumulator = ClientAckAccumulator()
     private let keyframeScheduler: KeyframeRequestScheduler
     private var totalKeyframeRequests = 0
-    let videoDecoder = VideoDecoder()
+    public let videoDecoder = VideoDecoder()
 
     public var sessionProvider: (@Sendable () -> E2EESession?)?
     public var sendEncryptedUDP: (@Sendable (OuterPacket) -> Void)?

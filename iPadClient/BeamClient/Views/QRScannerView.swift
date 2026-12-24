@@ -4,12 +4,12 @@ import AVFoundation
 import BeamCore
 
 /// Scans the QR code that BeamDesk shows on the Mac.
-struct QRScannerView: View {
+public struct QRScannerView: View {
     @Environment(\.dismiss) private var dismiss
     let onScanned: (PairingPayload) -> Void
     @State private var errorMessage: String?
 
-    var body: some View {
+    public var body: some View {
         NavigationStack {
             ZStack {
                 QRCameraPreview { code in

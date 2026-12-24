@@ -5,7 +5,7 @@ import Foundation
 /// Layout: `[number of the first:4]`, then `[length:2][TrackedInputPacket]` for each.
 public struct NumberedInputs: Equatable, Sendable {
     public let first: UInt32
-    let inputs: [TrackedInputPacket]
+    public let inputs: [TrackedInputPacket]
 
     public init(first: UInt32, inputs: [TrackedInputPacket]) {
         self.first = first
@@ -26,7 +26,7 @@ public struct NumberedInputs: Equatable, Sendable {
         self.init(first: first, inputs: inputs)
     }
 
-    func encodeInner() -> Data {
+    public func encodeInner() -> Data {
         var out = Data([InnerPayloadType.numberedInputs.rawValue])
         out.appendBigEndian(first)
         for body in inputs.map({ $0.encodeBody() }) {

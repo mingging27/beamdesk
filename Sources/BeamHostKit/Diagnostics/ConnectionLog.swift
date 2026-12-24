@@ -4,25 +4,22 @@ import BeamCore
 /// Writes how each connection did to a file, one line of JSON per report of the iPad, for whoever works on the app. Off
 /// unless a folder is named, which `Scripts/install.sh` does. Contains numbers only: no input, no picture, no address.
 public final class ConnectionLog: @unchecked Sendable {
-    public struct Entry: Encodable, Sendable {
-        var at = Date()
-        var macVersion = BeamBuildInfo.gitCommit
-        let path: TransportPathKind
+    public struct Entry: Encodable {
+        public var at = Date()
+        public var macVersion = BeamBuildInfo.gitCommit
+        public let path: TransportPathKind
         /// See `TailscaleRoute`.
-        let tailscaleRoute: String?
+        public let tailscaleRoute: String?
         /// What the Mac currently aims for.
-        let fps: Int
-        let kbps: Int
-        /// How often the quality went down since the iPad connected, by reason.
-        let qualityDrops: [String: Int]
-        let report: ConnectionReport
+        public let fps: Int
+        public let kbps: Int
+        public let report: ConnectionReport
 
-        public init(path: TransportPathKind, tailscaleRoute: String?, fps: Int, kbps: Int, qualityDrops: [String: Int] = [:], report: ConnectionReport) {
+        public init(path: TransportPathKind, tailscaleRoute: String?, fps: Int, kbps: Int, report: ConnectionReport) {
             self.path = path
             self.tailscaleRoute = tailscaleRoute
             self.fps = fps
             self.kbps = kbps
-            self.qualityDrops = qualityDrops
             self.report = report
         }
     }
@@ -47,11 +44,10 @@ public final class ConnectionLog: @unchecked Sendable {
     }
 
     /// - Parameter clientAddress: where Tailscale has to look for the iPad. It is not written down.
-    func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, quality: CodingQualityController) {
-        let (fps, kbps, drops) = (quality.currentFPS, quality.currentBitrateKbps, quality.dropsByReason)
+    public func write(_ report: ConnectionReport, path: TransportPathKind, clientAddress: String?, fps: Int, kbps: Int) {
         queue.async { [self] in
             let route = path == .tailscale ? clientAddress.flatMap(currentRoute) : nil
-            append(Entry(path: path, tailscaleRoute: route, fps: fps, kbps: kbps, qualityDrops: drops, report: report))
+            append(Entry(path: path, tailscaleRoute: route, fps: fps, kbps: kbps, report: report))
         }
     }
 

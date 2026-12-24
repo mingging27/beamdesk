@@ -15,13 +15,13 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private var ephemeralPrivateKey: Curve25519.KeyAgreement.PrivateKey?
-    private var clientNonce = Data()
+    private var clientNonce: Data = Data()
     private var clientDeviceID: String = ""
     private var authMode: HandshakeAuthMode = .registered
 
     public init() {}
 
-    func beginHandshake(clientDeviceID: String, authMode: HandshakeAuthMode) -> ClientHelloPayload {
+    public func beginHandshake(clientDeviceID: String, authMode: HandshakeAuthMode) -> ClientHelloPayload {
         let priv = Curve25519.KeyAgreement.PrivateKey()
         let nonce = E2EESession.randomBytes(32)
         lock.withLock {
@@ -38,7 +38,7 @@ public final class ClientAuthCoordinator: @unchecked Sendable {
         )
     }
 
-    func verifyServerHello(
+    public func verifyServerHello(
         _ serverHello: ServerHelloPayload,
         authKeyData: Data,
         clientDeviceName: String
@@ -138,30 +138,30 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     private var phase: Phase = .idle
     private var authMode: HandshakeAuthMode = .registered
-    private var activeAuthKeyData: Data?
-    private var e2eeSession: E2EESession?
-    private var keySaveErrorMessage: String?
+    private var activeAuthKeyData: Data? = nil
+    private var e2eeSession: E2EESession? = nil
+    private var keySaveErrorMessage: String? = nil
 
     public init(transport: any ClientTransportLayer, keyStore: any ClientDeviceKeyStorage) {
         self.transport = transport
         self.keyStore = keyStore
     }
 
-    var currentPhase: Phase { lock.withLock { phase } }
+    public var currentPhase: Phase { lock.withLock { phase } }
     internal var currentAuthMode: HandshakeAuthMode { lock.withLock { authMode } }
     public var currentSession: E2EESession? { lock.withLock { e2eeSession } }
     public var isAuthenticated: Bool { lock.withLock { phase == .authenticated && e2eeSession != nil } }
     public var lastKeySaveError: String? { lock.withLock { keySaveErrorMessage } }
 
     /// Stores the active auth mode and 256-bit key in this single controller before initiating TCP connection.
-    func configureCredentials(authMode: HandshakeAuthMode, authKeyData: Data) {
+    public func configureCredentials(authMode: HandshakeAuthMode, authKeyData: Data) {
         lock.withLock {
             self.authMode = authMode
             self.activeAuthKeyData = authKeyData
         }
     }
 
-    func clearCachedAuthKey() {
+    public func clearCachedAuthKey() {
         lock.withLock {
             self.activeAuthKeyData = nil
         }
@@ -169,7 +169,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     /// Starts a fresh mutual-auth handshake over TCP using credentials previously stored via `configureCredentials`.
     @discardableResult
-    func beginHandshake(clientDeviceID: String) -> ClientHelloPayload? {
+    public func beginHandshake(clientDeviceID: String) -> ClientHelloPayload? {
         let creds: (HandshakeAuthMode, Data)? = lock.withLock {
             guard let key = self.activeAuthKeyData else { return nil }
             return (self.authMode, key)
@@ -180,7 +180,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     /// Starts a fresh v4 mutual-auth handshake over TCP without exposing any plaintext device name.
     @discardableResult
-    func beginHandshake(
+    public func beginHandshake(
         clientDeviceID: String,
         authMode: HandshakeAuthMode,
         authKeyData: Data
@@ -200,7 +200,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
 
     /// Verifies `ServerHelloPayload` in constant time.
     /// On failure: keeps stored key untouched, never downgrades auth mode, sends NO `AuthConfirm`/input/clipboard, and immediately disconnects!
-    func handleServerHello(_ payload: Data, clientDeviceName: String) -> ServerHelloAction {
+    public func handleServerHello(_ payload: Data, clientDeviceName: String) -> ServerHelloAction {
         let (currentPhase, keyData) = lock.withLock { (phase, activeAuthKeyData) }
         guard currentPhase == .awaitingServerHello,
               let serverHello = try? JSONDecoder().decode(ServerHelloPayload.self, from: payload),
@@ -229,9 +229,9 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     /// Marks the session as mutually authenticated after the host's AES-GCM encrypted `.hostInfo` decrypts cleanly.
     /// If pairing succeeded and a new 256-bit persistent key was granted, persists it to `keyStore` and upgrades mode to `.registered`.
     @discardableResult
-    func confirmHostInfoAuthenticated(hostID: UUID, grantedDeviceKey: String?) -> Data? {
-        var newKeyData: Data?
-        var saveErr: String?
+    public func confirmHostInfoAuthenticated(hostID: UUID, grantedDeviceKey: String?) -> Data? {
+        var newKeyData: Data? = nil
+        var saveErr: String? = nil
         if let grantedDeviceKey, let decoded = PairingKeyCodec.decode256BitKey(grantedDeviceKey) {
             let status = keyStore.saveDeviceKey(grantedDeviceKey, for: hostID)
             if let code = status.errorCode {
@@ -254,7 +254,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     /// Sends an encrypted input packet ONLY after mutual authentication has succeeded.
     /// Returns `false` and sends ZERO bytes before authentication or after auth failure.
     @discardableResult
-    func sendInputPacket(_ inner: Data, overUDP: Bool) -> Bool {
+    public func sendInputPacket(_ inner: Data, overUDP: Bool) -> Bool {
         let session: E2EESession? = lock.withLock {
             guard phase == .authenticated else { return nil }
             return e2eeSession
@@ -273,7 +273,7 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     /// Sends an encrypted clipboard update ONLY after mutual authentication has succeeded.
     /// Returns `false` and sends ZERO bytes before authentication or after auth failure.
     @discardableResult
-    func sendClipboardUpdate(text: String, originID: String) -> Bool {
+    public func sendClipboardUpdate(text: String, originID: String) -> Bool {
         let session: E2EESession? = lock.withLock {
             guard phase == .authenticated else { return nil }
             return e2eeSession
@@ -288,21 +288,21 @@ public final class ClientSecureSessionController: @unchecked Sendable {
     }
 
     /// Encrypts and transmits an inner control payload over TCP using the active E2EE session.
-    func sendEncryptedControl(_ inner: Data) {
+    public func sendEncryptedControl(_ inner: Data) {
         let session = lock.withLock { e2eeSession }
         guard let session, let encrypted = try? session.encryptControl(inner) else { return }
         transport.sendTCP(OuterPacket(type: .encryptedControl, payload: encrypted))
     }
 
     /// Encrypts and transmits an inner media/probe payload over UDP using the active E2EE session.
-    func sendEncryptedUDP(_ inner: Data) {
+    public func sendEncryptedUDP(_ inner: Data) {
         let session = lock.withLock { e2eeSession }
         guard let session, let encrypted = try? session.encryptMedia(inner) else { return }
         transport.sendUDP(OuterPacket(type: .encryptedMedia, payload: encrypted))
     }
 
     /// Decrypts and decodes a received `.encryptedControl` payload. Returns `nil` for anything the Mac did not send.
-    func decryptControlMessage(_ ciphertext: Data) -> ControlMessage? {
+    public func decryptControlMessage(_ ciphertext: Data) -> ControlMessage? {
         let session = lock.withLock { e2eeSession }
         guard let plaintext = try? session?.decryptControl(ciphertext),
               plaintext.first == InnerPayloadType.controlJSON.rawValue else { return nil }

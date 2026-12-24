@@ -7,15 +7,15 @@ public enum StreamLimits {
 
     public static let minBitrateKbps: Int = 1_200
     public static let defaultCodingBitrateKbps: Int = 12_000
-    static let maxBitrateKbps: Int = 40_000
+    public static let maxBitrateKbps: Int = 40_000
 
     public static let codingMaxLongEdge: Int = 2360
     public static let codingMinLongEdge: Int = 1920
     public static let defaultClientWidthPx: Int = 2360
     public static let defaultClientHeightPx: Int = 1640
 
-    static let stallGapThresholdSeconds: TimeInterval = 0.25
-    static let shardInactivityTimeoutSeconds: TimeInterval = 0.16
+    public static let stallGapThresholdSeconds: TimeInterval = 0.25
+    public static let shardInactivityTimeoutSeconds: TimeInterval = 0.16
 
     public static func clampFPS(_ fps: Int) -> Int {
         max(minFPS, min(maxFPS, fps))

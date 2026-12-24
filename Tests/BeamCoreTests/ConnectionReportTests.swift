@@ -90,12 +90,9 @@ final class ConnectionReportTests: XCTestCase {
     func testReportsOfTheIPadEndUpInTheLog() async throws {
         let rig = LoopbackRig(connectionLog: ConnectionLog(folder: folder.path))
         try await rig.startStreaming()
-        rig.server.mediaPipeline.updateClientLossReport(lossRate1s: 0.3, sampleCount1s: 300)
         rig.connection.send(.connectionReport(ConnectionReport(seconds: 7)))
         await rig.wait("기록", atMost: 2) { (try? writtenLines().count) == 1 }
-        let line = try writtenLines()[0]
-        XCTAssertTrue(line.contains(#""path":"Wi-Fi 직접""#), line)
-        XCTAssertTrue(line.contains(#""qualityDrops":{"packetsGetLost":1}"#), "왜 화질을 내렸는지 남아야 합니다. \(line)")
+        XCTAssertTrue(try writtenLines()[0].contains(#""path":"Wi-Fi 직접""#))
         await rig.tearDown()
     }
 

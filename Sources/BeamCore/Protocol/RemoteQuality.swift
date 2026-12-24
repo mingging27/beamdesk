@@ -8,14 +8,15 @@ public enum RemoteQuality: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var id: String { rawValue }
 
-    var maxFPS: Int {
+    public var maxFPS: Int {
         switch self {
-        case .saver: return 30
-        case .standard, .high: return 60
+        case .saver: return 20
+        case .standard: return 30
+        case .high: return 60
         }
     }
 
-    var maxBitrateKbps: Int {
+    public var maxBitrateKbps: Int {
         switch self {
         case .saver: return 4_000
         case .standard: return 8_000
@@ -36,12 +37,11 @@ public enum RemoteQuality: String, Codable, CaseIterable, Identifiable, Sendable
 
 extension StreamConfig {
     /// The settings within what the connection allows. From outside it starts carefully, because the first seconds on
-    /// a phone hotspot are unsteady. The bitrate decides how much data is used. More frames only make each one smaller,
-    /// and then it arrives sooner.
+    /// a phone hotspot are unsteady.
     public func limited(to path: TransportPathKind, isSettled: Bool) -> StreamConfig {
         guard path == .tailscale else { return self }
         var limited = self
-        limited.fps = min(fps, isSettled ? remoteQuality.maxFPS : 30)
+        limited.fps = min(fps, isSettled ? remoteQuality.maxFPS : 15)
         limited.targetBitrateKbps = min(targetBitrateKbps, isSettled ? remoteQuality.maxBitrateKbps : 3_000)
         return limited
     }

@@ -4,7 +4,7 @@ import AudioToolbox
 import BeamCore
 
 /// Ultra-low-latency AAC-LC hardware decoder + AVAudioEngine player with drift-guard synchronization.
-final class AudioDecoderPlayer: @unchecked Sendable {
+public final class AudioDecoderPlayer: @unchecked Sendable {
     private let audioQueue = DispatchQueue(label: "com.beamdesk.ipad.audio", qos: .userInteractive)
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -17,7 +17,7 @@ final class AudioDecoderPlayer: @unchecked Sendable {
     private var pendingBuffers: Int = 0
     private let maxQueuedBuffers: Int = 4 // ~85ms ceiling prevents audio lag/drift on cellular bursts
 
-    init() {
+    public init() {
         engine.attach(playerNode)
     }
 
@@ -25,19 +25,19 @@ final class AudioDecoderPlayer: @unchecked Sendable {
         stop()
     }
 
-    func start(sampleRate: Double = 48_000, channels: UInt32 = 2) {
+    public func start(sampleRate: Double = 48_000, channels: UInt32 = 2) {
         audioQueue.async { [weak self] in
             self?.startLocked(sampleRate: sampleRate, channels: channels)
         }
     }
 
-    func stop() {
+    public func stop() {
         audioQueue.async { [weak self] in
             self?.stopLocked()
         }
     }
 
-    func setMuted(_ muted: Bool) {
+    public func setMuted(_ muted: Bool) {
         audioQueue.async { [weak self] in
             guard let self else { return }
             self.isMuted = muted
@@ -45,7 +45,7 @@ final class AudioDecoderPlayer: @unchecked Sendable {
         }
     }
 
-    func enqueue(_ packet: AudioFramePacket) {
+    public func enqueue(_ packet: AudioFramePacket) {
         audioQueue.async { [weak self] in
             self?.decodeAndPlayLocked(packet)
         }

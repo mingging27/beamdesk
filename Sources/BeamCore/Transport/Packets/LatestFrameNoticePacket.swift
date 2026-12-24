@@ -3,7 +3,7 @@ import Foundation
 /// Compact 5-byte UDP notification carrying the host's latest sent `frameID` (`InnerPayloadType.latestFrameNotice = 0x37`)
 /// so iPad detects last-frame loss even when the screen becomes completely static.
 public struct LatestFrameNoticePacket: Sendable, Equatable {
-    static let encodedSize = 5
+    public static let encodedSize = 5
     public let latestFrameID: UInt32
 
     public init(latestFrameID: UInt32) {

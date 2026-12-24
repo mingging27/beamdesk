@@ -82,7 +82,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
         beginOperation()
         defer { endOperation() }
         halt()
-        try? await Task.sleep(for: .milliseconds(40))
+        try? await Task.sleep(nanoseconds: 40_000_000)
         let fails = lock.withLock { () -> Bool in
             _requests.append(request)
             defer { _failNextStart = false }
@@ -108,7 +108,7 @@ final class FakeScreen: ScreenCapturing, @unchecked Sendable {
         beginOperation()
         defer { endOperation() }
         halt()
-        try? await Task.sleep(for: .milliseconds(120))
+        try? await Task.sleep(nanoseconds: 120_000_000)
         // The real engine switches its encoder off only now, whichever stream that encoder belongs to.
         halt()
     }

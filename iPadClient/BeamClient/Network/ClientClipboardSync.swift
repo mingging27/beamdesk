@@ -5,14 +5,14 @@ import BeamCore
 /// Echo-free iPad clipboard synchronization helper.
 /// iPad -> Mac clipboard is ONLY transmitted on explicit user button press (`pushLocalClipboard`).
 @MainActor
-final class ClientClipboardSync {
+public final class ClientClipboardSync {
     private var lastClipboardHash: String = ""
 
-    init() {}
+    public init() {}
 
     /// Reads the local pasteboard and sends it to the authenticated Mac host.
     /// Returns a brief user-facing notice on success, or `nil` if skipped.
-    func pushLocalClipboard(clientDeviceID: String, over connection: ClientConnection) -> String? {
+    public func pushLocalClipboard(clientDeviceID: String, over connection: ClientConnection) -> String? {
         // Reading the clipboard makes iPadOS show a notice, so not without a reason.
         guard connection.secureSession.isAuthenticated,
               let text = UIPasteboard.general.string, !text.isEmpty,
@@ -23,7 +23,7 @@ final class ClientClipboardSync {
 
     /// Applies clipboard text received from Mac without echoing it back.
     /// Returns a brief user-facing notice when updated, or `nil` if ignored.
-    func applyRemoteClipboard(
+    public func applyRemoteClipboard(
         text: String,
         originID: String,
         localDeviceID: String,

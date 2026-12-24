@@ -24,10 +24,10 @@ public enum HandshakeAuthMode: UInt8, Codable, Equatable, Sendable {
 
 /// Unencrypted initial client handshake message; omits iPad device name until encrypted channel is established.
 public struct ClientHelloPayload: Codable, Equatable, Sendable {
-    let clientEphemeralPublicKey: Data
-    let clientDeviceID: String
-    let clientNonce: Data
-    let authMode: HandshakeAuthMode
+    public let clientEphemeralPublicKey: Data
+    public let clientDeviceID: String
+    public let clientNonce: Data
+    public let authMode: HandshakeAuthMode
 
     public init(
         clientEphemeralPublicKey: Data,
@@ -44,10 +44,10 @@ public struct ClientHelloPayload: Codable, Equatable, Sendable {
 
 /// Unencrypted initial server handshake message; omits Mac host name until encrypted channel is established.
 public struct ServerHelloPayload: Codable, Equatable, Sendable {
-    let serverEphemeralPublicKey: Data
-    let hostID: String
-    let serverNonce: Data
-    let serverAuthTag: Data
+    public let serverEphemeralPublicKey: Data
+    public let hostID: String
+    public let serverNonce: Data
+    public let serverAuthTag: Data
 
     public init(
         serverEphemeralPublicKey: Data,
@@ -64,8 +64,8 @@ public struct ServerHelloPayload: Codable, Equatable, Sendable {
 
 /// Final client mutual-auth confirmation (optionally carrying AES-256-GCM encrypted iPad device name so names are NEVER sent plaintext).
 public struct AuthConfirmPayload: Codable, Equatable, Sendable {
-    let clientAuthTag: Data
-    let encryptedDeviceName: Data?
+    public let clientAuthTag: Data
+    public let encryptedDeviceName: Data?
 
     public init(clientAuthTag: Data, encryptedDeviceName: Data? = nil) {
         self.clientAuthTag = clientAuthTag
@@ -76,7 +76,7 @@ public struct AuthConfirmPayload: Codable, Equatable, Sendable {
 /// Sliding 2048-packet anti-replay window for unordered UDP media datagrams
 /// (accommodates 300KB+ paced keyframes and hotspot burst reordering without false drops).
 public struct ReplayWindow: Sendable {
-    static let windowSize: UInt64 = 2048
+    public static let windowSize: UInt64 = 2048
     private static let wordCount: Int = 32 // 32 * 64 = 2048 bits
 
     private var maxSeq: UInt64 = 0
@@ -223,7 +223,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Generates cryptographically secure random bytes using the OS CSPRNG (`SecRandomCopyBytes`).
-    static func randomBytes(_ count: Int) -> Data {
+    public static func randomBytes(_ count: Int) -> Data {
         guard count > 0 else { return Data() }
         var bytes = [UInt8](repeating: 0, count: count)
         let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
@@ -232,7 +232,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Generates a cryptographically secure non-zero 64-bit unsigned integer via `SecRandomCopyBytes`.
-    static func randomNonZeroUInt64() -> UInt64 {
+    public static func randomNonZeroUInt64() -> UInt64 {
         var value: UInt64 = 0
         repeat {
             let data = randomBytes(8)
@@ -242,7 +242,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Constant-time equality comparison for cryptographic tags/keys (prevents timing side-channels).
-    static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+    public static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
         let lenDiff = a.count ^ b.count
         let maxCount = max(a.count, b.count)
         guard maxCount > 0 else { return lenDiff == 0 }
@@ -258,7 +258,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Computes mutual authentication HMAC proving knowledge of the 256-bit `authKey` (QR pairing key or registered device key).
-    static func computeAuthTag(
+    public static func computeAuthTag(
         sharedSecret: SharedSecret,
         authKey: Data,
         transcript: Data,
@@ -275,7 +275,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Binds both ephemeral X25519 public keys, fresh CSPRNG nonces, authMode, and length-prefixed opaque IDs into the handshake transcript.
-    static func buildTranscript(
+    public static func buildTranscript(
         clientPubKey: Data,
         serverPubKey: Data,
         clientNonce: Data,
@@ -300,7 +300,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Encrypts the client device's display name for `AuthConfirmPayload` (bound to `transcript` AAD) so NO name is transmitted in plaintext before auth.
-    static func sealHandshakeDeviceName(
+    public static func sealHandshakeDeviceName(
         _ name: String,
         sharedSecret: SharedSecret,
         authKey: Data,
@@ -321,7 +321,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Decrypts the client device's display name from `AuthConfirmPayload` after constant-time `clientAuthTag` and transcript AAD verification.
-    static func openHandshakeDeviceName(
+    public static func openHandshakeDeviceName(
         _ combined: Data,
         sharedSecret: SharedSecret,
         authKey: Data,
@@ -341,7 +341,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Encrypts a control payload: `[seq: 8B][ciphertext...][tag: 16B]`.
-    func encryptControl(_ plaintext: Data) throws -> Data {
+    public func encryptControl(_ plaintext: Data) throws -> Data {
         let seq: UInt64 = txControlLock.withLock {
             let current = txControlCounter
             txControlCounter &+= 1
@@ -351,7 +351,7 @@ public final class E2EESession: @unchecked Sendable {
     }
 
     /// Decrypts a control payload with strict monotonic sequence check.
-    func decryptControl(_ packet: Data) throws -> Data {
+    public func decryptControl(_ packet: Data) throws -> Data {
         guard packet.count >= 24, let seq = packet.readBigEndianUInt64(at: 0) else {
             throw BeamCryptoError.invalidCiphertext
         }

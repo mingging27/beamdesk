@@ -203,8 +203,6 @@ public final class ClientConnection {
 
     private func received(_ event: ClientTransportEvent, on link: ClientLinkID) {
         switch event {
-        case let .tcpWaiting(reason):
-            handle(.waiting(link, reason: reason))
         case .tcpReady:
             handle(.tcpReady(link))
         case let .tcpPacket(packet):

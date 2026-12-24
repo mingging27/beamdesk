@@ -1,11 +1,11 @@
 import SwiftUI
 import BeamCore
 
-struct ClientSettingsView: View {
+public struct ClientSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: ClientSettingsStore
 
-    var body: some View {
+    public var body: some View {
         NavigationStack {
             Form {
                 Section("입력 및 조작") {

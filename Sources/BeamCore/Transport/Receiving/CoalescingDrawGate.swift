@@ -12,17 +12,17 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public struct SubmitOutcome {
         public let shouldScheduleDraw: Bool
         public let supersededFrameID: UInt32?
-        let effectiveAckedInputID: UInt32
+        public let effectiveAckedInputID: UInt32
     }
 
     private let lock = NSLock()
     private var drawScheduled: Bool = false
-    private var pendingSlot: Slot?
-    private var lastTakenPayload: Payload?
+    private var pendingSlot: Slot? = nil
+    private var lastTakenPayload: Payload? = nil
 
     public init() {}
 
-    var isDrawScheduled: Bool {
+    public var isDrawScheduled: Bool {
         lock.withLock { drawScheduled }
     }
 

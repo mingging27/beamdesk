@@ -17,7 +17,7 @@ public struct PromptDraft: Equatable, Sendable {
         var message: ControlMessage { .pasteText(id: id, text: text, pressReturn: pressReturn) }
     }
 
-    static let maxBytes = 512 * 1024
+    public static let maxBytes = 512 * 1024
 
     public var text: String
     public private(set) var status: Status = .idle

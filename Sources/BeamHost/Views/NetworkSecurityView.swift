@@ -1,10 +1,10 @@
 import SwiftUI
 import BeamCore
 
-struct NetworkSecurityView: View {
+public struct NetworkSecurityView: View {
     @ObservedObject var viewModel: HostViewModel
 
-    var body: some View {
+    public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("네트워크 · 수신 주소 · 보안")

@@ -2,8 +2,8 @@ import Foundation
 
 /// Compact binary wire framing shared across BeamHost and BeamClient (UDP video + TCP control only).
 public enum BeamWire {
-    static let magic0: UInt8 = 0x42 // 'B'
-    static let magic1: UInt8 = 0x4D // 'M'
+    public static let magic0: UInt8 = 0x42 // 'B'
+    public static let magic1: UInt8 = 0x4D // 'M'
     public static let protocolVersion: UInt8 = 7
     public static let defaultDirectPort: UInt16 = 47920
     public static let maxTCPFrameSize: Int = 4 * 1024 * 1024 // 4 MB safety ceiling
@@ -46,7 +46,7 @@ public enum InnerPayloadType: UInt8, Sendable {
 }
 
 public struct OuterPacket: Sendable, Equatable {
-    static let headerSize = 4
+    public static let headerSize = 4
 
     public let type: OuterPacketType
     public let payload: Data
@@ -73,7 +73,7 @@ public struct OuterPacket: Sendable, Equatable {
     }
 
     /// Decodes a packet while distinguishing protocol version mismatches from unrelated/corrupt bytes.
-    static func decodeDetailed(_ data: Data) -> OuterPacketDecodeResult {
+    public static func decodeDetailed(_ data: Data) -> OuterPacketDecodeResult {
         guard data.count >= 4 else { return .invalid }
         let start = data.startIndex
         guard data[start] == BeamWire.magic0,
@@ -119,7 +119,7 @@ public final class TCPPacketDeframer {
     public func appendChecked(_ chunk: Data, maxFrameLength: Int) -> (packets: [OuterPacket], exceededLimit: Bool, versionMismatch: (received: UInt8, expected: UInt8)?) {
         buffer.append(chunk)
         var packets: [OuterPacket] = []
-        var mismatch: (received: UInt8, expected: UInt8)?
+        var mismatch: (received: UInt8, expected: UInt8)? = nil
 
         while buffer.count >= 4 {
             guard let lengthValue = buffer.readBigEndianUInt32(at: 0) else { break }
