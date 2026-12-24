@@ -57,8 +57,7 @@ public enum NetworkDiscovery {
             let ip = String(cString: hostname)
             guard !ip.hasPrefix("169.254."), !ip.hasPrefix("127.") else { continue }
 
-            let kind = classify(interfaceName: name, ip: ip)
-            result.append(NetworkAddressInfo(interfaceName: name, ipAddress: ip, kind: kind))
+            result.append(NetworkAddressInfo(interfaceName: name, ipAddress: ip, kind: kind(of: ip, on: name)))
         }
 
         // Sort priority: Tailscale first (best for internet), then LAN, VPN, USB
@@ -66,11 +65,12 @@ public enum NetworkDiscovery {
         return result.sorted { (order[$0.kind] ?? 9) < (order[$1.kind] ?? 9) }
     }
 
-    private static func classify(interfaceName: String, ip: String) -> NetworkAddressInfo.Kind {
-        if isTailscaleCGNAT(ip) {
-            return .tailscale
+    static func kind(of ip: String, on interfaceName: String) -> NetworkAddressInfo.Kind {
+        // Any router may hand out addresses from Tailscale's range, so the address alone proves nothing.
+        if interfaceName.hasPrefix("utun") {
+            return isTailscaleCGNAT(ip) ? .tailscale : .vpn
         }
-        if interfaceName.hasPrefix("utun") || interfaceName.hasPrefix("ipsec") || interfaceName.hasPrefix("ppp") {
+        if interfaceName.hasPrefix("ipsec") || interfaceName.hasPrefix("ppp") {
             return .vpn
         }
         if interfaceName.hasPrefix("bridge") {
