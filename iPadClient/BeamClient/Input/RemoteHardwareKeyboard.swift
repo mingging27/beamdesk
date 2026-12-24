@@ -110,19 +110,23 @@ extension RemoteInputSurfaceView {
     private func ensureKeyKeepAliveTimerRunning() {
         guard keyKeepAliveTimer == nil else { return }
         let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let held = self.shortcutDeduplicator.heldKeys
-            if held.isEmpty {
-                self.keyKeepAliveTimer?.invalidate()
-                self.keyKeepAliveTimer = nil
-                return
-            }
-            for (code, mods) in held {
-                self.session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
-            }
+            // The timer runs on the main run loop, so this closure is already on the main actor.
+            MainActor.assumeIsolated { self?.sendKeyHoldKeepAlives() }
         }
         RunLoop.main.add(timer, forMode: .common)
         keyKeepAliveTimer = timer
+    }
+
+    private func sendKeyHoldKeepAlives() {
+        let held = shortcutDeduplicator.heldKeys
+        if held.isEmpty {
+            keyKeepAliveTimer?.invalidate()
+            keyKeepAliveTimer = nil
+            return
+        }
+        for (code, mods) in held {
+            session?.sendInput(.keyHoldKeepAlive(macKeyCode: code, modifiers: mods.rawValue))
+        }
     }
 
     internal func mapModifiers(_ flags: UIKeyModifierFlags) -> BeamModifiers {
