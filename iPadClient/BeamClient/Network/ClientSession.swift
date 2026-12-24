@@ -216,9 +216,22 @@ public final class ClientSession: ObservableObject {
 
         transport.disconnect()
         secureSession.reset()
+        hot.lock.withLock { hot.e2eeSession = nil }
+        resetMediaPipelineForNewSession()
+        inputRoutePolicy.reset()
+        audioPlayer.stop()
 
+        if userInitiated {
+            UIApplication.shared.isIdleTimerDisabled = false
+            state = .idle
+        }
+    }
+
+    /// Single reset path clearing every frame-numbered client component whenever a new E2EE session starts or disconnects.
+    private func resetMediaPipelineForNewSession() {
+        ackRetransmitTimer?.cancel()
+        ackRetransmitTimer = nil
         hot.lock.withLock {
-            hot.e2eeSession = nil
             hot.reassembler.reset()
             hot.ackAccumulator.reset()
             hot.keyframeScheduler.reset()
@@ -228,16 +241,9 @@ public final class ClientSession: ObservableObject {
             hot.framesPresentedWindow = 0
             hot.bytesReceivedWindow = 0
         }
-        inputRoutePolicy.reset()
-
         videoDecoder.reset()
         metalRenderer?.reset()
-        audioPlayer.stop()
-
-        if userInitiated {
-            UIApplication.shared.isIdleTimerDisabled = false
-            state = .idle
-        }
+        metrics.resetFrameTracking()
     }
 
     public func resetMeasurements() {
@@ -441,6 +447,7 @@ public final class ClientSession: ObservableObject {
         }
         state = .authenticating
         hot.lock.withLock { hot.e2eeSession = nil }
+        resetMediaPipelineForNewSession()
         _ = secureSession.beginHandshake(
             clientDeviceID: clientDeviceID,
             authMode: activeAuthMode,
@@ -469,6 +476,7 @@ public final class ClientSession: ObservableObject {
             disconnect(userInitiated: false)
 
         case let .sentAuthConfirm(session):
+            resetMediaPipelineForNewSession()
             hot.lock.withLock { hot.e2eeSession = session }
         }
     }

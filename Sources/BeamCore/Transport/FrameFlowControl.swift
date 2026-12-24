@@ -232,6 +232,7 @@ public final class InFlightFrameController: @unchecked Sendable {
     private var pendingEncodeCount: Int = 0
     /// Monotonic generation bumped on every pipeline reconfigure/reset so stale encoder callbacks cannot mutate new counts.
     private var activePipelineGeneration: UInt64 = 0
+    private var highestSentFrameID: UInt32 = 0
     private var highestAckedFrameID: UInt32 = 0
     private var rttSamples: [(time: TimeInterval, rttMs: Double)] = []
     private var throughputWindow10s: [(time: TimeInterval, bytesPerSec: Double)] = []
@@ -279,6 +280,7 @@ public final class InFlightFrameController: @unchecked Sendable {
             unackedFrames.removeAll()
             pendingEncodeCount = 0
             activePipelineGeneration &+= 1
+            highestSentFrameID = 0
             highestAckedFrameID = 0
             rttSamples.removeAll()
             throughputWindow10s.removeAll()
@@ -526,6 +528,9 @@ public final class InFlightFrameController: @unchecked Sendable {
                 deliveredTimeAtSend: deliveredTimeAnchor,
                 wasAppLimited: wasIdle
             )
+            if frameID > highestSentFrameID {
+                highestSentFrameID = frameID
+            }
             if fromPendingSlot {
                 hasPendingFrame = false
             }
@@ -565,7 +570,8 @@ public final class InFlightFrameController: @unchecked Sendable {
         lock.withLock {
             pruneOldRTTSamplesLocked(now: now)
 
-            guard ack.latestProcessedFrameID > highestAckedFrameID else {
+            guard ack.latestProcessedFrameID > highestAckedFrameID,
+                  ack.latestProcessedFrameID <= highestSentFrameID else {
                 return AckResult(
                     accepted: false,
                     measuredRTTMs: nil,

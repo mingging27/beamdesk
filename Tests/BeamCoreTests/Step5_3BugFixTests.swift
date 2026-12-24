@@ -547,4 +547,79 @@ final class Step5_3BugFixTests: XCTestCase {
         XCTAssertEqual(secondSweep, [oldID], "이전 세션의 유휴 UDP 연결은 10초 뒤 닫아야 하며 현재 활성 연결은 유지해야 합니다.")
         XCTAssertEqual(reaper.trackedCount, 1)
     }
+
+    // MARK: - Other Bug #1: Mac restart resets frameID to 1; host ignores unissued stale ACKs & iPad resets media pipeline on new E2EE session
+
+    func testOtherBug1MacRestartResetsFrameIDTo1IgnoresStaleAck5000AndDisplaysFromFirstKeyframe() {
+        // 1. Old session reached frame #5000 on iPad
+        let reassembler = FrameReassembler(maxBufferedFrames: 20)
+        let ackAccum = ClientAckAccumulator()
+        let keyframeSched = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
+        let metrics = LatencyMetricsTracker()
+
+        let oldFrame = EncodedVideoFrame(
+            frameID: 5_000, timestampUs: 10_000_000, codec: .hevc, isKeyframe: true,
+            width: 2360, height: 1534, ackedInputID: 1, encodeTimeUs: 5_000, payload: Data(repeating: 0xAA, count: 512)
+        )
+        let oldShards = FrameChunker.chunk(frame: oldFrame, fecEnabled: false)
+        var oldAssembled: EncodedVideoFrame? = nil
+        for s in oldShards {
+            if let f = reassembler.ingest(s, now: 10.0).completedFrame { oldAssembled = f }
+        }
+        XCTAssertEqual(oldAssembled?.frameID, 5_000)
+        _ = ackAccum.markProcessed(frameID: 5_000)
+        metrics.recordInputSent(inputID: 1, at: 9.95)
+        metrics.onInputCaptureResult(inputID: 1, captured: true, frameID: 5_000)
+        metrics.onFramePresented(
+            frameID: 5_000, ackedInputID: 1, encodeMs: 5.0, reassemblyMs: 1.0,
+            decodeMs: 2.0, presentWaitMs: 1.0, hostTimestampUs: 10_000_000,
+            frameCompletedAt: 9.99, presentedAt: 10.0
+        )
+
+        // 2. Mac app restarts -> new InFlightFrameController starts at frameID 1
+        let newHostFlow = InFlightFrameController(targetFPS: 60)
+        XCTAssertTrue(newHostFlow.didSubmitFrame(frameID: 1, wireBytes: 4_000, now: 20.0))
+
+        // Stale retransmit ACK #5000 from before iPad finishes reset MUST be ignored by new Mac!
+        let staleAck = FrameAckPacket(latestProcessedFrameID: 5_000, flags: .retransmit)
+        let staleResult = newHostFlow.onFrameAck(staleAck, now: 20.02)
+        XCTAssertFalse(staleResult.accepted, "새 세션에서 보낸 적 없는 프레임 번호(#5000)의 회신은 무시해야 합니다.")
+        XCTAssertEqual(newHostFlow.inFlightCount, 1, "옛 회신 때문에 새 세션의 프레임 #1이 지워지거나 highestAcked가 올라가면 안 됩니다.")
+
+        // 3. New E2EE session on iPad resets frame tracking via unified reset
+        reassembler.reset()
+        ackAccum.reset()
+        keyframeSched.reset()
+        metrics.resetFrameTracking()
+
+        let newFrame = EncodedVideoFrame(
+            frameID: 1, timestampUs: 20_000_000, codec: .hevc, isKeyframe: true,
+            width: 2360, height: 1534, ackedInputID: 2, encodeTimeUs: 5_000, payload: Data(repeating: 0xBB, count: 512)
+        )
+        let newShards = FrameChunker.chunk(frame: newFrame, fecEnabled: false)
+        var newAssembled: EncodedVideoFrame? = nil
+        for s in newShards {
+            if let f = reassembler.ingest(s, now: 20.05).completedFrame { newAssembled = f }
+        }
+        XCTAssertEqual(newAssembled?.frameID, 1, "새 세션 첫 키프레임(#1)이 정상 조립·표시되어야 합니다.")
+
+        let ack1 = ackAccum.markProcessed(frameID: 1)
+        XCTAssertEqual(ack1?.latestProcessedFrameID, 1)
+        if let ack1 {
+            let validResult = newHostFlow.onFrameAck(ack1, now: 20.06)
+            XCTAssertTrue(validResult.accepted, "새 세션 첫 키프레임(#1) 회신이 정상 수락되어야 합니다.")
+            XCTAssertEqual(newHostFlow.inFlightCount, 0)
+        }
+
+        // Metrics frame tracking must accept new session frame #1 without being stuck at maxPresentedFrameID = 5000
+        metrics.recordInputSent(inputID: 2, at: 20.01)
+        metrics.onInputCaptureResult(inputID: 2, captured: true, frameID: 1)
+        metrics.onFramePresented(
+            frameID: 1, ackedInputID: 2, encodeMs: 5.0, reassemblyMs: 1.0,
+            decodeMs: 2.0, presentWaitMs: 1.0, hostTimestampUs: 20_000_000,
+            frameCompletedAt: 20.05, presentedAt: 20.06
+        )
+        let snap = metrics.snapshot(now: 20.07, pathKind: .homeWiFi, inFlightFrames: 0, fps: 60, bitrateMbps: 4, codec: .hevc, width: 2360, height: 1534)
+        XCTAssertEqual(snap.pendingCapturedClickCount, 0, "측정기 프레임 번호가 리셋되어 새 세션 #1 클릭이 정상 완료되어야 합니다.")
+    }
 }

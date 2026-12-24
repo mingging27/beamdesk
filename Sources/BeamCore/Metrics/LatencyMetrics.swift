@@ -192,6 +192,21 @@ public final class LatencyMetricsTracker: @unchecked Sendable {
         }
     }
 
+    /// Resets frame-number tracking for a fresh encrypted session (e.g. after Mac host restart) without erasing session totals.
+    public func resetFrameTracking() {
+        lock.withLock {
+            sentInputs.removeAll()
+            capturedPending.removeAll()
+            presentedHistory.removeAll()
+            maxPresentedFrameID = 0
+            resolvedInputIDs.removeAll()
+            resolvedInputOrder.removeAll()
+            lastPresentedAt = nil
+            lastActivityAt = nil
+            activeStallFlaggedForPending = false
+        }
+    }
+
     public func recordBytes(rx: Int = 0, tx: Int = 0) {
         lock.withLock {
             if rx > 0 { sessionBytesTotal &+= UInt64(rx) }
