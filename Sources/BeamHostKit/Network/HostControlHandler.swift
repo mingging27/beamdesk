@@ -8,7 +8,7 @@ extension HostServer {
         case .clientHello:
             handleClientHello(packet.payload, pathKind: pathKind, remoteKey: remoteKey, connID: connID)
         case .authConfirm:
-            handleAuthConfirm(packet.payload, connID: connID)
+            handleAuthConfirm(packet.payload, remoteKey: remoteKey, connID: connID)
         case .encryptedControl:
             handleEncryptedControl(packet.payload, connID: connID)
         default:

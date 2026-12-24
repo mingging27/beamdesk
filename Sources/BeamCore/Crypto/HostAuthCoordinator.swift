@@ -19,7 +19,7 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         public let pathKind: TransportPathKind
         public let clientDeviceName: String
         let clientDeviceID: String
-        let address: String
+        public let address: String
         let key: LoginKey
         public let session: E2EESession
     }

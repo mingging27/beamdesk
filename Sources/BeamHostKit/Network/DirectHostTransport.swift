@@ -234,11 +234,11 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
                 let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
-                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 TCP 접속 차단", .warn)
+                    self.onLog?("허용하지 않은 주소(\(actualLocalIP))로 들어온 \(address)의 접속을 막음", .warn)
                     self.disconnectControl(connectionID: connID)
                     return
                 }
-                self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", .info)
+                self.onLog?("\(address)에서 접속함 (\(pathKind.rawValue)). 로그인을 기다리는 중", .info)
                 self.onControlConnected?(connID, address)
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, address: address)
 
@@ -263,7 +263,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 if !isAuthed {
                     let allowed = self.onPreAuthBytesReceived?(connID, data.count) ?? (data.count <= BeamWire.maxPreAuthTCPBytes)
                     if !allowed {
-                        self.onLog?("인증 전 수신 한도(4KB) 초과 연결 차단", .warn)
+                        self.onLog?("로그인 전에 4KB 넘게 보낸 \(address)의 접속을 끊음", .warn)
                         self.disconnectControl(connectionID: connID)
                         return
                     }
@@ -285,7 +285,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     return
                 }
                 if result.exceededLimit {
-                    self.onLog?(isAuthed ? "비정상 크기 제어 프레임 차단" : "인증 전 프레임 크기(4KB) 초과 연결 차단", .warn)
+                    self.onLog?("너무 큰 메시지를 보낸 \(address)의 접속을 끊음", .warn)
                     self.disconnectControl(connectionID: connID)
                     return
                 }
@@ -319,7 +319,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
                 let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
-                    self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", .warn)
+                    self.onLog?("허용하지 않은 주소(\(actualLocalIP))로 들어온 \(Self.remoteAddress(of: conn))의 UDP 패킷을 막음", .warn)
                     self.closeUDP(udpID)
                     return
                 }

@@ -260,20 +260,20 @@ public final class HostServer: @unchecked Sendable {
         case let .sendServerHello(answer):
             transport.sendControl(OuterPacket(type: .serverHello, payload: answer), to: connID)
         case let .reject(refusal):
-            refuse(connID, refusal)
+            refuse(connID, from: remoteKey, refusal)
         }
     }
 
-    private func refuse(_ connID: ObjectIdentifier, _ refusal: LoginRefusal) {
-        delegate?.hostServerDidLog("접속 거절: \(refusal.message)", level: .warn)
+    private func refuse(_ connID: ObjectIdentifier, from address: String, _ refusal: LoginRefusal) {
+        delegate?.hostServerDidLog("\(address)의 접속을 거절함: \(refusal.message)", level: .warn)
         transport.sendControl(OuterPacket(type: .authError, payload: refusal.encode()), to: connID)
         transport.disconnectControl(connectionID: connID)
     }
 
-    internal func handleAuthConfirm(_ confirm: Data, connID: ObjectIdentifier) {
+    internal func handleAuthConfirm(_ confirm: Data, remoteKey: String, connID: ObjectIdentifier) {
         switch authCoordinator.verifyAuthConfirm(confirm, connID: connID) {
         case let .reject(refusal):
-            refuse(connID, refusal)
+            refuse(connID, from: remoteKey, refusal)
 
         case let .requiresManualApproval(verified):
             // Single-use QR has now been consumed -> immediately hide QR in UI!
@@ -306,7 +306,7 @@ public final class HostServer: @unchecked Sendable {
         case let .activated(activated):
             commit = activated
         case let .rejected(refusal):
-            refuse(verified.connID, refusal)
+            refuse(verified.connID, from: verified.address, refusal)
             return
         }
 
@@ -330,7 +330,7 @@ public final class HostServer: @unchecked Sendable {
         guard authCoordinator.currentSession === commit.session else { return }
 
         delegate?.hostServerDidLog(
-            "E2EE 상호 인증 완료 (\(verified.pathKind.rawValue)): \(verified.clientDeviceName) — UDP 경로 확인 대기 중",
+            "\(verified.clientDeviceName)가 \(verified.address)에서 로그인함 (\(verified.pathKind.rawValue)). UDP 경로를 확인하는 중",
             level: .info
         )
 

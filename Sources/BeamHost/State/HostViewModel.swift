@@ -8,13 +8,6 @@ import CoreImage.CIFilterBuiltins
 import BeamCore
 import BeamHostKit
 
-struct ActivityLogEntry: Identifiable, Equatable {
-    let id = UUID()
-    let timestamp: Date
-    let level: BeamLogLevel
-    let message: String
-}
-
 /// Lives as long as the app, so its timers and monitors are never stopped.
 @MainActor
 final class HostViewModel: ObservableObject {
@@ -94,7 +87,7 @@ final class HostViewModel: ObservableObject {
     }
 
     // Activity Logs
-    @Published private(set) var logs: [ActivityLogEntry] = []
+    @Published private(set) var log = ActivityLog()
     @Published var lastErrorBanner: String?
 
     private var server: HostServer?
@@ -481,7 +474,7 @@ final class HostViewModel: ObservableObject {
     }
 
     func clearLogs() {
-        logs.removeAll()
+        log = ActivityLog()
     }
 
     // MARK: - Network Monitor
@@ -513,10 +506,7 @@ final class HostViewModel: ObservableObject {
     // MARK: - Internal Delegate Handlers
 
     fileprivate func appendLog(_ message: String, level: BeamLogLevel) {
-        logs.insert(ActivityLogEntry(timestamp: Date(), level: level, message: message), at: 0)
-        if logs.count > 300 {
-            logs.removeLast(logs.count - 300)
-        }
+        log.add(message, level: level)
     }
 
     fileprivate func handleClientConnected(deviceName: String) {
