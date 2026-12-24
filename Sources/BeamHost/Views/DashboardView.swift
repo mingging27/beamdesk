@@ -258,10 +258,12 @@ struct DashboardView: View {
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
-                    if viewModel.allowHomeWiFi {
+                    if viewModel.acceptsHomeWiFi {
                         addressLine(label: "집 Wi-Fi 직접 주소", value: "\(viewModel.cachedPreferredLANIP):\(viewModel.listenPort)", tag: "lan", badgeColor: .blue)
                     } else {
-                        Text("집 Wi-Fi 접속 꺼짐 — Tailscale로만 수신합니다.")
+                        Text(viewModel.allowHomeWiFi
+                             ? "공유기를 확인하지 못해 집 Wi-Fi로는 받지 않습니다. 집이 맞으면 [네트워크 · 보안]에서 [현재 Wi-Fi를 집으로 저장]을 눌러 주세요."
+                             : "집 Wi-Fi 접속 꺼짐 — Tailscale로만 수신합니다.")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }

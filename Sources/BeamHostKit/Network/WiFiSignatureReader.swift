@@ -1,57 +1,48 @@
 import Foundation
 import BeamCore
 
-/// Reads the Mac's current Wi-Fi network signature (interface + default gateway IP + router ARP MAC)
-/// without needing macOS Location Services permission.
+/// Finds out in whose Wi-Fi the Mac is, by asking the system's own tools for its router. That works without the permission
+/// for the location, and Apple's tools still see hardware addresses that macOS 27 hides from other programs.
 public enum WiFiSignatureReader {
-    public static func currentWiFiSignature(addresses: [NetworkAddressInfo] = NetworkDiscovery.localAddresses()) -> WiFiNetworkSignature? {
-        guard let routeOut = runCommand("/sbin/route", arguments: ["-n", "get", "default"]) else {
-            return nil
+    /// Runs a program and returns what it printed, or `nil` when it failed.
+    typealias Run = (_ path: String, _ arguments: [String]) -> String?
+
+    public static func currentWiFiSignature(addresses: [NetworkAddressInfo]) -> WiFiNetworkSignature? {
+        currentWiFiSignature(addresses: addresses) { path, arguments in
+            CommandOutput.of(path, arguments).flatMap { String(data: $0, encoding: .utf8) }
         }
-
-        var gatewayIP: String?
-        var interfaceName: String?
-        for line in routeOut.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("gateway:") {
-                gatewayIP = trimmed.replacingOccurrences(of: "gateway:", with: "").trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("interface:") {
-                interfaceName = trimmed.replacingOccurrences(of: "interface:", with: "").trimmingCharacters(in: .whitespaces)
-            }
-        }
-
-        guard let gw = gatewayIP, !gw.isEmpty,
-              let iface = interfaceName, !iface.isEmpty else {
-            return nil
-        }
-
-        // Only treat non-utun / non-Tailscale LAN interfaces (e.g. en0 Wi-Fi) as Wi-Fi signature
-        let isLAN = addresses.contains { $0.interfaceName == iface && $0.kind == .lan }
-        guard isLAN else { return nil }
-
-        return WiFiNetworkSignature(interfaceName: iface, gatewayIP: gw, gatewayMAC: lookupARPMAC(for: gw) ?? lookupARPMACAfterPing(gw))
     }
 
-    /// The Mac learns the hardware address of the router when it first sends something there, whether that is answered or not.
-    private static func lookupARPMACAfterPing(_ ip: String) -> String? {
-        _ = runCommand("/sbin/ping", arguments: ["-c", "1", "-W", "300", ip])
-        return lookupARPMAC(for: ip)
-    }
-
-    private static func lookupARPMAC(for ip: String) -> String? {
-        guard let out = runCommand("/usr/sbin/arp", arguments: ["-n", ip]) else { return nil }
-        // Example: "? (192.168.35.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]"
-        let tokens = out.split(separator: " ")
-        if let atIdx = tokens.firstIndex(of: "at"), atIdx + 1 < tokens.count {
-            let mac = String(tokens[atIdx + 1]).lowercased()
-            if mac != "(incomplete)" && mac.contains(":") {
-                return mac
-            }
+    static func currentWiFiSignature(addresses: [NetworkAddressInfo], run: Run) -> WiFiNetworkSignature? {
+        let lanInterfaces = addresses.filter { $0.kind == .lan }.map(\.interfaceName)
+        // A VPN can take over the default route, but the Wi-Fi keeps one of its own.
+        for scope in [[]] + lanInterfaces.map({ ["-ifscope", $0] }) {
+            guard let route = run("/sbin/route", ["-n", "get"] + scope + ["default"]),
+                  let interface = value(of: "interface:", in: route), lanInterfaces.contains(interface),
+                  let gateway = value(of: "gateway:", in: route) else { continue }
+            return WiFiNetworkSignature(interfaceName: interface, gatewayIP: gateway, gatewayMAC: hardwareAddress(of: gateway, run: run))
         }
         return nil
     }
 
-    private static func runCommand(_ path: String, arguments: [String]) -> String? {
-        CommandOutput.of(path, arguments).flatMap { String(data: $0, encoding: .utf8) }
+    private static func value(of key: String, in output: String) -> String? {
+        output.split(separator: "\n").lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.hasPrefix(key) }
+            .map { $0.dropFirst(key.count).trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func hardwareAddress(of router: String, run: Run) -> String? {
+        if let known = knownHardwareAddress(of: router, run: run) { return known }
+        // The Mac learns it when it first sends something there, whether that is answered or not.
+        _ = run("/sbin/ping", ["-c", "1", "-W", "300", router])
+        return knownHardwareAddress(of: router, run: run)
+    }
+
+    private static func knownHardwareAddress(of router: String, run: Run) -> String? {
+        // "? (192.168.35.1) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]", or "(incomplete)" instead of the address
+        let words = run("/usr/sbin/arp", ["-n", router])?.split(separator: " ") ?? []
+        guard let at = words.firstIndex(of: "at"), let address = words.dropFirst(at + 1).first, address.contains(":") else { return nil }
+        return String(address)
     }
 }

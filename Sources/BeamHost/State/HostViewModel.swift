@@ -48,6 +48,8 @@ final class HostViewModel: ObservableObject {
     @Published private(set) var homeWiFiGuard: HomeWiFiGuard
 
     var allowHomeWiFi: Bool { homeWiFiGuard.allowHomeWiFi }
+    /// `false` also when home Wi-Fi is allowed, but this may be another one.
+    var acceptsHomeWiFi: Bool { homeWiFiGuard.acceptsLAN(in: currentWiFiSignature) }
 
     @Published var preventSleepWhileRunning: Bool {
         didSet {
@@ -260,7 +262,7 @@ final class HostViewModel: ObservableObject {
     }
 
     var allowedBindAddresses: [(ip: String, pathKind: TransportPathKind)] {
-        HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: homeWiFiGuard.acceptsLAN(in: currentWiFiSignature))
+        HostBindPolicy.allowedBindAddresses(from: networkAddresses, allowHomeWiFi: acceptsHomeWiFi)
     }
 
     func toggleServer() {
@@ -495,7 +497,7 @@ final class HostViewModel: ObservableObject {
     /// Mac may just have woken up. Reading the addresses is cheap; the full refresh only follows when it is needed.
     private func checkAddresses() {
         guard isServerRunning else { return }
-        let isRouterUnknown = allowHomeWiFi && !homeWiFiGuard.acceptsLAN(in: currentWiFiSignature)
+        let isRouterUnknown = allowHomeWiFi && currentWiFiSignature.map { $0.gatewayMAC == nil } == true
         if NetworkDiscovery.localAddresses() != networkAddresses || isRouterUnknown {
             refreshSystemInfo()
         } else {

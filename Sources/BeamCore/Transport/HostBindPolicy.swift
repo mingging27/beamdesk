@@ -4,7 +4,7 @@ import Foundation
 public struct WiFiNetworkSignature: Codable, Equatable, Sendable {
     let interfaceName: String
     let gatewayIP: String
-    /// `nil` right after joining a Wi-Fi, until the Mac has talked to the router.
+    /// `nil` while the Mac could not find it out, as right after joining a Wi-Fi.
     public let gatewayMAC: String?
 
     public init(interfaceName: String, gatewayIP: String, gatewayMAC: String? = nil) {
@@ -20,8 +20,8 @@ public struct WiFiNetworkSignature: Codable, Equatable, Sendable {
 
 /// Knows the home Wi-Fi, and turns "집 Wi-Fi 접속" off when the Mac moves to another one.
 ///
-/// Countless routers call themselves 192.168.0.1. So a Wi-Fi only counts as the home one, or as another one, once the
-/// router's own hardware address is known.
+/// Countless routers call themselves 192.168.0.1. So while the hardware address of the router is unknown, a Wi-Fi only
+/// counts as the home one if it was saved like that, on a Mac that cannot find it out.
 public struct HomeWiFiGuard: Equatable, Sendable {
     public private(set) var homeSignature: WiFiNetworkSignature?
     public private(set) var allowHomeWiFi: Bool
@@ -31,9 +31,10 @@ public struct HomeWiFiGuard: Equatable, Sendable {
         self.homeSignature = homeSignature
     }
 
-    /// Whether the Mac may be reached through the Wi-Fi it is in. `nil` means that there is none, or one behind a VPN.
+    /// Whether the Mac may be reached through the Wi-Fi it is in. `nil` means that there is none.
     public func acceptsLAN(in currentWiFi: WiFiNetworkSignature?) -> Bool {
-        allowHomeWiFi && (currentWiFi == nil || currentWiFi?.gatewayMAC != nil)
+        guard let currentWiFi, currentWiFi.gatewayMAC == nil else { return allowHomeWiFi }
+        return allowHomeWiFi && currentWiFi == homeSignature
     }
 
     /// Whoever turns it on means the Wi-Fi of this moment.
@@ -42,22 +43,25 @@ public struct HomeWiFiGuard: Equatable, Sendable {
         if enabled, let currentWiFi { registerCurrentAsHome(currentWiFi) }
     }
 
-    /// While the router is unknown nothing is remembered, and `evaluateNetworkChange` does it later.
     public mutating func registerCurrentAsHome(_ currentWiFi: WiFiNetworkSignature?) {
-        homeSignature = currentWiFi?.gatewayMAC == nil ? nil : currentWiFi
+        homeSignature = currentWiFi
     }
 
     /// Call with every change of the network. Returns `true` when it turned `allowHomeWiFi` off.
     @discardableResult
     public mutating func evaluateNetworkChange(currentWiFi: WiFiNetworkSignature?) -> Bool {
-        guard allowHomeWiFi, let currentWiFi, let router = currentWiFi.gatewayMAC else { return false }
-        guard let homeSignature, let homeRouter = homeSignature.gatewayMAC else {
-            self.homeSignature = currentWiFi
+        guard allowHomeWiFi, let currentWiFi else { return false }
+        guard let home = homeSignature else {
+            homeSignature = currentWiFi
             return false
         }
-        guard router != homeRouter || currentWiFi.gatewayIP != homeSignature.gatewayIP else { return false }
-        allowHomeWiFi = false
-        return true
+        guard currentWiFi.gatewayIP == home.gatewayIP,
+              home.gatewayMAC == nil || currentWiFi.gatewayMAC == nil || currentWiFi.gatewayMAC == home.gatewayMAC else {
+            allowHomeWiFi = false
+            return true
+        }
+        if home.gatewayMAC == nil { homeSignature = currentWiFi }
+        return false
     }
 }
 

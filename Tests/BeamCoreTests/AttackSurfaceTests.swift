@@ -29,34 +29,65 @@ final class AttackSurfaceTests: XCTestCase {
         XCTAssertTrue(atHome.evaluateNetworkChange(currentWiFi: cafe))
         XCTAssertFalse(atHome.acceptsLAN(in: cafe))
 
-        // The first Wi-Fi becomes the home one, but only once its router is known.
+        // The first Wi-Fi becomes the home one, and its router is remembered as soon as it is known.
         var new = HomeWiFiGuard(allowHomeWiFi: true, homeSignature: nil)
         XCTAssertFalse(new.evaluateNetworkChange(currentWiFi: unknown))
-        XCTAssertNil(new.homeSignature)
         XCTAssertFalse(new.evaluateNetworkChange(currentWiFi: home))
         XCTAssertEqual(new.homeSignature, home)
+        XCTAssertFalse(new.evaluateNetworkChange(currentWiFi: unknown))
+        XCTAssertEqual(new.homeSignature, home, "한 번 알게 된 공유기는 잊지 않습니다.")
         XCTAssertTrue(new.evaluateNetworkChange(currentWiFi: cafe))
 
-        // What an older version stored without a router would have matched every such Wi-Fi.
-        var old = HomeWiFiGuard(allowHomeWiFi: true, homeSignature: unknown)
-        XCTAssertFalse(old.evaluateNetworkChange(currentWiFi: home))
-        XCTAssertEqual(old.homeSignature, home)
-        XCTAssertTrue(old.evaluateNetworkChange(currentWiFi: cafe))
-
-        // Behind a VPN the reader finds no Wi-Fi at all. That changes nothing.
+        // Without a Wi-Fi there is nothing to close.
         XCTAssertTrue(HomeWiFiGuard(allowHomeWiFi: true, homeSignature: home).acceptsLAN(in: nil))
         XCTAssertFalse(HomeWiFiGuard(allowHomeWiFi: false, homeSignature: home).acceptsLAN(in: home))
     }
 
-    func testAllowingAWiFiWhoseRouterIsUnknownWaitsForTheRouter() {
-        let home = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1", gatewayMAC: "aa:bb:cc:11:22:33")
-        let unknown = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1")
-        var state = HomeWiFiGuard(allowHomeWiFi: false, homeSignature: nil)
-        state.setAllowHomeWiFi(true, currentWiFi: unknown)
-        XCTAssertNil(state.homeSignature)
-        XCTAssertFalse(state.acceptsLAN(in: unknown))
-        XCTAssertFalse(state.evaluateNetworkChange(currentWiFi: home))
+    func testAMacThatCannotFindOutItsRouterStillWorksAtHome() {
+        // macOS 27 hides hardware addresses from many apps. Whoever saves the Wi-Fi as home then only gets the address compared.
+        let known = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1", gatewayMAC: "aa:bb:cc:11:22:33")
+        let home = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1")
+        let elsewhere = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "10.0.0.1")
+        var state = HomeWiFiGuard(allowHomeWiFi: true, homeSignature: known)
+        XCTAssertFalse(state.acceptsLAN(in: home))
+        state.registerCurrentAsHome(home)
         XCTAssertTrue(state.acceptsLAN(in: home))
+        XCTAssertFalse(state.evaluateNetworkChange(currentWiFi: home))
+        XCTAssertFalse(state.acceptsLAN(in: elsewhere))
+        XCTAssertTrue(state.evaluateNetworkChange(currentWiFi: elsewhere))
+    }
+
+    func testTheMacFindsTheRouterOfItsWiFi() {
+        let addresses = [
+            NetworkAddressInfo(interfaceName: "utun4", ipAddress: "100.88.12.34", kind: .tailscale),
+            NetworkAddressInfo(interfaceName: "en0", ipAddress: "192.168.0.20", kind: .lan)
+        ]
+        let home = WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1", gatewayMAC: "aa:bb:cc:1:22:33")
+        let toRouter = "   route to: default\ndestination: default\n    gateway: 192.168.0.1\n  interface: en0\n"
+        let toVPN = "   route to: default\ndestination: default\n  interface: utun4\n"
+        let arp = "? (192.168.0.1) at AA:bb:cc:1:22:33 on en0 ifscope [ethernet]\n"
+        func signature(_ answers: [String: String]) -> (WiFiNetworkSignature?, asked: [String]) {
+            var asked: [String] = []
+            let signature = WiFiSignatureReader.currentWiFiSignature(addresses: addresses) { path, arguments in
+                asked.append((path as NSString).lastPathComponent + " " + arguments.joined(separator: " "))
+                return answers[asked.last!]
+            }
+            return (signature, asked)
+        }
+
+        let usual = signature(["route -n get default": toRouter, "arp -n 192.168.0.1": arp])
+        XCTAssertEqual(usual.0, home)
+        XCTAssertEqual(usual.asked.count, 2)
+
+        // A VPN takes over the default route. That must not hide in whose Wi-Fi the Mac is.
+        let behindVPN = signature(["route -n get default": toVPN, "route -n get -ifscope en0 default": toRouter, "arp -n 192.168.0.1": arp])
+        XCTAssertEqual(behindVPN.0, home)
+
+        // The Mac has not talked to the router yet, or never finds out.
+        let quiet = signature(["route -n get default": toRouter, "arp -n 192.168.0.1": "? (192.168.0.1) at (incomplete) on en0 ifscope [ethernet]\n"])
+        XCTAssertEqual(quiet.0, WiFiNetworkSignature(interfaceName: "en0", gatewayIP: "192.168.0.1"))
+        XCTAssertEqual(quiet.asked.suffix(2).first?.hasPrefix("ping"), true)
+        XCTAssertNil(signature([:]).0)
     }
 
     // MARK: - How much a stranger can use up

@@ -50,7 +50,7 @@ iPad → 맥   기기 이름     여기부터 전부 암호화
 | 계속 접속해서 기록 밀어내기 | 되풀이되는 줄은 횟수만 늘림. 누가 시도했는지 주소를 남김 | `ActivityLog` | `testKnockingAgainAndAgainDoesNotPushAnythingOut` |
 | QR 코드를 찍어 먼저 접속하기 | 2분, 1회용, 맥에서 승인. 두 화면의 숫자 6자리가 같을 때만 승인 | `PairingSessionManager`, `E2EESession.pairingNumber` | `testExpiredOver2MinQRAndAlreadyUsedSingleUseQRAreRejected`, `testWhilePairingTheMacAndTheIPadShowTheSameNumber` |
 | 주운 iPad로 접속하기 | 키는 Touch ID나 암호 뒤의 Keychain에 있음. 10분 넘게 나가 있으면 다시 물음. 앱 전환 화면에는 맥 화면이 안 보임 | `KeychainStore`, `BiometricUnlockPolicy`, `AppSwitcherCover` | `testAfterTenMinutesAwayTheConnectionIsClosedUntilTouchID` |
-| 밖의 Wi-Fi에서 맥을 찾아 들어오기 | Tailscale 터널과, 공유기까지 확인한 집 Wi-Fi에서만 접속을 받음 | `NetworkDiscovery`, `HostBindPolicy` | `testAWiFiCannotPassForTailscaleByHandingOutItsAddresses`, `testOnlyAKnownRouterMakesAWiFiTheHomeOne` |
+| 밖의 Wi-Fi에서 맥을 찾아 들어오기 | Tailscale 터널과, 공유기까지 확인한 집 Wi-Fi에서만 접속을 받음 | `NetworkDiscovery`, `HostBindPolicy` | `testAWiFiCannotPassForTailscaleByHandingOutItsAddresses`, `testOnlyAKnownRouterMakesAWiFiTheHomeOne`, `testTheMacFindsTheRouterOfItsWiFi` |
 
 비밀번호 관리자가 복사한 것은 iPad로 보내지 않고, 맥에서 온 클립보드는 iPad에만 둡니다. 입력 내용, 클립보드, 키, QR 내용은 로그에 남기지 않습니다. 프롬프트 입력창에 쓰다 만 글만 iPad 앱 안에 저장해 둡니다.
 
