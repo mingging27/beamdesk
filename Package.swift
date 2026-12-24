@@ -12,9 +12,21 @@ let package = Package(
             name: "BeamCore",
             targets: ["BeamCore"]
         ),
+        .library(
+            name: "BeamMedia",
+            targets: ["BeamMedia"]
+        ),
+        .library(
+            name: "BeamHostKit",
+            targets: ["BeamHostKit"]
+        ),
         .executable(
             name: "BeamHost",
             targets: ["BeamHost"]
+        ),
+        .executable(
+            name: "BeamSelfCheck",
+            targets: ["BeamSelfCheck"]
         ),
         .executable(
             name: "BeamInputProbe",
@@ -27,24 +39,34 @@ let package = Package(
             dependencies: [],
             path: "Sources/BeamCore"
         ),
+        .target(
+            name: "BeamMedia",
+            dependencies: ["BeamCore"],
+            path: "Sources/BeamMedia"
+        ),
+        .target(
+            name: "BeamHostKit",
+            dependencies: ["BeamCore", "BeamMedia"],
+            path: "Sources/BeamHostKit"
+        ),
         .executableTarget(
             name: "BeamHost",
-            dependencies: ["BeamCore"],
+            dependencies: ["BeamCore", "BeamMedia", "BeamHostKit"],
             path: "Sources/BeamHost"
+        ),
+        .executableTarget(
+            name: "BeamSelfCheck",
+            dependencies: ["BeamCore", "BeamMedia", "BeamHostKit"],
+            path: "Sources/BeamSelfCheck"
         ),
         .executableTarget(
             name: "BeamInputProbe",
             dependencies: [],
             path: "Sources/BeamInputProbe"
         ),
-        .executableTarget(
-            name: "BeamVerify",
-            dependencies: ["BeamCore"],
-            path: "Sources/BeamVerify"
-        ),
         .testTarget(
             name: "BeamCoreTests",
-            dependencies: ["BeamCore"],
+            dependencies: ["BeamCore", "BeamMedia", "BeamHostKit"],
             path: "Tests/BeamCoreTests"
         )
     ]

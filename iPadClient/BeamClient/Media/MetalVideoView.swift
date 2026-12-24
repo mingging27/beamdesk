@@ -4,6 +4,7 @@ import Metal
 import MetalKit
 import CoreVideo
 import BeamCore
+import BeamMedia
 
 public enum MetalRendererError: LocalizedError, Equatable, Sendable {
     case noMetalDevice

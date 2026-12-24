@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 @testable import BeamCore
+@testable import BeamHostKit
 
 final class BeamCoreTests: XCTestCase {
 
@@ -58,7 +59,7 @@ final class BeamCoreTests: XCTestCase {
     }
 
     func testProtocolVersionBumpedForStep1WireChanges() {
-        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 2)
+        XCTAssertGreaterThanOrEqual(BeamWire.protocolVersion, 3)
     }
 
     // MARK: - Coding Resolution Calculator (iPad Air 4: 2360x1640)
@@ -98,27 +99,34 @@ final class BeamCoreTests: XCTestCase {
             NetworkAddressInfo(interfaceName: "bridge0", ipAddress: "10.0.0.1", kind: .usb)
         ]
 
-        // When Home Wi-Fi is OFF: only Tailscale local IP is bound/allowed
+        // Test the actual production bind list (`HostBindPolicy.allowedBindAddresses`)
+        // AND `DirectHostTransport`'s actual local receiving IP allowlist verification!
+        let transport = DirectHostTransport()
+
+        // When Home Wi-Fi is OFF: only Tailscale local IP is bound & accepted
         let tsOnly = HostBindPolicy.allowedBindAddresses(from: addresses, allowHomeWiFi: false)
         XCTAssertEqual(tsOnly.map(\.ip), ["100.88.12.34"])
-        XCTAssertEqual(
-            HostBindPolicy.classifyAllowedLocalDestination(localIP: "100.88.12.34", addresses: addresses, allowHomeWiFi: false),
-            .tailscale
-        )
-        XCTAssertNil(
-            HostBindPolicy.classifyAllowedLocalDestination(localIP: "192.168.35.10", addresses: addresses, allowHomeWiFi: false)
-        )
-        XCTAssertNil(
-            HostBindPolicy.classifyAllowedLocalDestination(localIP: "10.0.0.1", addresses: addresses, allowHomeWiFi: true)
-        )
+        XCTAssertEqual(tsOnly.map(\.pathKind), [.tailscale])
+        transport.applyAllowedBindAddresses(tsOnly)
+        XCTAssertEqual(transport.classifyAllowedBoundLocalIP("100.88.12.34"), .tailscale)
+        XCTAssertEqual(transport.classifyAllowedBoundLocalIP("100.88.12.34%utun4"), .tailscale)
+        XCTAssertNil(transport.classifyAllowedBoundLocalIP("192.168.35.10"))
+        XCTAssertNil(transport.classifyAllowedBoundLocalIP("10.0.0.1"))
 
         // When Home Wi-Fi is ON: Tailscale + Wi-Fi local IP allowed, USB still rejected
         let both = HostBindPolicy.allowedBindAddresses(from: addresses, allowHomeWiFi: true)
         XCTAssertEqual(both.map(\.ip), ["100.88.12.34", "192.168.35.10"])
-        XCTAssertEqual(
-            HostBindPolicy.classifyAllowedLocalDestination(localIP: "192.168.35.10", addresses: addresses, allowHomeWiFi: true),
-            .homeWiFi
-        )
+        XCTAssertEqual(both.map(\.pathKind), [.tailscale, .homeWiFi])
+        transport.applyAllowedBindAddresses(both)
+        XCTAssertEqual(transport.classifyAllowedBoundLocalIP("100.88.12.34"), .tailscale)
+        XCTAssertEqual(transport.classifyAllowedBoundLocalIP("192.168.35.10"), .homeWiFi)
+        XCTAssertEqual(transport.classifyAllowedBoundLocalIP("192.168.35.10%en0"), .homeWiFi)
+        XCTAssertNil(transport.classifyAllowedBoundLocalIP("10.0.0.1"))
+
+        // After transport.stop(), allowed local IP map is cleared
+        transport.stop()
+        XCTAssertNil(transport.classifyAllowedBoundLocalIP("100.88.12.34"))
+        XCTAssertNil(transport.classifyAllowedBoundLocalIP("192.168.35.10"))
     }
 
     func testHomeWiFiGuardAutoDisablesWhenMovingToDifferentWiFi() {

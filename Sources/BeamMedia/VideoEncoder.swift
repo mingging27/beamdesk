@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import VideoToolbox
 import CoreMedia
@@ -652,3 +653,4 @@ private final class PixelBufferBox: @unchecked Sendable {
     let buffer: CVPixelBuffer
     init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
 }
+#endif

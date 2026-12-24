@@ -1,5 +1,6 @@
 import SwiftUI
 import BeamCore
+import BeamHostKit
 
 public enum HostSidebarSection: String, CaseIterable, Identifiable {
     case dashboard = "대시보드"

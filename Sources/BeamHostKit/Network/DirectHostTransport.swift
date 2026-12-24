@@ -104,9 +104,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             )
         }
 
-        lock.withLock {
-            allowedByLocalIP = Dictionary(uniqueKeysWithValues: bindAddresses.map { ($0.ip, $0.pathKind) })
-        }
+        applyAllowedBindAddresses(bindAddresses)
 
         let createdPairs: [(NWListener, NWListener)]
         do {
@@ -261,6 +259,17 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         toCancel.forEach { $0.cancel() }
     }
 
+    public func classifyAllowedBoundLocalIP(_ localIP: String) -> TransportPathKind? {
+        let normalized = HostBindPolicy.stripInterfaceZone(localIP)
+        return lock.withLock { allowedByLocalIP[normalized] }
+    }
+
+    internal func applyAllowedBindAddresses(_ bindAddresses: [(ip: String, pathKind: TransportPathKind)]) {
+        lock.withLock {
+            allowedByLocalIP = Dictionary(uniqueKeysWithValues: bindAddresses.map { ($0.ip, $0.pathKind) })
+        }
+    }
+
     // MARK: - Incoming Connections with Local Destination Address Verification
 
     private func handleIncomingTCP(_ conn: NWConnection, boundIP: String, boundKind: TransportPathKind) {
@@ -283,7 +292,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             case .ready:
                 // Verify the Mac's actual local destination IP against allowed bind policy
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
-                let verifiedKind = self.lock.withLock { self.allowedByLocalIP[HostBindPolicy.stripInterfaceZone(actualLocalIP)] }
+                let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
                     self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 TCP 접속 차단", "WARN")
                     self.disconnectControl(connectionID: connID)
@@ -363,7 +372,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
             switch state {
             case .ready:
                 let actualLocalIP = self.extractLocalIP(from: conn) ?? boundIP
-                let verifiedKind = self.lock.withLock { self.allowedByLocalIP[HostBindPolicy.stripInterfaceZone(actualLocalIP)] }
+                let verifiedKind = self.classifyAllowedBoundLocalIP(actualLocalIP)
                 guard let pathKind = verifiedKind else {
                     self.onLog?("허용되지 않은 로컬 주소(\(actualLocalIP))로 들어온 UDP 패킷 차단", "WARN")
                     conn.cancel()

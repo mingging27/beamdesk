@@ -15,6 +15,30 @@ public struct DecodedFrameMetadata: Sendable {
     public let decodedAt: TimeInterval
     public let width: Int
     public let height: Int
+
+    public init(
+        frameID: UInt32,
+        ackedInputID: UInt32,
+        encodeMs: Double,
+        reassemblyMs: Double,
+        decodeMs: Double,
+        hostTimestampUs: UInt64,
+        frameCompletedAt: TimeInterval,
+        decodedAt: TimeInterval,
+        width: Int,
+        height: Int
+    ) {
+        self.frameID = frameID
+        self.ackedInputID = ackedInputID
+        self.encodeMs = encodeMs
+        self.reassemblyMs = reassemblyMs
+        self.decodeMs = decodeMs
+        self.hostTimestampUs = hostTimestampUs
+        self.frameCompletedAt = frameCompletedAt
+        self.decodedAt = decodedAt
+        self.width = width
+        self.height = height
+    }
 }
 
 /// Ultra-low-latency hardware HEVC / H.264 decoder using iPad VideoToolbox Media Engine.
@@ -71,6 +95,14 @@ public final class VideoDecoder: @unchecked Sendable {
         _ = queueGate.clear()
         decodeQueue.async { [weak self] in
             self?.invalidateLocked()
+        }
+    }
+
+    /// Synchronously clears pending decode items and invalidates the active VideoToolbox decompression session.
+    public func invalidateSync() {
+        _ = queueGate.clear()
+        decodeQueue.sync {
+            invalidateLocked()
         }
     }
 

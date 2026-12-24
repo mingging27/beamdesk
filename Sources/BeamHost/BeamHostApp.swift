@@ -30,22 +30,6 @@ final class BeamHostAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-enum BeamHostEntry {
-    static func main() {
-        let args = CommandLine.arguments
-        if args.contains("--self-check") {
-            var duration: Double = 60.0
-            if let idx = args.firstIndex(of: "--duration"), idx + 1 < args.count,
-               let parsed = Double(args[idx + 1]), parsed > 0 {
-                duration = parsed
-            }
-            let code = LocalUDPSelfCheck.run(durationSeconds: duration)
-            Foundation.exit(code)
-        }
-        BeamHostApp.main()
-    }
-}
-
 struct BeamHostApp: App {
     @NSApplicationDelegateAdaptor(BeamHostAppDelegate.self) var appDelegate
     @StateObject private var viewModel: HostViewModel

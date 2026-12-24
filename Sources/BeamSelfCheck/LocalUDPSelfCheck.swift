@@ -7,6 +7,8 @@ import VideoToolbox
 import CryptoKit
 import Darwin
 @preconcurrency import BeamCore
+import BeamMedia
+import BeamHostKit
 
 /// Self-contained Mac-local end-to-end verification harness (`BeamHost --self-check [--duration 60]`).
 /// Runs WITHOUT Screen Recording permission using the EXACT same `ScreenCaptureEngine` + `VideoEncoder`

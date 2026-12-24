@@ -11,7 +11,6 @@
 		AA0000020000000000000001 /* SavedHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* SavedHost.swift */; };
 		AA0000030000000000000001 /* Shaders.metal in Resources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Shaders.metal */; };
 		AA0000040000000000000001 /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* MetalVideoView.swift */; };
-		AA0000050000000000000001 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* VideoDecoder.swift */; };
 		AA0000060000000000000001 /* AudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* AudioDecoder.swift */; };
 		AA0000070000000000000001 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* ClientSession.swift */; };
 		AA0000140000000000000001 /* DirectClientTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000001 /* DirectClientTransport.swift */; };
@@ -22,6 +21,7 @@
 		AA0000120000000000000001 /* RemoteSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000001 /* RemoteSessionView.swift */; };
 		AA0000130000000000000001 /* ClientSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000001 /* ClientSettingsView.swift */; };
 		AA0000200000000000000001 /* BeamCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000010000000000000001 /* BeamCore */; };
+		AA0000210000000000000001 /* BeamMedia in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000030000000000000001 /* BeamMedia */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,7 +30,6 @@
 		BB0000020000000000000001 /* SavedHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedHost.swift; sourceTree = "<group>"; };
 		BB0000030000000000000001 /* Shaders.metal */ = {isa = PBXFileReference; explicitFileType = text; path = Shaders.metal; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
-		BB0000050000000000000001 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* AudioDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDecoder.swift; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* ClientSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSession.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* RemoteInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteInputView.swift; sourceTree = "<group>"; };
@@ -49,6 +48,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000200000000000000001 /* BeamCore in Frameworks */,
+				AA0000210000000000000001 /* BeamMedia in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -98,7 +98,6 @@
 			children = (
 				BB0000030000000000000001 /* Shaders.metal */,
 				BB0000040000000000000001 /* MetalVideoView.swift */,
-				BB0000050000000000000001 /* VideoDecoder.swift */,
 				BB0000060000000000000001 /* AudioDecoder.swift */,
 			);
 			path = Media;
@@ -151,6 +150,7 @@
 			name = BeamClient;
 			packageProductDependencies = (
 				DD0000010000000000000001 /* BeamCore */,
+				DD0000030000000000000001 /* BeamMedia */,
 			);
 			productName = BeamDesk;
 			productReference = BB0000000000000000000001 /* BeamDesk.app */;
@@ -212,7 +212,6 @@
 				AA0000010000000000000001 /* BeamClientApp.swift in Sources */,
 				AA0000020000000000000001 /* SavedHost.swift in Sources */,
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
-				AA0000050000000000000001 /* VideoDecoder.swift in Sources */,
 				AA0000060000000000000001 /* AudioDecoder.swift in Sources */,
 				AA0000070000000000000001 /* ClientSession.swift in Sources */,
 				AA0000140000000000000001 /* DirectClientTransport.swift in Sources */,
@@ -344,6 +343,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = DD0000020000000000000001 /* XCLocalSwiftPackageReference ".." */;
 			productName = BeamCore;
+		};
+		DD0000030000000000000001 /* BeamMedia */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000020000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = BeamMedia;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

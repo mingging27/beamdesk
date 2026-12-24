@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import AppKit
 import BeamCore
+import BeamMedia
 
 /// Zero-copy GPU screen & optional system audio capture engine powered by ScreenCaptureKit (max 60fps).
 /// Also exposes `startSynthetic(...)` + `ingestSyntheticFrame(...)` so Mac-local self-checks run the EXACT same

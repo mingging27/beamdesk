@@ -4,6 +4,7 @@ import Network
 import CryptoKit
 import LocalAuthentication
 import BeamCore
+import BeamMedia
 
 public enum ClientConnectionState: Equatable {
     case idle

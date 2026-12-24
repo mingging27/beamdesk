@@ -6,6 +6,7 @@ import Network
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import BeamCore
+import BeamHostKit
 
 public struct ActivityLogEntry: Identifiable, Equatable {
     public let id = UUID()
