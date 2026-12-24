@@ -70,7 +70,7 @@ final class PipelineAndShortcutTests: XCTestCase {
 
         // Scenario A: Unmarked "하" -> click elsewhere -> type "ㄴ"
         do {
-            let ime = SoftKeyboardIMEProcessor()
+            var ime = SoftKeyboardIMEProcessor()
             let a1 = ime.processUpdate(fullText: "\(s)하", markedStartUTF16Offset: nil)
             XCTAssertEqual(a1.textToCommit, "하")
             XCTAssertEqual(a1.backspaceCount, 0)
@@ -89,7 +89,7 @@ final class PipelineAndShortcutTests: XCTestCase {
 
         // Scenario B: Marked "하" (markedStart = 1) -> click elsewhere -> type "ㄴ"
         do {
-            let ime = SoftKeyboardIMEProcessor()
+            var ime = SoftKeyboardIMEProcessor()
             let a1 = ime.processUpdate(fullText: "\(s)하", markedStartUTF16Offset: 1)
             XCTAssertEqual(a1.textToCommit, "")
 

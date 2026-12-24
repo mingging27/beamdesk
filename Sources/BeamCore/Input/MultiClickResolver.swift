@@ -1,89 +1,50 @@
 import Foundation
 
-/// Resolves click counts (1, 2, 3) immediately on every tap/click without waiting for a double-tap failure timer.
-/// Shared identically across direct touch taps, virtual trackpad taps, and hardware mouse/trackpad clicks.
-public final class MultiClickResolver: @unchecked Sendable {
-    private let lock = NSLock()
-    public let maxIntervalSeconds: TimeInterval
-    public let maxDistancePoints: Double
-    public let maxClickCount: UInt8
-
-    private var lastButton: UInt8? = nil
-    private var lastTime: TimeInterval? = nil
-    private var lastX: Double = 0
-    private var lastY: Double = 0
-    private var lastWasRelative: Bool = false
-    private var relativeMoveAccumX: Double = 0
-    private var relativeMoveAccumY: Double = 0
-    private var currentCount: UInt8 = 0
-
-    public init(
-        maxIntervalSeconds: TimeInterval = 0.32,
-        maxDistancePoints: Double = 32.0,
-        maxClickCount: UInt8 = 3
-    ) {
-        self.maxIntervalSeconds = max(0.05, maxIntervalSeconds)
-        self.maxDistancePoints = max(1.0, maxDistancePoints)
-        self.maxClickCount = max(2, maxClickCount)
+/// Finds out which clicks belong together. Each one goes out at once with its number, so that a single click never waits
+/// for a second one. The rule is the same for fingers, trackpad mode and a mouse.
+public struct MultiClickResolver {
+    private struct Click {
+        let button: UInt8
+        let x: Double
+        let y: Double
+        let isRelative: Bool
+        let at: TimeInterval
+        let count: UInt8
     }
 
-    public func reset() {
-        lock.withLock {
-            lastButton = nil
-            lastTime = nil
-            currentCount = 0
-            relativeMoveAccumX = 0
-            relativeMoveAccumY = 0
-        }
+    private let maxIntervalSeconds: TimeInterval
+    private let maxDistancePoints: Double
+    private let maxClickCount: UInt8
+
+    private var last: Click?
+    /// How far the pointer has gone since then in trackpad mode.
+    private var moved = (x: 0.0, y: 0.0)
+
+    public init(maxIntervalSeconds: TimeInterval = 0.32, maxDistancePoints: Double = 32, maxClickCount: UInt8 = 3) {
+        self.maxIntervalSeconds = maxIntervalSeconds
+        self.maxDistancePoints = maxDistancePoints
+        self.maxClickCount = maxClickCount
     }
 
-    /// Call on trackpad relative pointer movement so moving away between taps starts a fresh single click.
-    public func noteRelativePointerMove(dx: Double, dy: Double) {
-        lock.withLock {
-            relativeMoveAccumX += dx
-            relativeMoveAccumY += dy
-        }
+    public mutating func reset() {
+        last = nil
+        moved = (0, 0)
     }
 
-    /// Registers a click IMMEDIATELY and returns its resolved `clickCount` (`1`, `2`, or `3`).
-    public func registerClick(
-        button: UInt8,
-        x: Double,
-        y: Double,
-        isRelativeMode: Bool = false,
-        at now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) -> UInt8 {
-        lock.withLock {
-            let isChained: Bool = {
-                guard let prevBtn = lastButton,
-                      let prevTime = lastTime,
-                      prevBtn == button,
-                      lastWasRelative == isRelativeMode,
-                      now >= prevTime,
-                      (now - prevTime) <= maxIntervalSeconds else {
-                    return false
-                }
-                if isRelativeMode {
-                    return hypot(relativeMoveAccumX, relativeMoveAccumY) <= maxDistancePoints
-                } else {
-                    return hypot(x - lastX, y - lastY) <= maxDistancePoints
-                }
-            }()
+    public mutating func noteRelativePointerMove(dx: Double, dy: Double) {
+        moved.x += dx
+        moved.y += dy
+    }
 
-            if isChained {
-                currentCount = (currentCount >= maxClickCount) ? 1 : (currentCount + 1)
-            } else {
-                currentCount = 1
-            }
-
-            lastButton = button
-            lastTime = now
-            lastX = x
-            lastY = y
-            lastWasRelative = isRelativeMode
-            relativeMoveAccumX = 0
-            relativeMoveAccumY = 0
-            return currentCount
+    /// Returns 1 for a click, 2 for a double-click and 3 for a triple-click. After that it starts again.
+    public mutating func registerClick(button: UInt8, x: Double, y: Double, isRelativeMode: Bool = false, at now: TimeInterval) -> UInt8 {
+        var count: UInt8 = 1
+        if let last, last.button == button, last.isRelative == isRelativeMode, (0...maxIntervalSeconds).contains(now - last.at) {
+            let distance = isRelativeMode ? hypot(moved.x, moved.y) : hypot(x - last.x, y - last.y)
+            if distance <= maxDistancePoints { count = last.count % maxClickCount + 1 }
         }
+        last = Click(button: button, x: x, y: y, isRelative: isRelativeMode, at: now, count: count)
+        moved = (0, 0)
+        return count
     }
 }

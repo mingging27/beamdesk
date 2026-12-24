@@ -2,12 +2,7 @@ import SwiftUI
 import UIKit
 import BeamCore
 
-/// Multi-modal iPadOS input surface supporting:
-/// 1. Direct Touch (instant 0ms-wait tap + multi-click, exact touch-down drag anchor, 2-finger right-click/scroll with momentum, local GPU pinch zoom & pan, 3-finger Space swipe)
-/// 2. Virtual Trackpad Mode (relative cursor with unified multi-click rule, tap-then-drag)
-/// 3. External keyboard (hardware keyDown/keyUp/pressesCancelled, 0.1s keyHoldKeepAlive for Mac-side key repeat, coding shortcut
-///    priority) and external mouse or trackpad (every button press at once)
-/// 4. On-screen iOS Keyboard with incremental Korean Hangul IME processor (no jamo splitting)
+/// Takes what the person does with fingers, a mouse and a keyboard and sends it to the Mac.
 public struct RemoteInputView: UIViewRepresentable {
     @ObservedObject var session: ClientSession
     let inputMode: InputControlMode
@@ -23,53 +18,66 @@ public struct RemoteInputView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> RemoteInputSurfaceView {
         let view = RemoteInputSurfaceView()
-        view.attach(to: session)
-        view.configure(
-            inputMode: inputMode,
-            naturalScrolling: naturalScrolling,
-            trackpadSensitivity: trackpadSensitivity,
-            pinchZoomEnabled: pinchZoomEnabled,
-            hapticsEnabled: hapticsEnabled
-        )
+        // SwiftUI may be updating its views right now and must not be changed until it is done.
         view.onModifiersConsumed = {
-            DispatchQueue.main.async {
-                activeModifiers = []
-            }
+            DispatchQueue.main.async { activeModifiers = [] }
         }
         view.onZoomChanged = { scale in
-            DispatchQueue.main.async {
-                zoomLevel = scale
-            }
+            DispatchQueue.main.async { zoomLevel = scale }
         }
         view.onSoftKeyboardDismissed = {
-            DispatchQueue.main.async {
-                showSoftKeyboard = false
-            }
+            DispatchQueue.main.async { showSoftKeyboard = false }
         }
+        updateUIView(view, context: context)
         return view
     }
 
     public func updateUIView(_ uiView: RemoteInputSurfaceView, context: Context) {
         uiView.attach(to: session)
-        uiView.configure(
-            inputMode: inputMode,
-            naturalScrolling: naturalScrolling,
-            trackpadSensitivity: trackpadSensitivity,
-            pinchZoomEnabled: pinchZoomEnabled,
-            hapticsEnabled: hapticsEnabled
-        )
+        uiView.inputMode = inputMode
+        uiView.naturalScrolling = naturalScrolling
+        uiView.trackpadSensitivity = trackpadSensitivity
+        uiView.isPinchZoomEnabled = pinchZoomEnabled
+        uiView.hapticsEnabled = hapticsEnabled
         uiView.stickyModifiers = activeModifiers
         uiView.isKeyboardLent = isKeyboardLent
         uiView.setSoftKeyboardVisible(showSoftKeyboard)
     }
 }
 
+/// A place on the Mac's display, from 0 to 1 in both directions.
+struct MacPoint {
+    let x: Float
+    let y: Float
+
+    /// Wherever the Mac's pointer is.
+    static let pointer = MacPoint(x: -1, y: -1)
+}
+
+/// Lies over the picture. What each kind of input does is in `RemoteFingers.swift`, `RemoteMouse.swift`,
+/// `RemoteHardwareKeyboard.swift` and `RemoteSoftKeyboard.swift`.
 public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
     weak var session: ClientSession?
-    var stickyModifiers: BeamModifiers = []
     var onModifiersConsumed: (() -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onSoftKeyboardDismissed: (() -> Void)?
+
+    var inputMode: InputControlMode = .directTouch {
+        didSet { if inputMode != oldValue { clickResolver.reset() } }
+    }
+    var naturalScrolling = true
+    var trackpadSensitivity = 1.4
+    var hapticsEnabled = true
+    var isPinchZoomEnabled: Bool {
+        get { pinch.isEnabled }
+        set {
+            guard newValue != pinch.isEnabled else { return }
+            pinch.isEnabled = newValue
+            if !newValue { resetZoom() }
+        }
+    }
+    /// Those of the buttons ⌘⌥⌃⇧ on the screen.
+    var stickyModifiers: BeamModifiers = []
     var isKeyboardLent = false {
         didSet {
             guard oldValue, !isKeyboardLent else { return }
@@ -78,54 +86,30 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private var inputMode: InputControlMode = .directTouch
-    private var naturalScrolling: Bool = true
-    private var trackpadSensitivity: Double = 1.4
-    private var hapticsEnabled: Bool = true
-
-    let clickResolver = MultiClickResolver(maxIntervalSeconds: 0.32, maxDistancePoints: 32.0, maxClickCount: 3)
-    private let directDragAnchor = DragStartAnchor()
-    var mouseButtons = MouseButtons()
-    internal let imeProcessor = SoftKeyboardIMEProcessor()
-
-    private var lastPanLocation: CGPoint = .zero
-    private var lastScrollLocation: CGPoint = .zero
-    /// Where the current scroll began. The whole gesture scrolls what was there, even when the fingers leave that pane.
-    /// nil when it happens where the pointer is.
-    private var scrollAnchor: CGPoint?
-    /// How far the Mac scrolls for one point of finger movement.
-    private var scrollGain = RemoteInputSurfaceView.freeScrollGain
-    private var isScrollingMac = false
+    var clickResolver = MultiClickResolver()
     /// Until then a flicked scroll is still running out on the Mac.
-    private var momentumEndsAt: TimeInterval = 0
-    private var touchStoppedMomentum = false
-    private var lastTrackpadTapAt: TimeInterval = -.infinity
-    private var isTrackpadDragging = false
-    private var isDirectDragging: Bool = false
-    private var pinchBaseZoom: CGFloat = 1.0
-    private var pinchBasePanNDC: CGPoint = .zero
-    private var pinchBaseLocation: CGPoint = .zero
-    private let pinch = UIPinchGestureRecognizer()
-    private var lastSingleTouchDownTimestamp: TimeInterval? = nil
-    private var lastTwoFingerTouchDownTimestamp: TimeInterval? = nil
+    var momentumEndsAt: TimeInterval = 0
+    let pinch = UIPinchGestureRecognizer()
+    var fingers = FingerState()
+    var mouseButtons = MouseButtons()
 
-    internal var shortcutDeduplicator = KeyboardShortcutDeduplicator()
-    internal var languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
-    internal var keyKeepAliveTimer: Timer?
+    var shortcutDeduplicator = KeyboardShortcutDeduplicator()
+    var languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
+    var keyKeepAliveTimer: Timer?
+    lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
 
-    internal let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
-    internal let imeSentinel = SoftKeyboardIMEProcessor.sentinel
-    internal var isResettingIMEField = false
-    internal var isApplyingIMEAction = false
-
-    internal lazy var codingPriorityKeyCommands: [UIKeyCommand] = buildCodingKeyCommands()
+    var imeProcessor = SoftKeyboardIMEProcessor()
+    let imeTextField = BeamIMETextField(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+    let imeSentinel = SoftKeyboardIMEProcessor.sentinel
+    var isResettingIMEField = false
+    var isApplyingIMEAction = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isMultipleTouchEnabled = true
         setupIMEProxy()
-        setupGestureRecognizers()
+        addFingerGestures()
         addMouseGestures()
     }
 
@@ -135,12 +119,6 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     deinit {
         keyKeepAliveTimer?.invalidate()
-    }
-
-    public override var canBecomeFirstResponder: Bool { true }
-
-    public override var keyCommands: [UIKeyCommand]? {
-        codingPriorityKeyCommands
     }
 
     func attach(to session: ClientSession) {
@@ -153,105 +131,21 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    func configure(
-        inputMode: InputControlMode,
-        naturalScrolling: Bool,
-        trackpadSensitivity: Double,
-        pinchZoomEnabled: Bool,
-        hapticsEnabled: Bool
-    ) {
-        if self.inputMode != inputMode {
-            clickResolver.reset()
-        }
-        self.inputMode = inputMode
-        self.naturalScrolling = naturalScrolling
-        self.trackpadSensitivity = trackpadSensitivity
-        self.hapticsEnabled = hapticsEnabled
-        if pinch.isEnabled != pinchZoomEnabled {
-            pinch.isEnabled = pinchZoomEnabled
-            if !pinchZoomEnabled { resetZoom() }
-        }
-    }
-
-    private func resetZoom() {
-        session?.transformState.resetZoom()
-        session?.metalRenderer?.requestRedraw()
-        onZoomChanged?(1)
-    }
-
+    /// The Mac has let go of everything, so nothing may be sent any more as if it were still held.
     private func resetLocalInputState() {
         stopKeyKeepAliveTimer()
         shortcutDeduplicator = KeyboardShortcutDeduplicator()
         languageKeyTap = LoneKeyTap(macKeyCode: KeyCodeMap.macKeyRightCommand)
-        isDirectDragging = false
-        isTrackpadDragging = false
-        isScrollingMac = false
-        momentumEndsAt = 0
-        directDragAnchor.clear()
         clickResolver.reset()
+        momentumEndsAt = 0
+        fingers = FingerState()
     }
 
-    // MARK: - Gesture Setup
+    // MARK: - Events from iPadOS
 
-    private func setupGestureRecognizers() {
-        // 1. Single-finger tap (IMMEDIATE Left Click — NO doubleTap require(toFail:) wait!)
-        // Multi-clicks (clickCount 2 / 3) are resolved instantaneously via `MultiClickResolver`.
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        singleTap.numberOfTapsRequired = 1
-        singleTap.numberOfTouchesRequired = 1
+    public override var canBecomeFirstResponder: Bool { true }
 
-        // 2. Two-finger tap (Right Click)
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
-        twoFingerTap.numberOfTapsRequired = 1
-        twoFingerTap.numberOfTouchesRequired = 2
-
-        // 3. Long press (Right Click in Direct Touch)
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.45
-
-        // 4. 1-finger pan (Drag in Direct Touch using initial touch-down anchor; Cursor move in Trackpad mode)
-        let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
-        oneFingerPan.minimumNumberOfTouches = 1
-        oneFingerPan.maximumNumberOfTouches = 1
-
-        // 5. 2-finger pan (Local Viewport Pan when zoomed; Smooth Trackpad Scroll otherwise)
-        let twoFingerScroll = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
-        twoFingerScroll.minimumNumberOfTouches = 2
-        twoFingerScroll.maximumNumberOfTouches = 2
-        twoFingerScroll.delegate = self
-
-        // 6. Pinch (Immediate Local GPU Viewport Zoom 1x..4x + Focal Pan — Zero Network Wait), if the settings allow it
-        pinch.addTarget(self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
-
-        // 7. 3-finger swipes (macOS Space Switch / Mission Control)
-        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-        swipeLeft.numberOfTouchesRequired = 3
-        swipeLeft.direction = .left
-
-        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-        swipeRight.numberOfTouchesRequired = 3
-        swipeRight.direction = .right
-
-        let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-        swipeUp.numberOfTouchesRequired = 3
-        swipeUp.direction = .up
-
-        // These would hold back or take over what a mouse does. See `RemoteMouse.swift` for that.
-        let fingers = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
-        for recognizer in [singleTap, twoFingerTap, longPress, oneFingerPan, twoFingerScroll, swipeLeft, swipeRight, swipeUp] {
-            recognizer.allowedTouchTypes = fingers
-            addGestureRecognizer(recognizer)
-        }
-        addGestureRecognizer(pinch)
-    }
-
-    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
-            || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
-    }
-
-    // MARK: - Touch Down Timestamps & Exact Drag Start Anchor
+    public override var keyCommands: [UIKeyCommand]? { codingPriorityKeyCommands }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
@@ -259,309 +153,25 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         if mouseChanged(touches, buttons: event?.buttonMask ?? .primary) {
             // The Mac stops its page on a click by itself.
             momentumEndsAt = 0
-            return
-        }
-        let activeCount = event?.allTouches?.filter { $0.phase == .began || $0.phase == .moved || $0.phase == .stationary }.count ?? touches.count
-
-        if let firstTouch = touches.min(by: { $0.timestamp < $1.timestamp }) {
-            let loc = firstTouch.location(in: self)
-            // Touching a page that is still moving only stops it, as everywhere on the iPad.
-            touchStoppedMomentum = firstTouch.timestamp < momentumEndsAt
-            if touchStoppedMomentum {
-                momentumEndsAt = 0
-                session?.sendInput(.scrollEnd(vx: 0, vy: 0))
-            }
-            if activeCount >= 2 {
-                lastTwoFingerTouchDownTimestamp = firstTouch.timestamp
-                directDragAnchor.clear()
-            } else {
-                lastSingleTouchDownTimestamp = firstTouch.timestamp
-                directDragAnchor.recordTouchDown(x: Double(loc.x), y: Double(loc.y), timestamp: firstTouch.timestamp)
-            }
+        } else {
+            fingersBegan(touches, with: event)
         }
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        _ = mouseChanged(touches, buttons: event?.buttonMask ?? .primary)
+        mouseChanged(touches, buttons: event?.buttonMask ?? .primary)
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        _ = mouseChanged(touches, buttons: [])
+        mouseChanged(touches, buttons: [])
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        _ = mouseChanged(touches, buttons: [])
+        mouseChanged(touches, buttons: [])
     }
-
-    // MARK: - Touch & Pointer Gesture Handlers
-
-    func takeKeyboard() {
-        if !isKeyboardLent, !imeTextField.isFirstResponder { becomeFirstResponder() }
-    }
-
-    @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
-        takeKeyboard()
-        guard let session else { return }
-        let loc = gr.location(in: self)
-        let touchDownAt = lastSingleTouchDownTimestamp
-        lastSingleTouchDownTimestamp = nil
-        directDragAnchor.clear()
-        guard !touchStoppedMomentum else { return }
-
-        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
-        let clickCount = clickResolver.registerClick(
-            button: 0,
-            x: Double(loc.x),
-            y: Double(loc.y),
-            isRelativeMode: inputMode == .trackpad,
-            at: now
-        )
-
-        if inputMode == .trackpad {
-            lastTrackpadTapAt = ProcessInfo.processInfo.systemUptime
-            session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: clickCount), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: loc) {
-            // Send mouseDown + mouseUp strictly on ordered TCP (mouseDown already positions cursor at pt)
-            session.sendInput(.mouseDown(button: 0, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 0, x: Float(pt.x), y: Float(pt.y)))
-        }
-        triggerHaptic(clickCount >= 2 ? .medium : .light)
-    }
-
-    @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
-        guard let session else { return }
-        let loc = gr.location(in: self)
-        let touchDownAt = lastTwoFingerTouchDownTimestamp ?? lastSingleTouchDownTimestamp
-        lastTwoFingerTouchDownTimestamp = nil
-        let now = TouchTimestampResolver.resolve(touchTimestamp: touchDownAt)
-        let clickCount = clickResolver.registerClick(
-            button: 1,
-            x: Double(loc.x),
-            y: Double(loc.y),
-            isRelativeMode: inputMode == .trackpad,
-            at: now
-        )
-
-        if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: clickCount), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 1, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: loc) {
-            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: clickCount), occurredAt: touchDownAt)
-            session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
-        }
-        triggerHaptic(.medium)
-    }
-
-    @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
-        guard gr.state == .began, let session else { return }
-        clickResolver.reset()
-        directDragAnchor.clear()
-        if inputMode == .trackpad {
-            session.sendInput(.mouseDown(button: 1, x: -1, y: -1, clickCount: 1))
-            session.sendInput(.mouseUp(button: 1, x: -1, y: -1))
-        } else if let pt = normalizedPoint(for: gr.location(in: self)) {
-            session.sendInput(.mouseDown(button: 1, x: Float(pt.x), y: Float(pt.y), clickCount: 1))
-            session.sendInput(.mouseUp(button: 1, x: Float(pt.x), y: Float(pt.y)))
-        }
-        triggerHaptic(.heavy)
-    }
-
-    @objc private func handleOneFingerPan(_ gr: UIPanGestureRecognizer) {
-        guard let session else { return }
-        let loc = gr.location(in: self)
-
-        if inputMode == .trackpad {
-            switch gr.state {
-            case .began:
-                lastPanLocation = loc
-                directDragAnchor.clear()
-                // A tap followed at once by a moving finger holds the button down. A longer pause would turn many
-                // ordinary pointer movements after a click into drags.
-                let touchDownAt = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
-                if touchDownAt - lastTrackpadTapAt < 0.25 {
-                    isTrackpadDragging = true
-                    session.sendInput(.mouseDown(button: 0, x: -1, y: -1, clickCount: 1), occurredAt: touchDownAt)
-                    triggerHaptic(.light)
-                }
-            case .ended, .cancelled, .failed:
-                if isTrackpadDragging {
-                    isTrackpadDragging = false
-                    session.sendInput(.mouseUp(button: 0, x: -1, y: -1))
-                }
-            case .changed:
-                let dx = loc.x - lastPanLocation.x
-                let dy = loc.y - lastPanLocation.y
-                lastPanLocation = loc
-                clickResolver.noteRelativePointerMove(dx: Double(dx), dy: Double(dy))
-                let speed = hypot(dx, dy)
-                let accel = min(2.4, 1.0 + speed * 0.035) * trackpadSensitivity
-                session.sendInput(.mouseMoveDelta(
-                    dx: Float(dx * accel),
-                    dy: Float(dy * accel),
-                    seq: session.nextMouseSequence()
-                ))
-            default:
-                break
-            }
-        } else {
-            guard let curPt = normalizedPoint(for: loc) else { return }
-            switch gr.state {
-            case .began:
-                isDirectDragging = true
-                clickResolver.reset()
-                let fallbackTs = lastSingleTouchDownTimestamp ?? ProcessInfo.processInfo.systemUptime
-                lastSingleTouchDownTimestamp = nil
-                // Start drag at initial finger touch-down position so text selection does not shift past pan threshold.
-                let anchor = directDragAnchor.consumeOrFallback(
-                    currentX: Double(loc.x),
-                    currentY: Double(loc.y),
-                    fallbackTimestamp: fallbackTs
-                )
-                let anchorPt = normalizedPoint(for: CGPoint(x: anchor.x, y: anchor.y)) ?? curPt
-                session.sendInput(.mouseDown(button: 0, x: Float(anchorPt.x), y: Float(anchorPt.y), clickCount: 1), occurredAt: anchor.timestamp)
-                // Immediately follow with current position over the SAME ordered TCP stream if finger already moved
-                if hypot(curPt.x - anchorPt.x, curPt.y - anchorPt.y) > 0.0005 {
-                    session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
-                }
-            case .changed:
-                guard isDirectDragging else { return }
-                session.sendInput(.mouseMove(x: Float(curPt.x), y: Float(curPt.y), seq: session.nextMouseSequence()))
-            case .ended, .cancelled, .failed:
-                if isDirectDragging {
-                    isDirectDragging = false
-                    session.sendInput(.mouseUp(button: 0, x: Float(curPt.x), y: Float(curPt.y)))
-                }
-            default:
-                break
-            }
-        }
-    }
-
-    @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
-        guard let session else { return }
-        // While actively pinching, let `handlePinch` drive both local zoom AND local pan smoothly without fighting
-        if pinch.state == .began || pinch.state == .changed {
-            lastScrollLocation = gr.location(in: self)
-            return
-        }
-
-        let loc = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            lastScrollLocation = loc
-            if inputMode == .directTouch, let point = normalizedPoint(for: loc) {
-                // The page stays under the fingers.
-                scrollAnchor = point
-                scrollGain = session.macPointsPerViewPoint(in: bounds.size)
-            } else {
-                scrollAnchor = nil
-                scrollGain = Self.freeScrollGain
-            }
-        case .changed:
-            let dx = loc.x - lastScrollLocation.x
-            let dy = loc.y - lastScrollLocation.y
-            lastScrollLocation = loc
-
-            // Local viewport pan when zoomed in (> 1.05x) — ZERO network wait!
-            let current = session.transformState.currentZoomAndPan()
-            if current.zoom > 1.05 {
-                let nextPan = CGPoint(
-                    x: current.panNDC.x + (dx / max(1, bounds.width)) * 2.0,
-                    y: current.panNDC.y - (dy / max(1, bounds.height)) * 2.0
-                )
-                session.transformState.setZoomAndPan(zoom: current.zoom, panNDC: nextPan)
-                session.metalRenderer?.requestRedraw()
-                return
-            }
-
-            isScrollingMac = true
-            scrollMac(dx: dx, dy: dy, gain: scrollGain, at: scrollAnchor)
-        case .ended:
-            if isScrollingMac { letScrollRunOut(velocity: gr.velocity(in: self), gain: scrollGain) }
-            isScrollingMac = false
-        case .cancelled, .failed:
-            isScrollingMac = false
-        default:
-            break
-        }
-    }
-
-    /// - Parameter anchor: where on the Mac, or nil for where its pointer is.
-    func scrollMac(dx: CGFloat, dy: CGFloat, gain: CGFloat, at anchor: CGPoint?) {
-        languageKeyTap.somethingElseHappened()
-        let scale = naturalScrolling ? gain : -gain
-        session?.sendInput(.scroll(
-            dx: Float(dx * scale),
-            dy: Float(dy * scale),
-            isPrecise: true,
-            x: Float(anchor?.x ?? -1),
-            y: Float(anchor?.y ?? -1)
-        ))
-    }
-
-    func letScrollRunOut(velocity: CGPoint, gain: CGFloat) {
-        let scale = naturalScrolling ? gain : -gain
-        let vx = velocity.x * scale, vy = velocity.y * scale
-        guard let momentum = ScrollMomentum(vx: Double(vx), vy: Double(vy)) else { return }
-        momentumEndsAt = ProcessInfo.processInfo.systemUptime + momentum.remainingTime
-        session?.sendInput(.scrollEnd(vx: Float(vx), vy: Float(vy)))
-    }
-
-    @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
-        guard let session else { return }
-        let loc = gr.location(in: self)
-        switch gr.state {
-        case .began:
-            let cur = session.transformState.currentZoomAndPan()
-            pinchBaseZoom = cur.zoom
-            pinchBasePanNDC = cur.panNDC
-            pinchBaseLocation = loc
-        case .changed:
-            // Pure local GPU zoom + simultaneous 2-finger focal pan with ZERO network wait!
-            let nextZoom = max(1.0, min(4.0, pinchBaseZoom * gr.scale))
-            let ratio = nextZoom / max(0.01, pinchBaseZoom)
-            let baseNDCX = (pinchBaseLocation.x / max(1, bounds.width)) * 2.0 - 1.0
-            let baseNDCY = 1.0 - (pinchBaseLocation.y / max(1, bounds.height)) * 2.0
-            let curNDCX = (loc.x / max(1, bounds.width)) * 2.0 - 1.0
-            let curNDCY = 1.0 - (loc.y / max(1, bounds.height)) * 2.0
-
-            let nextPan: CGPoint
-            if nextZoom <= 1.02 {
-                nextPan = .zero
-            } else {
-                nextPan = CGPoint(
-                    x: curNDCX - (baseNDCX - pinchBasePanNDC.x) * ratio,
-                    y: curNDCY - (baseNDCY - pinchBasePanNDC.y) * ratio
-                )
-            }
-            session.transformState.setZoomAndPan(zoom: nextZoom, panNDC: nextPan)
-            session.metalRenderer?.requestRedraw()
-            onZoomChanged?(nextZoom)
-        default:
-            break
-        }
-    }
-
-    @objc private func handleThreeFingerSwipe(_ gr: UISwipeGestureRecognizer) {
-        guard let session else { return }
-        switch gr.direction {
-        case .left:
-            session.sendInput(.systemShortcut(.spaceRight))
-        case .right:
-            session.sendInput(.systemShortcut(.spaceLeft))
-        case .up:
-            session.sendInput(.systemShortcut(.missionControl))
-        default:
-            break
-        }
-        triggerHaptic(.medium)
-    }
-
-    // MARK: - Hardware External Keyboard Overrides (delegated to RemoteHardwareKeyboard.swift)
 
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if !handleHardwarePressesBegan(presses, eventTimestamp: event?.timestamp) {
@@ -581,7 +191,17 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    // MARK: - Helpers
+    /// Two fingers may enlarge the picture and move it at the same time.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer is UIPinchGestureRecognizer && other is UIPanGestureRecognizer)
+            || (gestureRecognizer is UIPanGestureRecognizer && other is UIPinchGestureRecognizer)
+    }
+
+    // MARK: - Used by every kind of input
+
+    func takeKeyboard() {
+        if !isKeyboardLent, !imeTextField.isFirstResponder { becomeFirstResponder() }
+    }
 
     /// The buttons ⌘⌥⌃⇧ on the screen are good for one key.
     func useUpStickyModifiers() {
@@ -590,12 +210,31 @@ public final class RemoteInputSurfaceView: UIView, UIGestureRecognizerDelegate {
         onModifiersConsumed?()
     }
 
-    func normalizedPoint(for point: CGPoint) -> CGPoint? {
-        session?.transformState.normalizedMacPoint(from: point, in: bounds)
+    func macPoint(for location: CGPoint) -> MacPoint? {
+        session?.transformState.normalizedMacPoint(from: location, in: bounds).map { MacPoint(x: Float($0.x), y: Float($0.y)) }
     }
 
-    private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        guard hapticsEnabled else { return }
-        UIImpactFeedbackGenerator(style: style).impactOccurred()
+    /// How far the Mac scrolls for one point of movement when nothing has to stay under a finger.
+    static let freeScrollGain: CGFloat = 2.2
+
+    /// - Parameter anchor: where on the Mac, or nil for where its pointer is.
+    func scrollMac(dx: CGFloat, dy: CGFloat, gain: CGFloat, at anchor: MacPoint?) {
+        languageKeyTap.somethingElseHappened()
+        let gain = naturalScrolling ? gain : -gain, point = anchor ?? .pointer
+        session?.sendInput(.scroll(dx: Float(dx * gain), dy: Float(dy * gain), isPrecise: true, x: point.x, y: point.y))
+    }
+
+    func letScrollRunOut(velocity: CGPoint, gain: CGFloat) {
+        let gain = naturalScrolling ? gain : -gain
+        let vx = velocity.x * gain, vy = velocity.y * gain
+        guard let momentum = ScrollMomentum(vx: Double(vx), vy: Double(vy)) else { return }
+        momentumEndsAt = ProcessInfo.processInfo.systemUptime + momentum.remainingTime
+        session?.sendInput(.scrollEnd(vx: Float(vx), vy: Float(vy)))
+    }
+
+    private func resetZoom() {
+        session?.transformState.resetZoom()
+        session?.metalRenderer?.requestRedraw()
+        onZoomChanged?(1)
     }
 }

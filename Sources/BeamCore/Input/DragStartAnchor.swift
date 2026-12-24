@@ -1,44 +1,28 @@
 import Foundation
 
-/// Captures the exact initial finger/pointer touch-down coordinates so drags (e.g. text selection in VS Code)
-/// always start where the finger first touched down rather than after UIPanGestureRecognizer's movement threshold.
-public final class DragStartAnchor: @unchecked Sendable {
-    public struct AnchorPoint: Equatable, Sendable {
+/// Where a finger first touched the glass. iPadOS only calls it a drag some points later, but a selection has to start
+/// at the first letter.
+public struct DragStartAnchor {
+    public struct Point: Equatable {
         public let x: Double
         public let y: Double
         public let timestamp: TimeInterval
-
-        public init(x: Double, y: Double, timestamp: TimeInterval) {
-            self.x = x
-            self.y = y
-            self.timestamp = timestamp
-        }
     }
 
-    private let lock = NSLock()
-    private var pendingPoint: AnchorPoint? = nil
+    private var touchDown: Point?
 
     public init() {}
 
-    public func recordTouchDown(x: Double, y: Double, timestamp: TimeInterval) {
-        lock.withLock {
-            pendingPoint = AnchorPoint(x: x, y: y, timestamp: timestamp)
-        }
+    public mutating func recordTouchDown(x: Double, y: Double, timestamp: TimeInterval) {
+        touchDown = Point(x: x, y: y, timestamp: timestamp)
     }
 
-    public func consumeOrFallback(currentX: Double, currentY: Double, fallbackTimestamp: TimeInterval) -> AnchorPoint {
-        lock.withLock {
-            if let p = pendingPoint {
-                pendingPoint = nil
-                return p
-            }
-            return AnchorPoint(x: currentX, y: currentY, timestamp: fallbackTimestamp)
-        }
+    public mutating func consumeOrFallback(currentX: Double, currentY: Double, fallbackTimestamp: TimeInterval) -> Point {
+        defer { touchDown = nil }
+        return touchDown ?? Point(x: currentX, y: currentY, timestamp: fallbackTimestamp)
     }
 
-    public func clear() {
-        lock.withLock {
-            pendingPoint = nil
-        }
+    public mutating func clear() {
+        touchDown = nil
     }
 }

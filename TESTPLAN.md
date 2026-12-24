@@ -51,7 +51,7 @@
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
 | B-1 | RustDesk vs 1단계 기준 지연 비교 | **미확인** | 같은 집 Wi-Fi에서 Mac과 iPad Air 4를 나란히 두고, VS Code에서 커서 이동·탭 전환·스크롤 클릭을 240fps 슬로모션으로 촬영(10회 이상). 손가락이 화면에 닿는 프레임부터 iPad 화면 변화 프레임까지 측정 | 기준값 기록 완료(수치 비교용). 1단계 측정 전에는 "지연 해결" 판정 금지 | 1단계 (`BeamDesk-fix`) |
-| B-2 | HUD 측정값과 240fps 영상 측정값 일치 | **미확인** | 1단계(또는 v1.0) 앱에서 동일 동작을 240fps 슬로모션으로 촬영하며 화면 상단 HUD의 `클릭→표시` 값과 영상 실측값 비교 | HUD 측정값이 240fps 영상 실측값과 일관된 범위(±30ms 이내, 2단계 이후 손가락 닿는 시각 기준) | 1단계(`LatencyMetrics.swift`), 2단계(`RemoteInputView.swift`, `TouchTimestampResolver.swift`) |
+| B-2 | HUD 측정값과 240fps 영상 측정값 일치 | **미확인** | 1단계(또는 v1.0) 앱에서 동일 동작을 240fps 슬로모션으로 촬영하며 화면 상단 HUD의 `클릭→표시` 값과 영상 실측값 비교 | HUD 측정값이 240fps 영상 실측값과 일관된 범위(±30ms 이내, 2단계 이후 손가락 닿는 시각 기준) | 1단계(`LatencyMetrics.swift`), 2단계(`RemoteFingers.swift`, `TouchTimestampResolver.swift`) |
 
 ---
 
@@ -77,7 +77,7 @@
 | S2-3 | 빠른 움직임 후 화면 정지 시 마지막 장면 전송 | **미확인** | VS Code에서 빠르게 스크롤하거나 창을 드래그하다가 손을 떼어 화면을 완전히 멈춤 (10회 반복) | 맥 화면과 iPad 화면의 마지막 정지 장면이 완전히 일치하며, 대기 칸에 덮어씌워진 최종 프레임이 누락되지 않음 | 2단계 (`ScreenCaptureEngine.swift` `pendingSlot` & `drainPendingSlotIfReady`) |
 | S2-4 | 일시적 UDP 회신 끊김 후 저빈도 키프레임 회복 | **미확인** | 스트리밍 중 iPad Wi-Fi를 3~5초간 일시 차단/약신호 구간 통과 후 복구(또는 네트워크 전환 전 간이 패킷 끊김 상황) | 회신 끊김 동안 프레임이 무한 누적되지 않고 저빈도 키프레임으로 회복을 탐지, 경로 복구 시 정상 스트리밍 재개 | 2단계 (`InFlightFrameController.swift` `shouldSendRecoveryKeyframe`, `ScreenCaptureEngine.swift` `sendRecoveryKeyframe`) |
 | S2-5 | 멈췄다 몰려온 프레임 처리 · 디코딩 오류 복구 및 최신 프레임 그리기 | **미확인** | 고변화 화면(터미널 연속 출력·빠른 스크롤)에서 iPad 화면이 밀리지 않고 최신 상태를 유지하는지 확인, 간헐적 손실 시 화면 깨짐이 키프레임 요청으로 복구되는지 확인 | 화면 밀림·오래된 프레임 순차 재생 현상 없음, 디코딩 오류 발생 시 키프레임 요청으로 화면 복구 | 2단계 (`VideoDecoder.swift`, `DecodeQueueGate.swift`, `ClientStreamReceiver.swift`, `CoalescingDrawGate.swift`, `MetalVideoView.swift`) |
-| S2-6 | 손가락 터치 시각(`UITouch.timestamp`) 기준 측정 확인 | **미확인** | 2단계 앱(아직 더블탭 대기 제거 전)에서 싱글탭 10회 수행 후 HUD `클릭→표시`와 240fps 슬로모션 비교 | 싱글탭에 더블탭 판정 대기(~250~350ms)가 포함된 실제 체감 지연이 HUD에 그대로 반영됨 (4단계에서 더블탭 대기 제거 후 감소 확인 예정) | 2단계 (`RemoteInputView.swift` `touchesBegan`, `TouchTimestampResolver.swift`) |
+| S2-6 | 손가락 터치 시각(`UITouch.timestamp`) 기준 측정 확인 | **미확인** | 2단계 앱(아직 더블탭 대기 제거 전)에서 싱글탭 10회 수행 후 HUD `클릭→표시`와 240fps 슬로모션 비교 | 싱글탭에 더블탭 판정 대기(~250~350ms)가 포함된 실제 체감 지연이 HUD에 그대로 반영됨 (4단계에서 더블탭 대기 제거 후 감소 확인 예정) | 2단계 (`RemoteFingers.swift`, `RemoteMouse.swift`, `TouchTimestampResolver.swift`) |
 | S2-7 | TCP 캡처 결과가 UDP 화면보다 늦게 와도 미표시 대기 잔류 없음 | **미확인** | 연속 클릭(1초에 3~5회 빠르게 클릭)을 20회 이상 수행한 뒤 손을 떼고 HUD의 `미표시 클릭 대기` 확인 | 마지막 화면 표시 직후 `미표시 클릭 대기`가 `0ms (0건)`으로 깨끗이 복귀 | 2단계 (`LatencyMetrics.swift` `presentedHistory` & `resolvedInputIDs`) |
 | S2-8 | Metal 렌더러 초기화 실패 시 원인 표시 | **미확인** | 정상 기기에서는 발생하지 않아야 하며, 테스트 빌드에서 셰이더 로드 실패를 유도하거나 시뮬레이터/미지원 환경 확인 | 검은 화면으로 멈추지 않고 `화면 렌더러(Metal) 초기화 실패` 오버레이와 구체적 오류 원인 표시 | 2단계 (`MetalVideoView.swift` `MetalRendererError`, `RemoteSessionView.swift`) |
 | S2.1-1 | 접속 중 설정 변경 시 화면 끊김 없음 | **미확인** | 집 Wi-Fi에서 10초 이상 스트리밍(600프레임 이상) → iPad 화질/설정 메뉴에서 FPS 또는 해상도 변경 | 설정 변경 직후 새 프레임이 버려지지 않고 즉시 표시되며, 이전 설정 프레임의 늦은 회신이 새 전송을 막지 않음 | 2.1단계 (`VideoEncoder.swift`, `MonotonicFrameSequence.swift`, `HostStreamPipeline.swift`) |
@@ -107,9 +107,9 @@
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
-| S4-1 | 즉시 싱글탭 클릭 및 통합 더블/트리플클릭 | **미확인** | 직접 터치·가상 트랙패드·외장 마우스/트랙패드 각각에서 싱글탭, 빠른 더블탭(단어 선택), 빠른 트리플탭(줄 선택) 수행 및 HUD `클릭→표시` 확인 | 첫 탭이 더블탭 대기(~300ms) 없이 즉시 클릭으로 전달되고, 0.32초 이내 근거리 재탭 시 `clickCount 2/3`으로 단어/줄 선택 정상 동작 | 4단계 (`MultiClickResolver.swift`, `RemoteInputView.swift`) |
-| S4-2 | 로컬 핀치 줌 & 2손가락 화면 이동 즉시 반응 | **미확인** | iPad 설정에서 "두 손가락을 벌려 화면 확대"를 켠 뒤, VS Code 화면을 두 손가락으로 확대(1x~4x)·이동·축소 반복 (네트워크 지연 중에도 확인) | 네트워크 왕복을 기다리지 않고 iPad GPU에서 즉시 부드럽게 확대/이동되며, 확대 상태에서도 클릭·드래그 좌표가 정확히 매핑됨 | 4단계 (`RemoteInputView.swift`, `MetalVideoView.swift`) |
-| S4-3 | 드래그 시작점 정확성 및 순서 보장 | **미확인** | VS Code 코드 줄의 특정 글자 위에서 손가락/트랙패드로 드래그해 텍스트 선택 10회 반복 | 드래그 시작점이 손가락이 처음 닿은 글자에서 밀리지 않으며, 누름·이동·뗌 순서가 꼬이지 않고 정확히 선택됨 | 4단계 (`DragStartAnchor.swift`, `InputSender.swift`, `ClientConnection.swift`, `RemoteInputView.swift`) |
+| S4-1 | 즉시 싱글탭 클릭 및 통합 더블/트리플클릭 | **미확인** | 직접 터치·가상 트랙패드·외장 마우스/트랙패드 각각에서 싱글탭, 빠른 더블탭(단어 선택), 빠른 트리플탭(줄 선택) 수행 및 HUD `클릭→표시` 확인 | 첫 탭이 더블탭 대기(~300ms) 없이 즉시 클릭으로 전달되고, 0.32초 이내 근거리 재탭 시 `clickCount 2/3`으로 단어/줄 선택 정상 동작 | 4단계 (`MultiClickResolver.swift`, `RemoteFingers.swift`, `RemoteMouse.swift`) |
+| S4-2 | 로컬 핀치 줌 & 2손가락 화면 이동 즉시 반응 | **미확인** | iPad 설정에서 "두 손가락을 벌려 화면 확대"를 켠 뒤, VS Code 화면을 두 손가락으로 확대(1x~4x)·이동·축소 반복 (네트워크 지연 중에도 확인) | 네트워크 왕복을 기다리지 않고 iPad GPU에서 즉시 부드럽게 확대/이동되며, 확대 상태에서도 클릭·드래그 좌표가 정확히 매핑됨 | 4단계 (`RemoteFingers.swift`, `MetalVideoView.swift`) |
+| S4-3 | 드래그 시작점 정확성 및 순서 보장 | **미확인** | VS Code 코드 줄의 특정 글자 위에서 손가락/트랙패드로 드래그해 텍스트 선택 10회 반복 | 드래그 시작점이 손가락이 처음 닿은 글자에서 밀리지 않으며, 누름·이동·뗌 순서가 꼬이지 않고 정확히 선택됨 | 4단계 (`DragStartAnchor.swift`, `InputSender.swift`, `ClientConnection.swift`, `RemoteFingers.swift`) |
 | S4-4 | 연결 끊김·백그라운드 전환 시 눌린 버튼/키 해제 | **미확인** | ① 드래그 중 또는 키를 누른 상태에서 iPad 홈 화면으로 나가기(백그라운드) ② 키를 누른 채 강제 연결 해제 | 맥에서 마우스 버튼이나 키가 눌린 채 남지 않고 즉시 해제되며, 키 반복도 즉시 멈춤 | 4단계 (`PressedInputTracker.swift`, `MacKeyRepeatController.swift`, `InputInjector.swift`, `HostServer.swift`, `ClientSession.swift`) |
 | S4-5 | iPad 화면 키보드 한글 입력 자모 분리 방지 | **미확인** | iPad 화면 키보드(두벌식)로 VS Code/터미널에 `"안녕하세요 한글 주석 테스트"` 및 Enter·Backspace 입력 | 자모 분리(`ㅇㅏㄴㄴㅕㅇ`)나 마지막 글자 누락 없이 정상 조합되어 입력되고 Enter 전 마지막 음절도 누락 없음 | 4단계 (`SoftKeyboardIMEProcessor.swift`, `RemoteSoftKeyboard.swift`) |
 | S4-6 | 외장 키보드 키 반복 및 0.3초 무신호 자동 정지 | **미확인** | 외장 키보드에서 방향키(←/→/↑/↓), Backspace, 일반 글자를 2초간 누르고 있다가 뗌. 입력 중 의도적으로 연결/포커스 전환(`pressesCancelled`) 유도 | macOS와 유사하게 0.4초 후 부드럽게 반복되며, 키를 떼거나 취소/끊김 시 0.3초 이내 반복이 즉시 멈추고 키가 풀림 | 4단계 (`MacKeyRepeatController.swift`, `InputInjector.swift`, `RemoteHardwareKeyboard.swift`) |
@@ -153,7 +153,7 @@
 | S6-4 | 맥 주소가 바뀌거나 Tailscale을 나중에 켜도 접속됨 | **미확인** (가짜 네트워크 테스트 통과) | 맥 앱을 켠 뒤에 Tailscale을 켬. 맥을 잠자기했다 깨움 | 앱을 다시 켜지 않아도 5~10초 안에 접속됨 | `DirectHostTransport.swift`, `HostViewModel.swift`(`checkAddresses`) |
 | S6-5 | 밖에서 화질이 15fps·3Mbps로 시작해 올라감 | **미확인** (자동 테스트 통과) | 핫스팟으로 접속해 1분 동안 HUD 관찰, 화질 선택(절약/표준/높음) 바꿔 보기 | 약 10초 뒤 표준 30fps·8Mbps까지 올라가고, 해상도는 집과 같음 | `RemoteQuality.swift`, `LinkSettling.swift`, `CodingQualityController.swift` |
 | S6-6 | 화면 캡처가 죽으면 스스로 다시 켜짐 | **미확인** (가짜 캡처 테스트 통과) | 접속 중 맥 화면을 잠갔다 풀거나 디스플레이를 끔 | 몇 초 안에 화면이 돌아오고, 못 돌아오면 iPad에 이유가 표시됨 | `HostServer.swift`(`retryCapture`), `ScreenCaptureEngine.swift` |
-| S6-7 | 손가락 위치 기준 스크롤과 관성 | **미확인** (계산은 자동 테스트 통과) | A2와 같음. 자연스러운 스크롤을 끄고도 확인 | 손가락 아래의 창이 움직이고, 느리게 움직여도 멈칫하지 않음 | `RemoteInputView.swift`, `InputInjector.swift`, `Scrolling.swift` |
+| S6-7 | 손가락 위치 기준 스크롤과 관성 | **미확인** (계산은 자동 테스트 통과) | A2와 같음. 자연스러운 스크롤을 끄고도 확인 | 손가락 아래의 창이 움직이고, 느리게 움직여도 멈칫하지 않음 | `RemoteFingers.swift`, `RemoteMouse.swift`, `InputInjector.swift`, `Scrolling.swift` |
 
 **S6-0 실측 (2026-12-24, MacBook Air, 코드로 가득 찬 화면에서 다른 파일로 전환).** dB는 글자 부분이 원본과 비슷한 정도로, 클수록 선명하다.
 

@@ -29,6 +29,7 @@
 		AA0000200000000000000001 /* BeamCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000010000000000000001 /* BeamCore */; };
 		AA0000210000000000000001 /* BeamMedia in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000030000000000000001 /* BeamMedia */; };
 		AA0000220000000000000001 /* RemoteMouse.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000210000000000000001 /* RemoteMouse.swift */; };
+		AA0000230000000000000001 /* RemoteFingers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* RemoteFingers.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -55,6 +56,7 @@
 		BB0000190000000000000001 /* RemoteSoftKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSoftKeyboard.swift; sourceTree = "<group>"; };
 		BB0000200000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		BB0000210000000000000001 /* RemoteMouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteMouse.swift; sourceTree = "<group>"; };
+		BB0000220000000000000001 /* RemoteFingers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFingers.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -135,6 +137,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000080000000000000001 /* RemoteInputView.swift */,
+				BB0000220000000000000001 /* RemoteFingers.swift */,
 				BB0000210000000000000001 /* RemoteMouse.swift */,
 				BB0000180000000000000001 /* RemoteHardwareKeyboard.swift */,
 				BB0000190000000000000001 /* RemoteSoftKeyboard.swift */,
@@ -261,6 +264,7 @@
 				AA0000160000000000000001 /* ClientClipboardSync.swift in Sources */,
 				AA0000140000000000000001 /* DirectClientTransport.swift in Sources */,
 				AA0000080000000000000001 /* RemoteInputView.swift in Sources */,
+				AA0000230000000000000001 /* RemoteFingers.swift in Sources */,
 				AA0000220000000000000001 /* RemoteMouse.swift in Sources */,
 				AA0000170000000000000001 /* RemoteHardwareKeyboard.swift in Sources */,
 				AA0000180000000000000001 /* RemoteSoftKeyboard.swift in Sources */,

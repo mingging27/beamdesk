@@ -7,7 +7,7 @@ final class InputInteractionTests: XCTestCase {
     // MARK: - 1. Immediate First-Tap Click & Unified MultiClickResolver (Touch / Trackpad / Mouse)
 
     func testMultiClickResolverFiresFirstClickImmediatelyAndChainsDoubleAndTripleClick() {
-        let resolver = MultiClickResolver(maxIntervalSeconds: 0.32, maxDistancePoints: 32.0, maxClickCount: 3)
+        var resolver = MultiClickResolver(maxIntervalSeconds: 0.32, maxDistancePoints: 32.0, maxClickCount: 3)
 
         // First tap -> IMMEDIATE clickCount 1 (no waiting for double-tap failure!)
         XCTAssertEqual(resolver.registerClick(button: 0, x: 200, y: 300, at: 1.00), 1)
@@ -39,7 +39,7 @@ final class InputInteractionTests: XCTestCase {
     // MARK: - 2. Drag Start Anchor Uses Initial Touch-Down Point
 
     func testDragStartAnchorPreservesInitialFingerDownPositionNotPostPanThreshold() {
-        let anchor = DragStartAnchor()
+        var anchor = DragStartAnchor()
         // Finger initially touches character 'f' at (100, 200) at t = 10.000
         anchor.recordTouchDown(x: 100.0, y: 200.0, timestamp: 10.000)
 
@@ -247,7 +247,7 @@ final class InputInteractionTests: XCTestCase {
     // MARK: - 6. Soft Keyboard Korean Hangul IME Composition (No Jamo Splitting)
 
     func testSoftKeyboardIMEHandlesMarkedKoreanCompositionWithoutSplittingJamo() {
-        let ime = SoftKeyboardIMEProcessor()
+        var ime = SoftKeyboardIMEProcessor()
         let s = SoftKeyboardIMEProcessor.sentinel
         var macBuffer = ""
 
@@ -290,7 +290,7 @@ final class InputInteractionTests: XCTestCase {
     }
 
     func testSoftKeyboardIMEDiffHandlesUnmarkedHangulMutationWithoutSplittingJamo() {
-        let ime = SoftKeyboardIMEProcessor()
+        var ime = SoftKeyboardIMEProcessor()
         let s = SoftKeyboardIMEProcessor.sentinel
         var macBuffer = ""
 
