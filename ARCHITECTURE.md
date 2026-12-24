@@ -100,7 +100,7 @@ NetworkWatcher ─▶ ClientLinkMachine ─▶ ClientConnection ─▶ DirectCli
    - TCP로만 가는 것(클립보드, 프롬프트) 다음에 오는 입력은 앞지르지 않게 한다(`InputSender.holdBehindTCP`). 안 그러면 ⌘V가 옛 클립보드를 붙여 넣는다.
 
 5. **상호 인증이 끝나기 전에는 아무 상태도 바꾸지 않는다**
-   - 미인증 접속이 `activeTCPConnID`, 영상 전송 UDP 주소, `E2EESession`, 등록 기기 키를 건드리면, 같은 네트워크의 다른 기기가 기존 화면을 끊거나 세션을 가로챌 수 있다.
+   - 미인증 접속이 지금 접속(`HostAuthCoordinator`의 `active`), 영상을 보내는 UDP 주소, 등록 기기 키를 건드리면, 같은 네트워크의 다른 기기가 기존 화면을 끊거나 세션을 가로챌 수 있다.
    - 인증 전 수신은 4KB·5초로 제한하고 기기 이름 등 평문 정보를 노출하지 않으며, 양측 HMAC 검증과(페어링 시) 맥 승인까지 끝난 뒤에만 활성 세션과 키를 교체한다.
 
 6. **세션 전환은 한 줄로, 화면 캡처는 `refreshCapture()`로만 켜고 끈다**
