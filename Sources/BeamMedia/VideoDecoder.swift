@@ -6,7 +6,7 @@ import BeamCore
 
 public struct DecodedFrameMetadata: Sendable {
     public let frameID: UInt32
-    public let ackedInputID: UInt32
+    public var ackedInputID: UInt32
     public let encodeMs: Double
     public let reassemblyMs: Double
     public let decodeMs: Double

@@ -30,6 +30,7 @@
 		AA0000210000000000000001 /* BeamMedia in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000030000000000000001 /* BeamMedia */; };
 		AA0000220000000000000001 /* RemoteMouse.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000210000000000000001 /* RemoteMouse.swift */; };
 		AA0000230000000000000001 /* RemoteFingers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* RemoteFingers.swift */; };
+		AA0000240000000000000001 /* ViewportTransformState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000001 /* ViewportTransformState.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -57,6 +58,7 @@
 		BB0000200000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		BB0000210000000000000001 /* RemoteMouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteMouse.swift; sourceTree = "<group>"; };
 		BB0000220000000000000001 /* RemoteFingers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFingers.swift; sourceTree = "<group>"; };
+		BB0000230000000000000001 /* ViewportTransformState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewportTransformState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -117,6 +119,7 @@
 			children = (
 				BB0000030000000000000001 /* Shaders.metal */,
 				BB0000040000000000000001 /* MetalVideoView.swift */,
+				BB0000230000000000000001 /* ViewportTransformState.swift */,
 				BB0000060000000000000001 /* AudioDecoder.swift */,
 			);
 			path = Media;
@@ -258,6 +261,7 @@
 				AA0000020000000000000001 /* SavedHost.swift in Sources */,
 				AA0000010000000000000002 /* PromptComposer.swift in Sources */,
 				AA0000040000000000000001 /* MetalVideoView.swift in Sources */,
+				AA0000240000000000000001 /* ViewportTransformState.swift in Sources */,
 				AA0000060000000000000001 /* AudioDecoder.swift in Sources */,
 				AA0000070000000000000001 /* ClientSession.swift in Sources */,
 				AA0000150000000000000001 /* NetworkWatcher.swift in Sources */,

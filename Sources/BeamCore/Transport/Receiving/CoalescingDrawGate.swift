@@ -1,35 +1,18 @@
 import Foundation
 
-/// Coalescing single-slot draw scheduler for `MetalVideoRenderer`.
-/// Ensures at most 1 draw request is queued on the main thread at any time and always draws the latest decoded frame.
-/// Preserves the maximum `ackedInputID` across superseded undrawn frames so click latency measurements are never lost.
+/// Lets at most one draw wait for the main thread, and gives it the newest frame. A click that a skipped frame would have
+/// shown counts for the frame that replaces it.
 public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
     public struct Slot {
         public let payload: Payload
         public let frameID: UInt32
         public let ackedInputID: UInt32
-
-        public init(payload: Payload, frameID: UInt32, ackedInputID: UInt32) {
-            self.payload = payload
-            self.frameID = frameID
-            self.ackedInputID = ackedInputID
-        }
     }
 
     public struct SubmitOutcome {
         public let shouldScheduleDraw: Bool
         public let supersededFrameID: UInt32?
         public let effectiveAckedInputID: UInt32
-
-        public init(
-            shouldScheduleDraw: Bool,
-            supersededFrameID: UInt32?,
-            effectiveAckedInputID: UInt32
-        ) {
-            self.shouldScheduleDraw = shouldScheduleDraw
-            self.supersededFrameID = supersededFrameID
-            self.effectiveAckedInputID = effectiveAckedInputID
-        }
     }
 
     private let lock = NSLock()
@@ -43,32 +26,16 @@ public final class CoalescingDrawGate<Payload>: @unchecked Sendable {
         lock.withLock { drawScheduled }
     }
 
-    public func submit(
-        payload: Payload,
-        frameID: UInt32,
-        ackedInputID: UInt32
-    ) -> SubmitOutcome {
+    public func submit(payload: Payload, frameID: UInt32, ackedInputID: UInt32) -> SubmitOutcome {
         lock.withLock {
-            var supersededID: UInt32? = nil
-            var mergedAckedInputID = ackedInputID
-
-            if let existing = pendingSlot {
-                supersededID = existing.frameID
-                mergedAckedInputID = max(existing.ackedInputID, ackedInputID)
-            }
-
-            pendingSlot = Slot(
-                payload: payload,
-                frameID: frameID,
-                ackedInputID: mergedAckedInputID
-            )
-
-            let schedule = !drawScheduled
-            drawScheduled = true
+            defer { drawScheduled = true }
+            let superseded = pendingSlot
+            let ackedInputID = max(superseded?.ackedInputID ?? 0, ackedInputID)
+            pendingSlot = Slot(payload: payload, frameID: frameID, ackedInputID: ackedInputID)
             return SubmitOutcome(
-                shouldScheduleDraw: schedule,
-                supersededFrameID: supersededID,
-                effectiveAckedInputID: mergedAckedInputID
+                shouldScheduleDraw: !drawScheduled,
+                supersededFrameID: superseded?.frameID,
+                effectiveAckedInputID: ackedInputID
             )
         }
     }

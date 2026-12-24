@@ -35,88 +35,8 @@ public enum MetalRendererError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Shared viewport transform state so touch/pointer input maps accurately onto zoomed/panned Metal video.
-public final class ViewportTransformState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var videoSize: CGSize = CGSize(width: StreamLimits.codingMaxLongEdge, height: 1534)
-    private var zoomScale: CGFloat = 1.0
-    private var panOffsetNDC: CGPoint = .zero
-
-    public init() {}
-
-    public func setVideoSize(width: Int, height: Int) {
-        guard width > 0, height > 0 else { return }
-        lock.withLock {
-            videoSize = CGSize(width: width, height: height)
-        }
-    }
-
-    public func setZoomAndPan(zoom: CGFloat, panNDC: CGPoint) {
-        lock.withLock {
-            zoomScale = max(1.0, min(4.0, zoom))
-            let maxPan = max(0, zoomScale - 1.0)
-            panOffsetNDC = CGPoint(
-                x: max(-maxPan, min(maxPan, panNDC.x)),
-                y: max(-maxPan, min(maxPan, panNDC.y))
-            )
-        }
-    }
-
-    public func resetZoom() {
-        lock.withLock {
-            zoomScale = 1.0
-            panOffsetNDC = .zero
-        }
-    }
-
-    public func currentZoomAndPan() -> (zoom: CGFloat, panNDC: CGPoint) {
-        lock.withLock { (zoomScale, panOffsetNDC) }
-    }
-
-    public func metalUniforms(drawableSize: CGSize) -> (scale: SIMD2<Float>, offset: SIMD2<Float>) {
-        let (vSize, zoom, pan) = lock.withLock { (videoSize, zoomScale, panOffsetNDC) }
-        guard drawableSize.width > 0, drawableSize.height > 0, vSize.width > 0, vSize.height > 0 else {
-            return (SIMD2<Float>(1, 1), SIMD2<Float>(0, 0))
-        }
-
-        let viewAspect = drawableSize.width / drawableSize.height
-        let videoAspect = vSize.width / vSize.height
-
-        var fitX: CGFloat = 1.0
-        var fitY: CGFloat = 1.0
-        if videoAspect > viewAspect {
-            fitY = viewAspect / videoAspect
-        } else {
-            fitX = videoAspect / viewAspect
-        }
-
-        return (
-            SIMD2<Float>(Float(fitX * zoom), Float(fitY * zoom)),
-            SIMD2<Float>(Float(pan.x), Float(pan.y))
-        )
-    }
-
-    public func normalizedMacPoint(from viewPoint: CGPoint, in viewBounds: CGRect) -> CGPoint? {
-        guard viewBounds.width > 0, viewBounds.height > 0 else { return nil }
-        let (scale, offset) = metalUniforms(drawableSize: viewBounds.size)
-        guard scale.x > 0, scale.y > 0 else { return nil }
-
-        let ndcX = Float((viewPoint.x / viewBounds.width) * 2.0 - 1.0)
-        let ndcY = Float(1.0 - (viewPoint.y / viewBounds.height) * 2.0)
-
-        let quadX = (ndcX - offset.x) / scale.x
-        let quadY = (ndcY - offset.y) / scale.y
-
-        let normX = CGFloat((quadX + 1.0) * 0.5)
-        let normY = CGFloat((1.0 - quadY) * 0.5)
-        return CGPoint(
-            x: max(0, min(1, normX)),
-            y: max(0, min(1, normY))
-        )
-    }
-}
-
-/// Zero-copy NV12 `CVPixelBuffer` -> `MTKView` GPU renderer (60Hz iPad Air 4) with coalescing max-1-pending draw scheduling.
+/// Draws the decoded frames without copying them. At most one draw is waiting at any time, and it takes the newest frame.
+///
 /// Drawing happens on the main queue only. Other threads just reach `drawGate` and `transformState`, which lock themselves.
 public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private struct ViewportUniforms {
@@ -132,10 +52,13 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
-    private var textureCache: CVMetalTextureCache?
+    private let textureCache: CVMetalTextureCache
 
     private let drawGate = CoalescingDrawGate<RenderPayload>()
     private weak var mtkView: MTKView?
+    /// What the draw that is going on has to show, and whom to tell about it if the frame is new.
+    private var picture: CVPixelBuffer?
+    private var freshFrame: CoalescingDrawGate<RenderPayload>.Slot?
 
     public let transformState: ViewportTransformState
     private let onFramePresented: @Sendable (DecodedFrameMetadata, TimeInterval) -> Void
@@ -218,7 +141,6 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         view.clearColor = MTLClearColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0)
         view.isPaused = true
         view.enableSetNeedsDisplay = false
-        view.preferredFramesPerSecond = 60
         self.mtkView = view
     }
 
@@ -248,120 +170,76 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             onFrameSuperseded(supersededID)
         }
 
-        if outcome.shouldScheduleDraw {
-            DispatchQueue.main.async { [weak self] in
-                self?.performScheduledDraw()
-            }
-        }
+        if outcome.shouldScheduleDraw { drawSoon() }
     }
 
     public nonisolated func requestRedraw() {
-        if drawGate.requestRedraw() {
-            DispatchQueue.main.async { [weak self] in
-                self?.performScheduledDraw()
-            }
-        }
+        if drawGate.requestRedraw() { drawSoon() }
     }
 
-    private func performScheduledDraw() {
-        if let view = mtkView {
-            view.draw()
-        } else {
-            let (freshSlot, _) = drawGate.consumeForDraw()
-            if let freshSlot {
-                onFrameSuperseded(freshSlot.frameID)
-            }
+    private nonisolated func drawSoon() {
+        DispatchQueue.main.async { [weak self] in self?.drawNow() }
+    }
+
+    /// Draws the newest frame, or the last one again.
+    private func drawNow() {
+        // Taken before drawing: when iPadOS then does not draw, the gate must not go on waiting for this draw.
+        let (fresh, last) = drawGate.consumeForDraw()
+        freshFrame = fresh
+        picture = last?.pixelBuffer
+        mtkView?.draw()
+        picture = nil
+        if let notShown = freshFrame {
+            freshFrame = nil
+            onFrameSuperseded(notShown.frameID)
         }
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.draw()
+        drawNow()
     }
 
     public func draw(in view: MTKView) {
-        let (freshSlot, fallbackPayload) = drawGate.consumeForDraw()
-
         guard let drawable = view.currentDrawable,
-              let renderPassDesc = view.currentRenderPassDescriptor,
-              let cmdBuf = commandQueue.makeCommandBuffer(),
-              let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: renderPassDesc) else {
-            if let freshSlot {
-                onFrameSuperseded(freshSlot.frameID)
-            }
-            return
+              let pass = view.currentRenderPassDescriptor,
+              let commands = commandQueue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+
+        if let picture, let luma = texture(of: picture, plane: 0, format: .r8Unorm),
+           let chroma = texture(of: picture, plane: 1, format: .rg8Unorm) {
+            let (scale, offset) = transformState.metalUniforms(drawableSize: view.drawableSize)
+            var uniforms = ViewportUniforms(scale: scale, offset: offset)
+            encoder.setRenderPipelineState(pipelineState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 0)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(luma), index: 0)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(chroma), index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            // The GPU reads them after this function has returned.
+            commands.addCompletedHandler { _ in withExtendedLifetime((picture, luma, chroma)) {} }
         }
-
-        let pixelBuffer = freshSlot?.payload.pixelBuffer ?? fallbackPayload?.pixelBuffer
-        let metaToReport: DecodedFrameMetadata? = freshSlot.map { slot in
-            let m = slot.payload.metadata
-            if slot.ackedInputID == m.ackedInputID {
-                return m
-            }
-            return DecodedFrameMetadata(
-                frameID: m.frameID,
-                ackedInputID: slot.ackedInputID,
-                encodeMs: m.encodeMs,
-                reassemblyMs: m.reassemblyMs,
-                decodeMs: m.decodeMs,
-                hostTimestampUs: m.hostTimestampUs,
-                frameCompletedAt: m.frameCompletedAt,
-                decodedAt: m.decodedAt,
-                width: m.width,
-                height: m.height
-            )
-        }
-
-        if let pixelBuffer, let cache = textureCache {
-            let yWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
-            let yHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
-            let uvWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
-            let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
-
-            var cvLuma: CVMetalTexture?
-            var cvChroma: CVMetalTexture?
-
-            let r1 = CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault, cache, pixelBuffer, nil,
-                .r8Unorm, yWidth, yHeight, 0, &cvLuma
-            )
-            let r2 = CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault, cache, pixelBuffer, nil,
-                .rg8Unorm, uvWidth, uvHeight, 1, &cvChroma
-            )
-
-            if r1 == kCVReturnSuccess, r2 == kCVReturnSuccess,
-               let cvLuma, let cvChroma,
-               let lumaTex = CVMetalTextureGetTexture(cvLuma),
-               let chromaTex = CVMetalTextureGetTexture(cvChroma) {
-                let (scale, offset) = transformState.metalUniforms(drawableSize: view.drawableSize)
-                var uniforms = ViewportUniforms(scale: scale, offset: offset)
-
-                encoder.setRenderPipelineState(pipelineState)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 0)
-                encoder.setFragmentTexture(lumaTex, index: 0)
-                encoder.setFragmentTexture(chromaTex, index: 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-
-                // Keep CVMetalTexture wrappers and backing CVPixelBuffer alive until the GPU finishes reading them.
-                let retainedLuma = cvLuma
-                let retainedChroma = cvChroma
-                let retainedBuffer = pixelBuffer
-                cmdBuf.addCompletedHandler { _ in
-                    withExtendedLifetime((retainedLuma, retainedChroma, retainedBuffer)) {}
-                }
-            }
-        }
-
         encoder.endEncoding()
-        if let metaToReport {
-            let callback = self.onFramePresented
-            drawable.addPresentedHandler { shown in
+
+        if let shown = freshFrame {
+            freshFrame = nil
+            var metadata = shown.payload.metadata
+            metadata.ackedInputID = shown.ackedInputID
+            drawable.addPresentedHandler { [onFramePresented, metadata] drawable in
                 // The handler runs a little later than the picture appears. 0 means that iPadOS skipped this drawable.
-                callback(metaToReport, shown.presentedTime > 0 ? shown.presentedTime : ProcessInfo.processInfo.systemUptime)
+                let presentedAt = drawable.presentedTime > 0 ? drawable.presentedTime : ProcessInfo.processInfo.systemUptime
+                onFramePresented(metadata, presentedAt)
             }
         }
-        cmdBuf.present(drawable)
-        cmdBuf.commit()
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    private func texture(of pixelBuffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat) -> CVMetalTexture? {
+        var texture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, textureCache, pixelBuffer, nil, format,
+            CVPixelBufferGetWidthOfPlane(pixelBuffer, plane), CVPixelBufferGetHeightOfPlane(pixelBuffer, plane), plane, &texture
+        )
+        return status == kCVReturnSuccess ? texture : nil
     }
 }
 
@@ -375,7 +253,5 @@ public struct MetalVideoRepresentable: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: MTKView, context: Context) {
-        uiView.preferredFramesPerSecond = 60
-    }
+    public func updateUIView(_ uiView: MTKView, context: Context) {}
 }
