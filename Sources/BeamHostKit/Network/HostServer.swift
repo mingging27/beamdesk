@@ -239,8 +239,9 @@ public final class HostServer: @unchecked Sendable {
         transport.onLog = { [weak self] msg, level in
             self?.delegate?.hostServerDidLog(msg, level: level)
         }
-        transport.onControlConnected = { [weak self] connID in
-            self?.authCoordinator.onTCPConnected(connID: connID)
+        transport.onControlConnected = { [weak self] connID, address in
+            guard let self, let surplus = self.authCoordinator.onTCPConnected(connID: connID, from: address) else { return }
+            self.transport.disconnectControl(connectionID: surplus)
         }
         transport.onPreAuthBytesReceived = { [weak self] connID, count in
             self?.authCoordinator.onIncomingTCPBytes(connID: connID, byteCount: count) ?? false

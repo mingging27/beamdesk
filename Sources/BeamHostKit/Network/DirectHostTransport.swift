@@ -33,7 +33,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
     private let udpReaper = UDPConnectionReaper(idleTimeoutSeconds: 10.0)
     private var allowedByLocalIP: [String: TransportPathKind] = [:]
 
-    public var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)?
+    public var onControlConnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     public var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     public var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     public var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
@@ -244,7 +244,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
                     return
                 }
                 self.onLog?("TCP 접속 수립 [\(pathKind.rawValue) · 수신 \(actualLocalIP)]", .info)
-                self.onControlConnected?(connID)
+                self.onControlConnected?(connID, remoteDesc)
                 self.receiveTCPLoop(conn, connID: connID, pathKind: pathKind, remoteKey: remoteDesc)
 
             case let .failed(err):
@@ -316,7 +316,7 @@ public final class DirectHostTransport: HostTransportLayer, @unchecked Sendable 
         lock.withLock {
             udpConnections[udpID] = conn
         }
-        udpReaper.register(id: udpID)
+        if let surplus = udpReaper.register(id: udpID) { closeUDP(surplus) }
         conn.stateUpdateHandler = { [weak self, weak conn] state in
             guard let self, let conn else { return }
             switch state {

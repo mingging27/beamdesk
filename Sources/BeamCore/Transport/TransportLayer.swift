@@ -41,7 +41,8 @@ public final class HostStreamGate: @unchecked Sendable {
 
 /// The Mac's side of the connections: TCP for control and UDP for media. The tests plug in a simulated network.
 public protocol HostTransportLayer: AnyObject, Sendable {
-    var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)? { get set }
+    /// With the address on the other side.
+    var onControlConnected: (@Sendable (ObjectIdentifier, String) -> Void)? { get set }
     /// Returns whether a connection that has not logged in may stay after sending this many more bytes.
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)? { get set }
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)? { get set }
@@ -97,44 +98,56 @@ public enum ListenerStartTransaction {
     }
 }
 
-/// Tracks incoming UDP connections and identifies stale unauthenticated or previous-session connections
-/// that have received no valid authenticated packet for `idleTimeoutSeconds` (default 10s).
+/// Decides which UDP connections of the Mac to close: those without a valid packet for ten seconds, and the oldest ones
+/// when more than 32 have never sent one. Every new port that somebody sends a datagram from opens another connection.
 public final class UDPConnectionReaper: @unchecked Sendable {
+    private struct Entry {
+        var lastValidAt: TimeInterval
+        var hasBeenValid = false
+    }
+
+    private static let mostStrangers = 32
+
     private let lock = NSLock()
     private let idleTimeoutSeconds: TimeInterval
-    private var lastValidAt: [ObjectIdentifier: TimeInterval] = [:]
+    private var entries: [ObjectIdentifier: Entry] = [:]
 
     public init(idleTimeoutSeconds: TimeInterval = 10.0) {
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
     }
 
     var trackedCount: Int {
-        lock.withLock { lastValidAt.count }
+        lock.withLock { entries.count }
     }
 
-    public func register(id: ObjectIdentifier, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    /// - Returns: the connection that has to be closed when there are too many.
+    @discardableResult
+    public func register(id: ObjectIdentifier, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ObjectIdentifier? {
         lock.withLock {
-            if lastValidAt[id] == nil {
-                lastValidAt[id] = now
-            }
+            if entries[id] == nil { entries[id] = Entry(lastValidAt: now) }
+            let strangers = entries.filter { !$0.value.hasBeenValid }
+            guard strangers.count > Self.mostStrangers,
+                  let oldest = strangers.filter({ $0.key != id }).min(by: { $0.value.lastValidAt < $1.value.lastValidAt })?.key else { return nil }
+            entries.removeValue(forKey: oldest)
+            return oldest
         }
     }
 
     public func markValidPacket(id: ObjectIdentifier, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {
-            lastValidAt[id] = now
+            entries[id] = Entry(lastValidAt: now, hasBeenValid: true)
         }
     }
 
     public func remove(id: ObjectIdentifier) {
         lock.withLock {
-            _ = lastValidAt.removeValue(forKey: id)
+            _ = entries.removeValue(forKey: id)
         }
     }
 
     public func reset() {
         lock.withLock {
-            lastValidAt.removeAll()
+            entries.removeAll()
         }
     }
 
@@ -144,16 +157,8 @@ public final class UDPConnectionReaper: @unchecked Sendable {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> [ObjectIdentifier] {
         lock.withLock {
-            var stale: [ObjectIdentifier] = []
-            for (id, lastTs) in lastValidAt {
-                if id == activeUDPConnectionID { continue }
-                if (now - lastTs) >= idleTimeoutSeconds {
-                    stale.append(id)
-                }
-            }
-            for id in stale {
-                lastValidAt.removeValue(forKey: id)
-            }
+            let stale = entries.filter { $0.key != activeUDPConnectionID && now - $0.value.lastValidAt >= idleTimeoutSeconds }.map(\.key)
+            stale.forEach { entries.removeValue(forKey: $0) }
             return stale
         }
     }

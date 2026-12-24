@@ -58,4 +58,55 @@ final class AttackSurfaceTests: XCTestCase {
         XCTAssertFalse(state.evaluateNetworkChange(currentWiFi: home))
         XCTAssertTrue(state.acceptsLAN(in: home))
     }
+
+    // MARK: - How much a stranger can use up
+
+    private final class Socket {}
+
+    func testStrangersCannotCrowdOutTheIPad() {
+        let limit = PreAuthConnectionGuard()
+        let iPad = Socket(), other = (0..<40).map { _ in Socket() }
+        XCTAssertNil(limit.register(connID: ObjectIdentifier(iPad), from: "192.168.35.40", now: 1))
+
+        // One address gets four connections. The fifth costs it its own oldest one.
+        for index in 0..<4 { XCTAssertNil(limit.register(connID: ObjectIdentifier(other[index]), from: "192.168.35.66", now: 2 + Double(index) / 100)) }
+        for index in 4..<40 {
+            XCTAssertEqual(limit.register(connID: ObjectIdentifier(other[index]), from: "192.168.35.66", now: 3 + Double(index) / 100), ObjectIdentifier(other[index - 4]))
+        }
+        XCTAssertTrue(limit.recordIncomingBytes(connID: ObjectIdentifier(iPad), byteCount: 300, now: 4), "iPad의 연결은 남아 있어야 합니다.")
+        XCTAssertEqual(limit.strangerCount, 5)
+    }
+
+    func testManyAddressesTogetherAreLimitedToo() {
+        let limit = PreAuthConnectionGuard()
+        let sockets = (0..<60).map { _ in Socket() }
+        var closed = 0
+        for (index, socket) in sockets.enumerated() where limit.register(connID: ObjectIdentifier(socket), from: "10.0.0.\(index)", now: Double(index) / 100) != nil { closed += 1 }
+        XCTAssertEqual(limit.strangerCount, 16)
+        XCTAssertEqual(closed, 44)
+        XCTAssertTrue(limit.recordIncomingBytes(connID: ObjectIdentifier(sockets[59]), byteCount: 1, now: 0.7), "방금 온 연결이 밀려나면 아무도 로그인할 수 없습니다.")
+    }
+
+    func testWhoeverProvedToHaveTheKeyIsNoStranger() {
+        let limit = PreAuthConnectionGuard()
+        let loggedIn = Socket(), waiting = Socket(), other = (0..<50).map { _ in Socket() }
+        _ = limit.register(connID: ObjectIdentifier(loggedIn), from: "a", now: 1)
+        _ = limit.register(connID: ObjectIdentifier(waiting), from: "a", now: 1)
+        limit.markAuthenticated(ObjectIdentifier(loggedIn))
+        limit.markAwaitingUserApproval(ObjectIdentifier(waiting), now: 1)
+        let closed = other.enumerated().compactMap { limit.register(connID: ObjectIdentifier($1), from: "a", now: 2 + Double($0) / 100) }
+        XCTAssertFalse(closed.contains(ObjectIdentifier(loggedIn)))
+        XCTAssertFalse(closed.contains(ObjectIdentifier(waiting)), "승인을 기다리는 iPad를 남이 밀어내면 안 됩니다.")
+        XCTAssertEqual(limit.strangerCount, 4)
+    }
+
+    func testUDPFlowsWithoutAValidPacketAreLimited() {
+        let reaper = UDPConnectionReaper()
+        let iPad = Socket(), other = (0..<100).map { _ in Socket() }
+        XCTAssertNil(reaper.register(id: ObjectIdentifier(iPad), at: 1))
+        reaper.markValidPacket(id: ObjectIdentifier(iPad), at: 1)
+        let closed = other.enumerated().compactMap { reaper.register(id: ObjectIdentifier($1), at: 1 + Double($0) / 1_000) }
+        XCTAssertEqual(closed, other.prefix(68).map(ObjectIdentifier.init), "가장 오래된 것부터 닫습니다.")
+        XCTAssertEqual(reaper.trackedCount, 33)
+    }
 }

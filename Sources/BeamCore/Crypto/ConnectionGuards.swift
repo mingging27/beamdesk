@@ -1,18 +1,27 @@
 import Foundation
 
-/// Enforces pre-authentication resource limits on every unauthenticated TCP connection:
-/// - Max 4 KB total received data before authentication completes
-/// - Max 5 seconds timeout before authentication completes (paused ONLY after crypto verifies while awaiting local Mac approval click)
+/// Keeps TCP connections that have not logged in small, short and few, so that nobody without the key can use the Mac up:
+/// - at most 4 KB of data
+/// - at most 5 seconds until the login, or 60 while the person at the Mac has to approve the iPad
+/// - at most 4 connections from one address and 16 altogether
 public final class PreAuthConnectionGuard: @unchecked Sendable {
+    private enum State: Equatable {
+        case stranger
+        /// It has proved to know the key of the QR code.
+        case awaitingApproval(since: TimeInterval)
+        case authenticated
+    }
+
     private struct Entry {
+        let address: String
         let connectedAt: TimeInterval
-        var bytesReceived: Int = 0
-        var awaitingUserApproval: Bool = false
-        var approvalStartedAt: TimeInterval?
-        var authenticated: Bool = false
+        var bytesReceived = 0
+        var state = State.stranger
     }
 
     public static let defaultApprovalTimeoutSeconds: TimeInterval = 60.0
+    private static let mostStrangers = 16
+    private static let mostStrangersPerAddress = 4
 
     private let lock = NSLock()
     let maxBytes: Int
@@ -30,11 +39,30 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         self.approvalTimeoutSeconds = max(5.0, approvalTimeoutSeconds)
     }
 
-    func register(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    var strangerCount: Int { lock.withLock { strangersLocked.count } }
+
+    /// - Returns: the connection that has to be closed when there are too many: the oldest one of whoever has the most.
+    @discardableResult
+    func register(
+        connID: ObjectIdentifier,
+        from address: String,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> ObjectIdentifier? {
         lock.withLock {
-            entries[connID] = Entry(connectedAt: now)
+            entries[connID] = Entry(address: address, connectedAt: now)
+            let strangers = strangersLocked
+            let countByAddress = Dictionary(grouping: strangers.values, by: \.address).mapValues(\.count)
+            guard strangers.count > Self.mostStrangers || countByAddress[address, default: 0] > Self.mostStrangersPerAddress else { return nil }
+            let mostFromOne = countByAddress.values.max()
+            let oldest = strangers
+                .filter { $0.key != connID && countByAddress[$0.value.address] == mostFromOne }
+                .min { $0.value.connectedAt < $1.value.connectedAt }?.key
+            if let oldest { entries.removeValue(forKey: oldest) }
+            return oldest
         }
     }
+
+    private var strangersLocked: [ObjectIdentifier: Entry] { entries.filter { $0.value.state == .stranger } }
 
     /// Records incoming bytes on `connID`. Returns `true` if allowed, `false` if pre-auth 4 KB ceiling was exceeded (caller MUST disconnect `connID`).
     func recordIncomingBytes(
@@ -43,16 +71,11 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         lock.withLock {
-            var entry = entries[connID] ?? Entry(connectedAt: now)
-            if entry.authenticated {
-                return true
-            }
-            if (now - entry.connectedAt) > timeoutSeconds && !entry.awaitingUserApproval {
-                entries.removeValue(forKey: connID)
-                return false
-            }
+            var entry = entries[connID] ?? Entry(address: "", connectedAt: now)
+            if entry.state == .authenticated { return true }
             entry.bytesReceived += max(0, byteCount)
-            if entry.bytesReceived > maxBytes {
+            let isTooLate = entry.state == .stranger && now - entry.connectedAt > timeoutSeconds
+            guard !isTooLate, entry.bytesReceived <= maxBytes else {
                 entries.removeValue(forKey: connID)
                 return false
             }
@@ -63,26 +86,11 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
 
     /// Called after cryptographic `AuthConfirm` verifies and Host is displaying the local Mac approval prompt.
     func markAwaitingUserApproval(_ connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        lock.withLock {
-            if entries[connID] != nil {
-                entries[connID]?.awaitingUserApproval = true
-                entries[connID]?.approvalStartedAt = now
-            } else {
-                entries[connID] = Entry(connectedAt: now, bytesReceived: 0, awaitingUserApproval: true, approvalStartedAt: now, authenticated: false)
-            }
-        }
+        lock.withLock { entries[connID, default: Entry(address: "", connectedAt: now)].state = .awaitingApproval(since: now) }
     }
 
     func markAuthenticated(_ connID: ObjectIdentifier) {
-        lock.withLock {
-            if entries[connID] != nil {
-                entries[connID]?.authenticated = true
-                entries[connID]?.awaitingUserApproval = false
-                entries[connID]?.approvalStartedAt = nil
-            } else {
-                entries[connID] = Entry(connectedAt: 0, bytesReceived: 0, awaitingUserApproval: false, approvalStartedAt: nil, authenticated: true)
-            }
-        }
+        lock.withLock { entries[connID, default: Entry(address: "", connectedAt: 0)].state = .authenticated }
     }
 
     func remove(_ connID: ObjectIdentifier) {
@@ -94,20 +102,14 @@ public final class PreAuthConnectionGuard: @unchecked Sendable {
     /// Returns all unauthenticated connections that exceeded either the 5s pre-auth deadline or the 60s approval deadline.
     func drainExpiredConnections(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ObjectIdentifier] {
         lock.withLock {
-            var expired: [ObjectIdentifier] = []
-            for (id, entry) in entries where !entry.authenticated {
-                if entry.awaitingUserApproval {
-                    let started = entry.approvalStartedAt ?? entry.connectedAt
-                    if (now - started) >= approvalTimeoutSeconds {
-                        expired.append(id)
-                    }
-                } else if (now - entry.connectedAt) >= timeoutSeconds {
-                    expired.append(id)
+            let expired = entries.filter { _, entry in
+                switch entry.state {
+                case .stranger: return now - entry.connectedAt >= timeoutSeconds
+                case let .awaitingApproval(since): return now - since >= approvalTimeoutSeconds
+                case .authenticated: return false
                 }
-            }
-            for id in expired {
-                entries.removeValue(forKey: id)
-            }
+            }.map(\.key)
+            expired.forEach { entries.removeValue(forKey: $0) }
             return expired
         }
     }

@@ -33,7 +33,7 @@ final class PersonalSecurityTests: XCTestCase {
     ) {
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
-        host.onTCPConnected(connID: connID, now: nowUptime)
+        host.onTCPConnected(connID: connID, from: "192.168.35.40", now: nowUptime)
 
         let clientAuth = ClientAuthCoordinator()
         let hello = clientAuth.beginHandshake(clientDeviceID: clientDeviceID, authMode: authMode)
@@ -190,7 +190,7 @@ final class PersonalSecurityTests: XCTestCase {
         // 2. Unknown attacker connects while legitimate session is active!
         let attackerConn = DummyConn()
         let attackerConnID = ObjectIdentifier(attackerConn)
-        host.onTCPConnected(connID: attackerConnID, now: 105.0)
+        host.onTCPConnected(connID: attackerConnID, from: "192.168.35.40", now: 105.0)
         let attackerAuth = ClientAuthCoordinator()
         let attackerHello = attackerAuth.beginHandshake(clientDeviceID: "stranger-device", authMode: .registered)
         let res1 = host.handleClientHello(
@@ -208,7 +208,7 @@ final class PersonalSecurityTests: XCTestCase {
         // 3. Even if attacker guesses the registered device ID and completes ClientHello, BEFORE AuthConfirm verifies:
         let spoofConn = DummyConn()
         let spoofConnID = ObjectIdentifier(spoofConn)
-        host.onTCPConnected(connID: spoofConnID, now: 106.0)
+        host.onTCPConnected(connID: spoofConnID, from: "192.168.35.40", now: 106.0)
         let spoofHello = ClientAuthCoordinator().beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered)
         let res2 = host.handleClientHello(
             spoofHello,
@@ -283,7 +283,7 @@ final class PersonalSecurityTests: XCTestCase {
         // because Mac generates a fresh 32B CSPRNG serverNonce + ephemeral X25519 key!
         let replayConn = DummyConn()
         let replayID = ObjectIdentifier(replayConn)
-        host.onTCPConnected(connID: replayID, now: 200.0)
+        host.onTCPConnected(connID: replayID, from: "192.168.35.40", now: 200.0)
         let hOut = host.handleClientHello(
             recordedHello,
             pathKind: .homeWiFi,
@@ -460,7 +460,7 @@ final class PersonalSecurityTests: XCTestCase {
         // Case A: Unauthenticated connection sends > 4 KB (4097 bytes) -> immediately rejected!
         let floodConn = DummyConn()
         let floodID = ObjectIdentifier(floodConn)
-        host.onTCPConnected(connID: floodID, now: 10.0)
+        host.onTCPConnected(connID: floodID, from: "192.168.35.40", now: 10.0)
         XCTAssertTrue(host.onIncomingTCPBytes(connID: floodID, byteCount: 2048, now: 10.1))
         XCTAssertTrue(host.onIncomingTCPBytes(connID: floodID, byteCount: 2048, now: 10.2))
         XCTAssertFalse(
@@ -478,7 +478,7 @@ final class PersonalSecurityTests: XCTestCase {
         // Case B: Unauthenticated connection sends NOTHING for 5+ seconds -> expired & disconnected!
         let idleConn = DummyConn()
         let idleID = ObjectIdentifier(idleConn)
-        host.onTCPConnected(connID: idleID, now: 20.0)
+        host.onTCPConnected(connID: idleID, from: "192.168.35.40", now: 20.0)
         XCTAssertTrue(host.drainExpiredPreAuthConnections(now: 24.9).isEmpty)
         let expired = host.drainExpiredPreAuthConnections(now: 25.0)
         XCTAssertEqual(expired, [idleID], "인증 전에 5초 넘게 아무것도 보내지 않는 접속은 종료되어야 합니다.")
@@ -848,7 +848,7 @@ final class PersonalSecurityTests: XCTestCase {
             )
             let macConn = DummyConn()
             let macConnID = ObjectIdentifier(macConn)
-            mac.onTCPConnected(connID: macConnID, now: 10.0)
+            mac.onTCPConnected(connID: macConnID, from: "192.168.35.40", now: 10.0)
             guard case let .sendServerHello(realServerHello) = mac.handleClientHello(
                 swappedClientHello,
                 pathKind: .homeWiFi,

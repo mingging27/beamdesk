@@ -206,8 +206,10 @@ final class LoopbackClientTransport: ClientTransportLayer, @unchecked Sendable {
 }
 
 final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
+    static let iPadAddress = "192.168.35.40"
+
     weak var network: LoopbackNetwork?
-    var onControlConnected: (@Sendable (ObjectIdentifier) -> Void)?
+    var onControlConnected: (@Sendable (ObjectIdentifier, String) -> Void)?
     var onPreAuthBytesReceived: (@Sendable (ObjectIdentifier, Int) -> Bool)?
     var onControlPacket: (@Sendable (OuterPacket, TransportPathKind, String, ObjectIdentifier) -> Void)?
     var onControlDisconnected: (@Sendable (ObjectIdentifier, String) -> Void)?
@@ -265,7 +267,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
 
     fileprivate func accept(_ socket: LoopbackNetwork.Socket, from address: String, kind: TransportPathKind) {
         lock.withLock { tcp[ObjectIdentifier(socket)] = (socket, kind) }
-        onControlConnected?(ObjectIdentifier(socket))
+        onControlConnected?(ObjectIdentifier(socket), Self.iPadAddress)
     }
 
     fileprivate func receivedTCP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket) {
@@ -275,7 +277,7 @@ final class LoopbackHostTransport: HostTransportLayer, @unchecked Sendable {
             disconnectControl(connectionID: id)
             return
         }
-        onControlPacket?(packet, kind, "192.168.35.40", id)
+        onControlPacket?(packet, kind, Self.iPadAddress, id)
     }
 
     fileprivate func receivedUDP(_ packet: OuterPacket, on socket: LoopbackNetwork.Socket, kind: TransportPathKind) {

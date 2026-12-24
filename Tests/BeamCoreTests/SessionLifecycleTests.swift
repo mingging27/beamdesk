@@ -36,7 +36,7 @@ final class SessionLifecycleTests: XCTestCase {
         let hello = clientAuth.beginHandshake(clientDeviceID: "ipad-s1", authMode: .pairing)
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
-        host.onTCPConnected(connID: connID)
+        host.onTCPConnected(connID: connID, from: "192.168.35.40")
         let helloOut = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID)
         guard case let .sendServerHello(serverHello) = helloOut else {
             return XCTFail("꺼진 서버에서 만든 QR로 인증 시도가 성공해야 합니다 (실제: \(helloOut)).")
@@ -88,7 +88,7 @@ final class SessionLifecycleTests: XCTestCase {
             let hello = client.beginHandshake(clientDeviceID: "ipad-s2", authMode: .registered)
             let conn = DummyConn()
             let connID = ObjectIdentifier(conn)
-            host.onTCPConnected(connID: connID)
+            host.onTCPConnected(connID: connID, from: "192.168.35.40")
             return host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.50", connID: connID, nowDate: date)
         }
 
@@ -177,7 +177,7 @@ final class SessionLifecycleTests: XCTestCase {
         // 1. iPad starts re-pairing and completes crypto handshake -> enters awaiting manual approval!
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
-        host.onTCPConnected(connID: connID, now: 100.0)
+        host.onTCPConnected(connID: connID, from: "192.168.35.40", now: 100.0)
 
         let clientAuth = ClientAuthCoordinator()
         let hello = clientAuth.beginHandshake(clientDeviceID: "ipad-s3", authMode: .pairing)
@@ -212,7 +212,7 @@ final class SessionLifecycleTests: XCTestCase {
         // 4. Verify the iPad can STILL connect using its existing key!
         let reconnectConn = DummyConn()
         let reconnectID = ObjectIdentifier(reconnectConn)
-        host.onTCPConnected(connID: reconnectID, now: 120.0)
+        host.onTCPConnected(connID: reconnectID, from: "192.168.35.40", now: 120.0)
         let client2 = ClientAuthCoordinator()
         let hello2 = client2.beginHandshake(clientDeviceID: "ipad-s3", authMode: .registered)
         guard case let .sendServerHello(sh2) = host.handleClientHello(
@@ -239,7 +239,7 @@ final class SessionLifecycleTests: XCTestCase {
         let qr2 = host.pairingManager.beginPairing(now: t0.addingTimeInterval(30))
         let slowConn = DummyConn()
         let slowID = ObjectIdentifier(slowConn)
-        host.onTCPConnected(connID: slowID, now: 200.0)
+        host.onTCPConnected(connID: slowID, from: "192.168.35.40", now: 200.0)
         let client3 = ClientAuthCoordinator()
         let hello3 = client3.beginHandshake(clientDeviceID: "ipad-slow", authMode: .pairing)
         guard case let .sendServerHello(sh3) = host.handleClientHello(
@@ -370,7 +370,7 @@ final class SessionLifecycleTests: XCTestCase {
         let client = ClientSecureSessionController(transport: RecordingClientTransport(), keyStore: FailingKeyStore())
         let conn = DummyConn()
         let connID = ObjectIdentifier(conn)
-        host.onTCPConnected(connID: connID)
+        host.onTCPConnected(connID: connID, from: "192.168.35.40")
         let hello = client.beginHandshake(clientDeviceID: "ipad-s6", authMode: .pairing, authKeyData: qr.keyData)
         guard case let .sendServerHello(sh) = host.handleClientHello(hello, pathKind: .homeWiFi, remoteKey: "192.168.0.70", connID: connID),
               let shData = try? JSONEncoder().encode(sh),
@@ -400,7 +400,7 @@ final class SessionLifecycleTests: XCTestCase {
         for attempt in 0..<5 {
             let conn = DummyConn()
             let connID = ObjectIdentifier(conn)
-            host.onTCPConnected(connID: connID)
+            host.onTCPConnected(connID: connID, from: "192.168.35.40")
             let client = ClientAuthCoordinator()
             let hello = client.beginHandshake(clientDeviceID: "attacker-\(attempt)", authMode: .registered)
             let out = host.handleClientHello(
@@ -418,7 +418,7 @@ final class SessionLifecycleTests: XCTestCase {
         // 6th attempt from the SAME IP (even with yet another port & even guessing the real owner's deviceID) MUST be locked out!
         let sixthConn = DummyConn()
         let sixthID = ObjectIdentifier(sixthConn)
-        host.onTCPConnected(connID: sixthID)
+        host.onTCPConnected(connID: sixthID, from: "192.168.35.40")
         let client6 = ClientAuthCoordinator()
         let hello6 = client6.beginHandshake(clientDeviceID: "ipad-owner", authMode: .registered)
         let lockedOut = host.handleClientHello(

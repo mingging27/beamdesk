@@ -135,9 +135,15 @@ public final class HostAuthCoordinator: @unchecked Sendable {
         }
     }
 
-    public func onTCPConnected(connID: ObjectIdentifier, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        preAuthGuard.register(connID: connID, now: now)
+    /// - Returns: the connection that the caller has to close, because too many have not logged in.
+    @discardableResult
+    public func onTCPConnected(
+        connID: ObjectIdentifier,
+        from address: String,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> ObjectIdentifier? {
         lock.withLock { _ = liveTCPConnIDs.insert(connID) }
+        return preAuthGuard.register(connID: connID, from: address, now: now)
     }
 
     /// Enforces pre-auth 4 KB ceiling; if exceeded, drops pending state and returns `false` (caller MUST disconnect `connID`).

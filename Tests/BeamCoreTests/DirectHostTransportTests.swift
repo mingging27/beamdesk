@@ -46,6 +46,37 @@ final class DirectHostTransportTests: XCTestCase {
         XCTAssertLessThanOrEqual(openSockets, before, "iPad가 끊은 연결의 소켓을 맥도 닫아야 합니다.")
     }
 
+    /// Everybody in the same Wi-Fi can connect as often as they like. The key only matters after that.
+    @MainActor
+    func testStrangersCannotUseUpTheMacsSockets() async throws {
+        let server = HostServer(hostID: "mac", hostName: "맥", transport: transport, captureEngine: FakeScreen(), inputInjector: FakeInput())
+        try await server.start(port: port, config: .codingDefault(), bindAddresses: [("127.0.0.1", .homeWiFi)])
+        try await connect(using: .tcp).cancel()
+        let before = openSockets
+
+        var strangers: [NWConnection] = []
+        for _ in 0..<20 { strangers.append(try await connect(using: .tcp)) }
+        await wait { self.openSockets - before <= 20 + 4 }
+        XCTAssertLessThanOrEqual(openSockets - before, 20 + 4, "한 주소에서 로그인하지 않은 연결은 네 개까지만 열어 둡니다.")
+        strangers.forEach { $0.cancel() }
+        await server.stop()
+    }
+
+    func testDatagramsFromManyPortsCannotUseUpTheMacsSockets() async throws {
+        try transport.start(port: port, bindAddresses: [("127.0.0.1", .homeWiFi)])
+        let before = openSockets
+        var strangers: [NWConnection] = []
+        for _ in 0..<80 {
+            let connection = try await connect(using: .udp)
+            connection.send(content: Data("x".utf8), completion: .idempotent)
+            strangers.append(connection)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        strangers.forEach { $0.cancel() }
+        await wait { self.openSockets - before <= 32 + 2 }
+        XCTAssertLessThanOrEqual(openSockets - before, 32 + 2, "모르는 상대의 UDP 연결은 32개까지만 열어 둡니다.")
+    }
+
     // MARK: - An iPad
 
     private final class Counter: @unchecked Sendable {
