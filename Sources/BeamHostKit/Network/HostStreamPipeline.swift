@@ -19,6 +19,8 @@ public final class HostStreamPipeline: @unchecked Sendable {
     // Accessed exclusively on `mediaSendQueue`
     private var orderedSendTimer: DispatchSourceTimer?
     private var sentFrames = SentFrameStore()
+    /// Of small frames whose other packets have not left yet.
+    private var parityToSendLater: [UInt32: OuterPacket] = [:]
 
     /// Short enough not to notice, and longer than most of the moments in which a radio link loses everything.
     private static let parityDelay: DispatchTimeInterval = .milliseconds(18)
@@ -141,6 +143,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             orderedSendTimer = nil
             orderedSendQueue.reset()
             sentFrames.removeAll()
+            parityToSendLater.removeAll()
         }
     }
 
@@ -175,15 +178,19 @@ public final class HostStreamPipeline: @unchecked Sendable {
             // The packets of a small frame leave together, so whatever hits one of them hits all. The parity packet takes
             // its own chance a moment later.
             if !frame.isKeyframe, let last = shards.last, last.isParity, last.group == 0 {
-                let parity = packets.removeLast().packet
-                self.mediaSendQueue.asyncAfter(deadline: .now() + Self.parityDelay) { [weak self] in
-                    guard let self, self.canTransmit?() ?? false else { return }
-                    self.sendEncryptedUDP?(parity)
-                }
+                self.parityToSendLater[frame.frameID] = packets.removeLast().packet
             }
 
+            let now = ProcessInfo.processInfo.systemUptime
             self.flowController.updateFrameWireBytes(frameID: frame.frameID, wireBytes: bytesSent)
-            self.enqueueOnMediaQueue(packets, of: frame.frameID, isKeyframe: frame.isKeyframe)
+            self.orderedSendQueue.enqueueFrame(
+                frameID: frame.frameID,
+                isKeyframe: frame.isKeyframe,
+                packets: packets,
+                bandwidthBytesPerSec: self.pacingBytesPerSec(now: now),
+                now: now
+            )
+            self.pumpOrderedSendQueueOnMediaQueue()
             self.onTelemetrySample?(bytesSent, encodeMs, Int(frame.width), Int(frame.height))
         }
     }
@@ -196,24 +203,21 @@ public final class HostStreamPipeline: @unchecked Sendable {
         }
     }
 
-    private func enqueueOnMediaQueue(_ packets: [(packet: OuterPacket, sizeBytes: Int)], of frameID: UInt32, isKeyframe: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        orderedSendQueue.enqueueFrame(
-            frameID: frameID,
-            isKeyframe: isKeyframe,
-            packets: packets,
-            bandwidthBytesPerSec: pacingBytesPerSec(now: now),
-            now: now
-        )
-        pumpOrderedSendQueueOnMediaQueue()
-    }
-
+    /// Lost packets go out ahead of everything that waits in the queue, because the iPad can decode none of that before.
     private func sendAgain(_ request: RepairRequest) {
         mediaSendQueue.async { [weak self] in
             guard let self, self.canTransmit?() ?? false, let session = self.sessionProvider?() else { return }
-            for missing in request.frames {
-                let packets = Self.encrypt(self.sentFrames.shards(for: missing), with: session)
-                if !packets.isEmpty { self.enqueueOnMediaQueue(packets, of: missing.frameID, isKeyframe: false) }
+            let packets = Self.encrypt(request.frames.flatMap { self.sentFrames.shards(for: $0) }, with: session)
+            let offsets = PacketPacer.planSendOffsets(
+                shardSizes: packets.map(\.sizeBytes),
+                isKeyframe: false,
+                bandwidthBytesPerSec: self.pacingBytesPerSec(now: ProcessInfo.processInfo.systemUptime)
+            )
+            for (packet, offset) in zip(packets.map(\.packet), offsets) {
+                self.mediaSendQueue.asyncAfter(deadline: .now() + offset) { [weak self] in
+                    guard let self, self.canTransmit?() ?? false else { return }
+                    self.sendEncryptedUDP?(packet)
+                }
             }
         }
     }
@@ -331,6 +335,14 @@ public final class HostStreamPipeline: @unchecked Sendable {
         }
     }
 
+    private func sendParityLater(ofFrame frameID: UInt32) {
+        guard let parity = parityToSendLater.removeValue(forKey: frameID) else { return }
+        mediaSendQueue.asyncAfter(deadline: .now() + Self.parityDelay) { [weak self] in
+            guard let self, self.canTransmit?() ?? false else { return }
+            self.sendEncryptedUDP?(parity)
+        }
+    }
+
     // MARK: - Private Ordered Send Queue Pump
 
     private func pumpOrderedSendQueueOnMediaQueue() {
@@ -347,6 +359,7 @@ public final class HostStreamPipeline: @unchecked Sendable {
             sendEncryptedUDP?(item.packet)
             if item.isLastShardOfFrame {
                 latestFrameAnnouncer.noteFrameSent(frameID: item.frameID, at: now)
+                sendParityLater(ofFrame: item.frameID)
             }
         }
 

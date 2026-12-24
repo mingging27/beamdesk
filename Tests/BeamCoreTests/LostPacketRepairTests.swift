@@ -148,6 +148,16 @@ final class LostPacketRepairTests: XCTestCase {
         XCTAssertEqual(mac.sent.last?.packet, mac.sent[1].packet)
     }
 
+    /// Nothing that waits in the queue can be decoded before the lost packets are there.
+    func testLostPacketsDoNotWaitInTheQueue() throws {
+        let mac = try SendingMac()
+        mac.pipeline.submitEncodedFrame(frame(1, packets: 6), encodeMs: 1)
+        mac.pipeline.submitEncodedFrame(frame(2, packets: 120), encodeMs: 1)
+        mac.pipeline.handleFeedback(.repairRequest, body: RepairRequest(frames: [MissingShards(frameID: 1)]).encodeInner().dropFirst())
+        mac.waitForPackets(60)
+        XCTAssertEqual(mac.sent.prefix(60).filter { $0.packet.frameID == 1 }.count, 6 + 1 + 7, "처음 6개, 늦은 패리티, 다시 보낸 7개")
+    }
+
     /// What hits the packets of a small frame hits all of them, because they leave at the same moment.
     func testTheParityPacketOfASmallFrameLeavesALittleLater() throws {
         let mac = try SendingMac()
@@ -155,6 +165,16 @@ final class LostPacketRepairTests: XCTestCase {
         mac.waitForPackets(3)
         XCTAssertEqual(mac.sent.map(\.packet.isParity), [false, false, true])
         XCTAssertGreaterThan(mac.sent[2].at - mac.sent[1].at, 0.012)
+    }
+
+    /// The iPad takes any packet of a later frame as a sign that the frame before has been sent completely.
+    func testNothingOvertakesALongFrame() throws {
+        let mac = try SendingMac()
+        mac.pipeline.submitEncodedFrame(frame(1, packets: 60), encodeMs: 1)
+        mac.pipeline.submitEncodedFrame(frame(2), encodeMs: 1)
+        mac.waitForPackets(60 + 8 + 2)
+        XCTAssertEqual(mac.sent.map(\.packet.frameID), Array(repeating: 1, count: 68) + [2, 2])
+        XCTAssertEqual(mac.sent.suffix(2).map(\.packet.isParity), [false, true])
     }
 
     func testALongFrameBringsItsParityPacketsAlong() throws {
@@ -218,7 +238,7 @@ final class LostPacketRepairTests: XCTestCase {
         func waitForPackets(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
             let deadline = Date(timeIntervalSinceNow: 2)
             while sent.count < count, Date() < deadline { Thread.sleep(forTimeInterval: 0.002) }
-            XCTAssertEqual(sent.count, count, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(sent.count, count, file: file, line: line)
         }
     }
 }
