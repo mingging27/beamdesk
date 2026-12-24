@@ -382,7 +382,7 @@ final class ClientLinkMachineTests: XCTestCase {
         guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
         XCTAssertTrue(text.contains("집 Wi-Fi: iPad가 지금 다른 네트워크에 있습니다."), text)
         XCTAssertTrue(text.contains("Tailscale: 응답이 없습니다."), text)
-        XCTAssertTrue(text.contains("스위치를 껐다가"), "켜져 있는데 답이 없으면 iPad의 Tailscale이 멈춘 경우가 많습니다: \(text)")
+        XCTAssertTrue(text.contains("맥에서도 Tailscale이 켜져 있는지"), "밖에서는 양쪽 다 켜져 있어야 합니다: \(text)")
     }
 
     func testAMacWhoseAppIsOffIsNotBlamedOnTailscale() {
@@ -394,7 +394,7 @@ final class ClientLinkMachineTests: XCTestCase {
         }
         guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
         XCTAssertTrue(text.contains("[호스트 시작]"), text)
-        XCTAssertFalse(text.contains("스위치를 껐다가"), text)
+        XCTAssertFalse(text.contains("맥에서도 Tailscale이 켜져 있는지"), text)
     }
 
     func testAtHomeSilenceOnBothRoutesPointsToTheMac() {
@@ -403,7 +403,7 @@ final class ClientLinkMachineTests: XCTestCase {
         rig.run(20)
         guard case let .failed(text) = rig.machine.status else { return XCTFail("\(rig.machine.status)") }
         XCTAssertTrue(text.contains("[호스트 시작]"), text)
-        XCTAssertFalse(text.contains("스위치를 껐다가"), text)
+        XCTAssertFalse(text.contains("맥에서도 Tailscale이 켜져 있는지"), text)
     }
 
     // MARK: - The Mac says no

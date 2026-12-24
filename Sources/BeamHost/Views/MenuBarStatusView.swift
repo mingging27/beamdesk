@@ -21,6 +21,12 @@ struct MenuBarStatusView: View {
                 Spacer()
             }
 
+            if viewModel.isServerRunning, viewModel.cachedTailscaleIP == nil {
+                Label("Tailscale 꺼짐 — 밖에서는 접속 불가", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             if viewModel.connectedClientName != nil {
                 HStack(spacing: 12) {
                     Label(String(format: "%.0f ms", viewModel.telemetry.rttMs), systemImage: "bolt.fill")
