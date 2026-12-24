@@ -7,5 +7,5 @@ if let idx = args.firstIndex(of: "--duration"), idx + 1 < args.count,
     duration = parsed
 }
 
-let code = LocalUDPSelfCheck.run(durationSeconds: duration)
+let code = args.contains("--sharpness") ? SharpnessReport.run() : LocalUDPSelfCheck.run(durationSeconds: duration)
 Foundation.exit(code)

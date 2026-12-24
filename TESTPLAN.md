@@ -144,7 +144,7 @@ HUD(화면 왼쪽 위 숫자)를 켜 두고, 표시된 곳에서 스크린샷만
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 파일 |
 |---|---|---|---|---|---|
-| S6-0 | 3Mbps에서 정지 화면 선명화 한 장의 크기 | **미확인** (자체 점검 `Check 2: Sharpening at 3 Mbps`에 참고값 출력) | 핫스팟 접속 직후(3Mbps 구간) VS Code 스크롤을 멈춤 | 두 번째 선명화부터 한 장이 약 49KB(0.1초 분량의 1.3배)를 넘지 않고, 멈춘 뒤 0.5초 안에 14px 글자가 선명함 | `StaticScreenSharpener.swift`, `VideoEncoder.swift` |
+| S6-0 | 3Mbps에서 정지 화면 선명화 한 장의 크기 | **미확인** (`swift run -c release BeamSelfCheck --sharpness`로 크기와 선명도를 잴 수 있음) | 핫스팟 접속 직후(3Mbps 구간) VS Code 스크롤을 멈춤 | 두 번째 선명화부터 한 장이 약 49KB(0.1초 분량의 1.3배)를 넘지 않고, 멈춘 뒤 0.5초 안에 14px 글자가 선명함 | `StaticScreenSharpener.swift`, `VideoEncoder.swift` |
 | S6-1 | 네트워크가 바뀌면 3초 안에 재연결 | **미확인** (가짜 네트워크 테스트 통과) | 접속 중 집 Wi-Fi ↔ 핫스팟 전환, 비행기 모드 5초 | 마지막 화면을 유지한 채 다시 연결되고, 새 화면이 계속 움직임(멈춘 채 남지 않음) | `ClientLinkMachine.swift`, `ConnectRoutePlanner.swift`, `HostServer.swift` |
 | S6-2 | 짧은 멈춤을 끊김으로 착각하지 않음 | **미확인** (가짜 네트워크 테스트 통과) | 핫스팟 접속 직후 10초 동안 HUD와 화면 관찰 | 0.3~1.4초 멈춰도 "다시 연결하는 중"이 뜨지 않음 | `ClientLinkMachine.swift`(`Limits`) |
 | S6-3 | 백그라운드에서 전송이 멈추고 바로 돌아옴 | **미확인** (가짜 네트워크 테스트 통과) | 앱을 나갔다가 10초, 2분 뒤에 각각 돌아옴 | 나가 있는 동안 맥 HUD 전송량이 0에 가깝고, 돌아오면 2초 안에 새 화면 | `ClientPresence.swift`, `ClientConnection.swift` |
