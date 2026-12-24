@@ -381,22 +381,16 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     /// Injects arbitrary composed Unicode strings (e.g., Korean Hangul / Emoji typed from iPad on-screen keyboard).
     private func handleUnicodeText(_ text: String) {
-        guard !text.isEmpty else { return }
-        let utf16 = Array(text.utf16)
-        // macOS keyboardSetUnicodeString handles up to ~20 UTF-16 code units cleanly per event; chunk safely.
-        let chunkSize = 16
-        var offset = 0
-        while offset < utf16.count {
-            let end = min(offset + chunkSize, utf16.count)
-            var slice = Array(utf16[offset..<end])
+        // macOS keyboardSetUnicodeString handles up to ~20 UTF-16 code units cleanly per event.
+        for chunk in TypedTextChunks.split(text, maxUTF16Units: 16) {
+            let units = Array(chunk.utf16)
             if let down = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: true),
                let up = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: false) {
-                down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-                up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
                 down.post(tap: .cghidEventTap)
                 up.post(tap: .cghidEventTap)
             }
-            offset = end
         }
     }
 

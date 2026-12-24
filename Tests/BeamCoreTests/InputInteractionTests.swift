@@ -417,4 +417,23 @@ final class InputInteractionTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(Int(big.dx)), 10_000, "망가진 값이 프로그램을 멈추게 하면 안 됩니다.")
         XCTAssertEqual(big.dy, 0)
     }
+
+    func testLongTextIsCutBetweenCharactersNeverInsideAnEmoji() {
+        let text = "한글과 이모지 123👩🏽‍💻👨‍👩‍👧‍👦 가나다라마바사아자차카타파하 🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷 끝"
+        let chunks = TypedTextChunks.split(text, maxUTF16Units: 16)
+        XCTAssertEqual(chunks.joined(), text)
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.utf16.count, 16)
+            XCTAssertFalse(chunk.isEmpty)
+        }
+        XCTAssertEqual(chunks.map(\.count).reduce(0, +), text.count, "이모지 하나가 둘로 갈라지면 안 됩니다.")
+        XCTAssertEqual(TypedTextChunks.split("짧은 글", maxUTF16Units: 16), ["짧은 글"])
+    }
+
+    func testACharacterLongerThanOneEventIsStillCutBetweenCodePoints() {
+        let zalgo = "e" + String(repeating: "\u{0301}", count: 20) + "💡"
+        let chunks = TypedTextChunks.split(zalgo, maxUTF16Units: 16)
+        XCTAssertEqual(chunks.flatMap { Array($0.unicodeScalars) }, Array(zalgo.unicodeScalars))
+        XCTAssertTrue(chunks.allSatisfy { $0.utf16.count <= 16 })
+    }
 }
