@@ -6,7 +6,7 @@ import CoreVideo
 import BeamCore
 import BeamMedia
 
-public enum MetalRendererError: LocalizedError, Equatable, Sendable {
+enum MetalRendererError: LocalizedError, Equatable, Sendable {
     case noMetalDevice
     case commandQueueUnavailable
     case shaderSourceMissing
@@ -15,7 +15,7 @@ public enum MetalRendererError: LocalizedError, Equatable, Sendable {
     case pipelineCreationFailed(String)
     case textureCacheCreationFailed(Int32)
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
         case .noMetalDevice:
             return "Metal GPU 장치를 초기화할 수 없습니다."
@@ -38,7 +38,7 @@ public enum MetalRendererError: LocalizedError, Equatable, Sendable {
 /// Draws the decoded frames without copying them. At most one draw is waiting at any time, and it takes the newest frame.
 ///
 /// Drawing happens on the main queue only. Other threads just reach `drawGate` and `transformState`, which lock themselves.
-public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
+final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private struct ViewportUniforms {
         var scale: SIMD2<Float>
         var offset: SIMD2<Float>
@@ -60,11 +60,11 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var picture: CVPixelBuffer?
     private var freshFrame: CoalescingDrawGate<RenderPayload>.Slot?
 
-    public let transformState: ViewportTransformState
+    let transformState: ViewportTransformState
     private let onFramePresented: @Sendable (DecodedFrameMetadata, TimeInterval) -> Void
     private let onFrameSuperseded: @Sendable (_ frameID: UInt32) -> Void
 
-    public init(
+    init(
         transformState: ViewportTransformState,
         onFramePresented: @escaping @Sendable (DecodedFrameMetadata, TimeInterval) -> Void,
         onFrameSuperseded: @escaping @Sendable (_ frameID: UInt32) -> Void
@@ -133,7 +133,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         super.init()
     }
 
-    public func attach(to view: MTKView) {
+    func attach(to view: MTKView) {
         view.device = device
         view.delegate = self
         view.colorPixelFormat = .bgra8Unorm
@@ -144,17 +144,17 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         self.mtkView = view
     }
 
-    public nonisolated func reset() {
+    nonisolated func reset() {
         drawGate.reset()
     }
 
     /// Keeps the picture that is on screen, so it can still be redrawn while a connection is being reopened.
-    public nonisolated func dropPendingFrame() {
+    nonisolated func dropPendingFrame() {
         drawGate.dropPending()
     }
 
     /// Called on the decoder's own queue; only the drawing itself happens on the main one.
-    public nonisolated func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
+    nonisolated func render(pixelBuffer: CVPixelBuffer, metadata: DecodedFrameMetadata) {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         transformState.setVideoSize(width: w, height: h)
@@ -173,7 +173,7 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         if outcome.shouldScheduleDraw { drawSoon() }
     }
 
-    public nonisolated func requestRedraw() {
+    nonisolated func requestRedraw() {
         if drawGate.requestRedraw() { drawSoon() }
     }
 
@@ -195,11 +195,11 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
     }
 
-    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         drawNow()
     }
 
-    public func draw(in view: MTKView) {
+    func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
               let commands = commandQueue.makeCommandBuffer(),
@@ -243,15 +243,15 @@ public final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 }
 
-public struct MetalVideoRepresentable: UIViewRepresentable {
-    public let renderer: MetalVideoRenderer?
+struct MetalVideoRepresentable: UIViewRepresentable {
+    let renderer: MetalVideoRenderer?
 
-    public func makeUIView(context: Context) -> MTKView {
+    func makeUIView(context: Context) -> MTKView {
         let view = MTKView()
         view.backgroundColor = .black
         renderer?.attach(to: view)
         return view
     }
 
-    public func updateUIView(_ uiView: MTKView, context: Context) {}
+    func updateUIView(_ uiView: MTKView, context: Context) {}
 }

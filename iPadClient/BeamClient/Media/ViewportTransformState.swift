@@ -3,22 +3,22 @@ import Foundation
 import BeamCore
 
 /// Where the picture lies on the iPad's screen. The renderer draws it there, and touches are translated back with it.
-public final class ViewportTransformState: @unchecked Sendable {
+final class ViewportTransformState: @unchecked Sendable {
     private let lock = NSLock()
     private var videoSize: CGSize = CGSize(width: StreamLimits.codingMaxLongEdge, height: 1534)
     private var zoomScale: CGFloat = 1.0
     private var panOffsetNDC: CGPoint = .zero
 
-    public init() {}
+    init() {}
 
-    public func setVideoSize(width: Int, height: Int) {
+    func setVideoSize(width: Int, height: Int) {
         guard width > 0, height > 0 else { return }
         lock.withLock {
             videoSize = CGSize(width: width, height: height)
         }
     }
 
-    public func setZoomAndPan(zoom: CGFloat, panNDC: CGPoint) {
+    func setZoomAndPan(zoom: CGFloat, panNDC: CGPoint) {
         lock.withLock {
             zoomScale = max(1.0, min(4.0, zoom))
             let maxPan = max(0, zoomScale - 1.0)
@@ -29,18 +29,18 @@ public final class ViewportTransformState: @unchecked Sendable {
         }
     }
 
-    public func resetZoom() {
+    func resetZoom() {
         lock.withLock {
             zoomScale = 1.0
             panOffsetNDC = .zero
         }
     }
 
-    public func currentZoomAndPan() -> (zoom: CGFloat, panNDC: CGPoint) {
+    func currentZoomAndPan() -> (zoom: CGFloat, panNDC: CGPoint) {
         lock.withLock { (zoomScale, panOffsetNDC) }
     }
 
-    public func metalUniforms(drawableSize: CGSize) -> (scale: SIMD2<Float>, offset: SIMD2<Float>) {
+    func metalUniforms(drawableSize: CGSize) -> (scale: SIMD2<Float>, offset: SIMD2<Float>) {
         let (vSize, zoom, pan) = lock.withLock { (videoSize, zoomScale, panOffsetNDC) }
         guard drawableSize.width > 0, drawableSize.height > 0, vSize.width > 0, vSize.height > 0 else {
             return (SIMD2<Float>(1, 1), SIMD2<Float>(0, 0))
@@ -63,7 +63,7 @@ public final class ViewportTransformState: @unchecked Sendable {
         )
     }
 
-    public func normalizedMacPoint(from viewPoint: CGPoint, in viewBounds: CGRect) -> CGPoint? {
+    func normalizedMacPoint(from viewPoint: CGPoint, in viewBounds: CGRect) -> CGPoint? {
         guard viewBounds.width > 0, viewBounds.height > 0 else { return nil }
         let (scale, offset) = metalUniforms(drawableSize: viewBounds.size)
         guard scale.x > 0, scale.y > 0 else { return nil }

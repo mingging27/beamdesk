@@ -298,7 +298,7 @@ final class SessionLifecycleTests: XCTestCase {
         let log = CleanupLog()
         let completedInTime = await GracefulShutdownCoordinator.run(timeoutSeconds: 2.0) {
             log.append("releaseInputs")
-            try? await Task.sleep(nanoseconds: 30_000_000)
+            try? await Task.sleep(for: .milliseconds(30))
             log.append("stopServer")
         }
         XCTAssertTrue(completedInTime, "정상 종료 정리는 2초 안에 완료되어야 합니다.")
@@ -306,7 +306,7 @@ final class SessionLifecycleTests: XCTestCase {
 
         let start = Date()
         let timedOutResult = await GracefulShutdownCoordinator.run(timeoutSeconds: 0.12) {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(for: .seconds(2))
         }
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertFalse(timedOutResult, "시간 초과 시 종료를 무한 대기하지 않고 탈출해야 합니다.")

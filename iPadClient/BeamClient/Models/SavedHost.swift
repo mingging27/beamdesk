@@ -13,20 +13,20 @@ extension ConnectionMode {
     }
 }
 
-public enum InputControlMode: String, Codable, CaseIterable, Identifiable, Sendable {
+enum InputControlMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case directTouch = "touch"
     case trackpad = "trackpad"
 
-    public var id: String { rawValue }
+    var id: String { rawValue }
 
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .directTouch: return "직접 터치"
         case .trackpad: return "트랙패드"
         }
     }
 
-    public var iconName: String {
+    var iconName: String {
         switch self {
         case .directTouch: return "hand.tap"
         case .trackpad: return "rectangle.and.hand.point.up.left"
@@ -34,17 +34,17 @@ public enum InputControlMode: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
-public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
-    public let id: UUID
-    public var name: String
-    public var hostID: String
-    public var directHost: String
-    public var tailscaleHost: String
-    public var port: UInt16
-    public var connectionMode: ConnectionMode
-    public var lastConnectedAt: Date?
+struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var name: String
+    var hostID: String
+    var directHost: String
+    var tailscaleHost: String
+    var port: UInt16
+    var connectionMode: ConnectionMode
+    var lastConnectedAt: Date?
 
-    public init(
+    init(
         id: UUID = UUID(),
         name: String,
         hostID: String = "",
@@ -64,7 +64,7 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.lastConnectedAt = lastConnectedAt
     }
 
-    public var summaryAddress: String {
+    var summaryAddress: String {
         if connectionMode == .tailscale && !tailscaleHost.isEmpty {
             return "Tailscale · \(tailscaleHost):\(port)"
         }
@@ -79,16 +79,16 @@ public struct SavedHost: Codable, Identifiable, Equatable, Hashable, Sendable {
 
 /// Secure iOS Keychain store for 256-bit persistent device keys protected by Touch ID or iPad Passcode.
 /// Deprecated credentials from older storage keys are purged on startup.
-public enum KeychainStore {
+enum KeychainStore {
     private static let service = "com.beamdesk.ipad.credentials.v2"
     private static let legacyService = "com.beamdesk.ipad.credentials"
 
-    public static func deviceKeyAccount(for hostID: UUID) -> String {
+    static func deviceKeyAccount(for hostID: UUID) -> String {
         "devicekey.\(hostID.uuidString)"
     }
 
     /// Removes deprecated credential entries from older Keychain service identifiers on startup.
-    public static func purgeLegacyCredentials() {
+    static func purgeLegacyCredentials() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: legacyService
@@ -99,7 +99,7 @@ public enum KeychainStore {
     /// Saves a 256-bit persistent device key (base64url) using update-first Keychain persistence (`SecItemUpdate` -> `SecItemAdd` only if missing).
     /// Protected by `.userPresence` (Touch ID / iPad passcode) when available; returns status code on failure without exposing key material.
     @discardableResult
-    public static func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+    static func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
         guard PairingKeyCodec.decode256BitKey(keyBase64URL) != nil else {
             return .failed(statusCode: errSecParam)
         }
@@ -149,7 +149,7 @@ public enum KeychainStore {
     }
 
     /// Loads the 256-bit persistent key using an already-authenticated `LAContext` (Touch ID / iPad passcode).
-    public static func loadDeviceKeyData(for hostID: UUID, authContext: LAContext) -> Data? {
+    static func loadDeviceKeyData(for hostID: UUID, authContext: LAContext) -> Data? {
         let account = deviceKeyAccount(for: hostID)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -169,7 +169,7 @@ public enum KeychainStore {
     }
 
     /// Non-interactive metadata check so HomeView can show a "등록됨" badge WITHOUT prompting Touch ID.
-    public static func hasStoredDeviceKey(for hostID: UUID) -> Bool {
+    static func hasStoredDeviceKey(for hostID: UUID) -> Bool {
         let account = deviceKeyAccount(for: hostID)
         let nonInteractive = LAContext()
         nonInteractive.interactionNotAllowed = true
@@ -187,7 +187,7 @@ public enum KeychainStore {
     }
 
     /// Deletes the stored key ONLY when the user explicitly deletes a host (NEVER on auth failure!).
-    public static func deleteDeviceKey(for hostID: UUID) {
+    static func deleteDeviceKey(for hostID: UUID) {
         let account = deviceKeyAccount(for: hostID)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -199,28 +199,28 @@ public enum KeychainStore {
 }
 
 /// Lets the connection save the key it was given in the Keychain.
-public final class KeychainDeviceKeyStorage: ClientDeviceKeyStorage {
-    public init() {}
+final class KeychainDeviceKeyStorage: ClientDeviceKeyStorage {
+    init() {}
 
-    public func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
+    func saveDeviceKey(_ keyBase64URL: String, for hostID: UUID) -> KeychainUpsertResult {
         KeychainStore.saveDeviceKey(keyBase64URL, for: hostID)
     }
 }
 
 @MainActor
-public final class ClientSettingsStore: ObservableObject {
-    @Published public var hosts: [SavedHost] { didSet { saveHosts() } }
-    @Published public var defaultInputMode: InputControlMode { didSet { UserDefaults.standard.set(defaultInputMode.rawValue, forKey: Keys.inputMode) } }
-    @Published public var naturalScrolling: Bool { didSet { UserDefaults.standard.set(naturalScrolling, forKey: Keys.naturalScroll) } }
-    @Published public var trackpadSensitivity: Double { didSet { UserDefaults.standard.set(trackpadSensitivity, forKey: Keys.trackpadSens) } }
+final class ClientSettingsStore: ObservableObject {
+    @Published var hosts: [SavedHost] { didSet { saveHosts() } }
+    @Published var defaultInputMode: InputControlMode { didSet { UserDefaults.standard.set(defaultInputMode.rawValue, forKey: Keys.inputMode) } }
+    @Published var naturalScrolling: Bool { didSet { UserDefaults.standard.set(naturalScrolling, forKey: Keys.naturalScroll) } }
+    @Published var trackpadSensitivity: Double { didSet { UserDefaults.standard.set(trackpadSensitivity, forKey: Keys.trackpadSens) } }
     /// Off, because a two-finger scroll easily counts as a pinch.
-    @Published public var pinchZoomEnabled: Bool { didSet { UserDefaults.standard.set(pinchZoomEnabled, forKey: Keys.pinchZoom) } }
-    @Published public var hapticsEnabled: Bool { didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) } }
-    @Published public var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
-    @Published public var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
+    @Published var pinchZoomEnabled: Bool { didSet { UserDefaults.standard.set(pinchZoomEnabled, forKey: Keys.pinchZoom) } }
+    @Published var hapticsEnabled: Bool { didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) } }
+    @Published var autoClipboardSync: Bool { didSet { UserDefaults.standard.set(autoClipboardSync, forKey: Keys.autoClipboard) } }
+    @Published var showMeasurementHUD: Bool { didSet { UserDefaults.standard.set(showMeasurementHUD, forKey: Keys.showHUD) } }
     @Published private var registeredKeyHostIDs: Set<UUID> = []
 
-    public let clientDeviceID: String
+    let clientDeviceID: String
 
     private enum Keys {
         static let hosts = "beamdesk.ipad.hosts.v2"
@@ -234,7 +234,7 @@ public final class ClientSettingsStore: ObservableObject {
         static let showHUD = "beamdesk.ipad.showMeasurementHUD"
     }
 
-    public init() {
+    init() {
         // Purge deprecated credential entries from older Keychain services on startup.
         KeychainStore.purgeLegacyCredentials()
 
@@ -263,7 +263,7 @@ public final class ClientSettingsStore: ObservableObject {
         self.registeredKeyHostIDs = Set(self.hosts.compactMap { KeychainStore.hasStoredDeviceKey(for: $0.id) ? $0.id : nil })
     }
 
-    public func upsertHost(_ host: SavedHost) {
+    func upsertHost(_ host: SavedHost) {
         if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
             hosts[idx] = host
         } else {
@@ -273,7 +273,7 @@ public final class ClientSettingsStore: ObservableObject {
 
     /// Saves host connection metadata from a temporary 2-minute QR payload and returns the ephemeral 256-bit QR key
     /// (which is used ONCE for pairing and then replaced by the persistent Keychain key issued after Mac approval).
-    public func upsertFromPairingPayload(_ payload: PairingPayload) -> (host: SavedHost, oneTimePairingKey: Data?) {
+    func upsertFromPairingPayload(_ payload: PairingPayload) -> (host: SavedHost, oneTimePairingKey: Data?) {
         let existing = hosts.first(where: { !$0.hostID.isEmpty && $0.hostID == payload.hostID })
         let host = SavedHost(
             id: existing?.id ?? UUID(),
@@ -289,23 +289,23 @@ public final class ClientSettingsStore: ObservableObject {
         return (host, payload.pairingKeyData)
     }
 
-    public func deleteHost(_ host: SavedHost) {
+    func deleteHost(_ host: SavedHost) {
         hosts.removeAll { $0.id == host.id }
         KeychainStore.deleteDeviceKey(for: host.id)
         registeredKeyHostIDs.remove(host.id)
     }
 
-    public func markDeviceKeyRegistered(for hostID: UUID) {
+    func markDeviceKeyRegistered(for hostID: UUID) {
         registeredKeyHostIDs.insert(hostID)
     }
 
-    public func markConnected(_ hostID: UUID) {
+    func markConnected(_ hostID: UUID) {
         if let idx = hosts.firstIndex(where: { $0.id == hostID }) {
             hosts[idx].lastConnectedAt = Date()
         }
     }
 
-    public func hasRegisteredKey(for hostID: UUID) -> Bool {
+    func hasRegisteredKey(for hostID: UUID) -> Bool {
         registeredKeyHostIDs.contains(hostID)
     }
 

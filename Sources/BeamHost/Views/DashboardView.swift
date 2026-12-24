@@ -1,11 +1,11 @@
 import SwiftUI
 import BeamCore
 
-public struct DashboardView: View {
+struct DashboardView: View {
     @ObservedObject var viewModel: HostViewModel
     @State private var copiedTag: String? = nil
 
-    public var body: some View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 heroHeader

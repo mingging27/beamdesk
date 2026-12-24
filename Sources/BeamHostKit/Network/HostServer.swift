@@ -683,7 +683,7 @@ public final class HostServer: @unchecked Sendable {
             sendControlMessage(.hostNotice(notice))
         }
         let retry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try? await Task.sleep(for: .seconds(delay))
             if !Task.isCancelled { self?.refreshCapture() }
         }
         stateLock.withLock {

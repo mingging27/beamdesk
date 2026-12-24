@@ -1,11 +1,11 @@
 import SwiftUI
 import AppKit
 
-public struct MenuBarStatusView: View {
+struct MenuBarStatusView: View {
     @ObservedObject var viewModel: HostViewModel
     let openMainWindow: () -> Void
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle()

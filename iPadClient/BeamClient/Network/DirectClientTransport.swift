@@ -3,7 +3,7 @@ import Network
 import BeamCore
 
 /// `Network.framework` sockets for the iPad: TCP for control, UDP for media. Never relays and never sends video over TCP.
-public final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
+final class DirectClientTransport: ClientTransportLayer, @unchecked Sendable {
     private let netQueue = DispatchQueue(label: "com.beamdesk.ipad.transport", qos: .userInteractive)
     private let lock = NSLock()
 
@@ -12,13 +12,13 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
     private var udpConn: NWConnection?
     private let deframer = TCPPacketDeframer()
 
-    public var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
-    public var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
-    public var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
+    var onEvent: (@Sendable (ClientLinkID, ClientTransportEvent) -> Void)?
+    var onUDPDatagram: (@Sendable (OuterPacket) -> Void)?
+    var onBytesTransferred: (@Sendable (_ rx: Int, _ tx: Int) -> Void)?
 
-    public init() {}
+    init() {}
 
-    public func connect(link: ClientLinkID, address: String, port: UInt16) {
+    func connect(link: ClientLinkID, address: String, port: UInt16) {
         disconnect()
         let options = NWProtocolTCP.Options()
         options.noDelay = true
@@ -52,7 +52,7 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
         conn.start(queue: netQueue)
     }
 
-    public func startUDP(address: String, port: UInt16) {
+    func startUDP(address: String, port: UInt16) {
         let conn = NWConnection(host: NWEndpoint.Host(address), port: NWEndpoint.Port(integerLiteral: port), using: .udp)
         let (link, previous) = lock.withLock { () -> (ClientLinkID, NWConnection?) in
             let previous = udpConn
@@ -69,17 +69,17 @@ public final class DirectClientTransport: ClientTransportLayer, @unchecked Senda
         receiveUDP(on: conn, link: link)
     }
 
-    public func disconnect() {
+    func disconnect() {
         lock.withLock { takeConnections() }.forEach { $0.cancel() }
     }
 
-    public func sendTCP(_ packet: OuterPacket) {
+    func sendTCP(_ packet: OuterPacket) {
         let framed = packet.encodeTCPFramed()
         onBytesTransferred?(0, framed.count)
         lock.withLock { tcpConn }?.send(content: framed, completion: .idempotent)
     }
 
-    public func sendUDP(_ packet: OuterPacket) {
+    func sendUDP(_ packet: OuterPacket) {
         let raw = packet.encode()
         onBytesTransferred?(0, raw.count)
         lock.withLock { udpConn }?.send(content: raw, completion: .idempotent)

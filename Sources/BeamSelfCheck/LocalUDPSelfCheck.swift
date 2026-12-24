@@ -20,13 +20,13 @@ import BeamHostKit
 ///    + 1s static pause verifying `inFlightCount == 0`.
 /// 4. Impaired 60s real UDP check: RTT 80ms, 1% packet loss, 8Mbps limit -> display FPS, max stall (<= 500ms), p95 latency.
 /// 5. Clean 60s real UDP check (2360x1534): continuous 60fps encode p50 <= 17ms, display FPS, max stall, p95 latency.
-public enum LocalUDPSelfCheck {
+enum LocalUDPSelfCheck {
     private static let widthA = 2360
     private static let heightA = 1534
     private static let widthB = 1920
     private static let heightB = 1248
 
-    public static func run(durationSeconds: Double = 60.0) -> Int32 {
+    static func run(durationSeconds: Double = 60.0) -> Int32 {
         setbuf(stdout, nil)
         setbuf(stderr, nil)
         print("============================================================")
