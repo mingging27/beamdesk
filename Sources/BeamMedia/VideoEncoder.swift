@@ -244,7 +244,7 @@ public final class VideoEncoder: @unchecked Sendable {
         isRecoveryKeyframe: Bool = false,
         rateBudget: EncodeRateBudget? = nil,
         pipelineGeneration: UInt64? = nil,
-        onEncoded: (@Sendable () -> Void)? = nil,
+        onEncoded: (@Sendable (_ bytes: Int) -> Void)? = nil,
         onDropped: EncodeDroppedHandler? = nil
     ) {
         let box = PixelBufferBox(pixelBuffer)
@@ -482,7 +482,7 @@ public final class VideoEncoder: @unchecked Sendable {
         ackedInputID: UInt32,
         capturedInputIDs: [UInt32],
         isRecoveryKeyframe: Bool,
-        onEncoded: (@Sendable () -> Void)?,
+        onEncoded: (@Sendable (_ bytes: Int) -> Void)?,
         onDropped: EncodeDroppedHandler?
     ) {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
@@ -565,7 +565,7 @@ public final class VideoEncoder: @unchecked Sendable {
             encodeTimeUs: encodeUs,
             payload: payload
         )
-        onEncoded?()
+        onEncoded?(payload.count)
         handler(frame, encodeMs, capturedInputIDs, isRecoveryKeyframe, pipelineGeneration)
     }
 

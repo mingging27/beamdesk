@@ -56,6 +56,11 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     private var pendingPass: (token: UInt64, generation: UInt64, claimedAt: TimeInterval)? = nil
     private let pendingPassTimeoutSeconds: TimeInterval = 1.0
 
+    /// A completely sharp screen of code takes about 60 KB, so a larger budget does not limit the encoder.
+    private static let largestLimitingBudgetBytes = 64_000
+    /// How many times more than asked the encoder emits under a tight budget: 2.1 measured at 3 Mbps, then learned.
+    private var overshoot = 2.1
+
     public var completedPassCount: Int {
         lock.withLock { completedPasses }
     }
@@ -182,7 +187,10 @@ public final class StaticScreenSharpener: @unchecked Sendable {
             pendingPass = (token: token, generation: gen, claimedAt: now)
 
             let safeBps = max(125_000.0, bandwidthBytesPerSec) // at least 1 Mbps floor
-            let frameCapBytes = max(4_000, Int(safeBps * maxFrameBandwidthSeconds))
+            let shareBytes = max(4_000, Int(safeBps * maxFrameBandwidthSeconds))
+            let frameCapBytes = shareBytes < Self.largestLimitingBudgetBytes
+                ? max(4_000, Int(Double(shareBytes) / overshoot))
+                : shareBytes
             let kbps = min(max(3_000, maxBitrateKbps), max(2_000, Int((Double(frameCapBytes) * 8.0) / passIntervalSeconds / 1_000.0)))
 
             return SharpenPass(
@@ -199,9 +207,14 @@ public final class StaticScreenSharpener: @unchecked Sendable {
     /// Records that `pass` was ACTUALLY encoded by VideoToolbox and advances `completedPasses`.
     public func markPassEncoded(
         _ pass: SharpenPass,
+        encodedBytes: Int? = nil,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         lock.withLock {
+            if let encodedBytes, pass.maxFrameBytes < Self.largestLimitingBudgetBytes {
+                let measured = Double(encodedBytes) / Double(pass.maxFrameBytes)
+                overshoot = max(1, min(4, (overshoot + measured) / 2))
+            }
             if pendingPass?.token == pass.token {
                 pendingPass = nil
             }

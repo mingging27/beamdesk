@@ -89,6 +89,44 @@ final class RemoteQualityTests: XCTestCase {
         XCTAssertEqual(patch.applied(to: StreamConfig()).remoteQuality, .high)
     }
 
+    // MARK: - Sharpening a still screen over a slow connection
+
+    /// Runs `cycles` rounds of scrolling and stopping against an encoder that emits `overshoot` times what it is asked for.
+    private func sharpenedFrameSizes(bandwidthBytesPerSec: Double, overshoot: Double, cycles: Int = 3) -> [Int] {
+        let sharpener = StaticScreenSharpener()
+        var sizes: [Int] = []
+        var now: TimeInterval = 0
+        for _ in 0..<cycles {
+            sharpener.onScreenChanged(now: now, dirtyAreaRatio: 1)
+            for _ in 0..<40 {
+                now += 0.05
+                guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: bandwidthBytesPerSec, inFlightCount: 0) else { continue }
+                // A completely sharp screen of code is about 60 KB, so more is never needed.
+                let size = min(60_000, Int(Double(pass.maxFrameBytes) * overshoot))
+                sharpener.markPassEncoded(pass, encodedBytes: size, now: now)
+                sizes.append(size)
+            }
+        }
+        return sizes
+    }
+
+    func testSharpeningKeepsToItsShareOfASlowConnection() throws {
+        for overshoot in [1.0, 2.1, 3.0] {
+            let sizes = sharpenedFrameSizes(bandwidthBytesPerSec: 375_000, overshoot: overshoot) // 3 Mbps
+            XCTAssertEqual(sizes.count, 9)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(sizes.dropFirst().max()), 49_000, "클릭한 결과가 선명화 프레임 뒤에서 0.13초 넘게 기다리면 안 됩니다. (×\(overshoot): \(sizes))")
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(sizes.last), 30_000, "맡은 몫은 다 써야 글자가 선명해집니다. (×\(overshoot): \(sizes))")
+        }
+    }
+
+    func testAFastConnectionIsSharpenedAsBefore() {
+        let sharpener = StaticScreenSharpener()
+        sharpener.onScreenChanged(now: 0, dirtyAreaRatio: 1)
+        let pass = sharpener.nextPassIfDue(now: 0.3, bandwidthBytesPerSec: 1_500_000, inFlightCount: 0)
+        XCTAssertEqual(pass?.maxFrameBytes, 150_000)
+        XCTAssertEqual(sharpenedFrameSizes(bandwidthBytesPerSec: 1_500_000, overshoot: 0.4).max(), 60_000)
+    }
+
     // MARK: - In the pipeline
 
     private func startedOutside() -> (HostStreamPipeline, () -> [CodingQualityDecision]) {

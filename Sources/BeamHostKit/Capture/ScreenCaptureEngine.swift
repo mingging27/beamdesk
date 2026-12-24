@@ -303,8 +303,8 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
                 isRecoveryKeyframe: false,
                 forceKeyframeOverride: false,
                 rateBudget: .sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes),
-                onEncoded: {
-                    sharpenerRef?.markPassEncoded(pass, now: ProcessInfo.processInfo.systemUptime)
+                onEncoded: { bytes in
+                    sharpenerRef?.markPassEncoded(pass, encodedBytes: bytes)
                 },
                 onNotEncoded: {
                     sharpenerRef?.cancelPendingPass(pass)
@@ -353,7 +353,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         isRecoveryKeyframe: Bool,
         forceKeyframeOverride: Bool,
         rateBudget: VideoEncoder.EncodeRateBudget? = nil,
-        onEncoded: (@Sendable () -> Void)? = nil,
+        onEncoded: (@Sendable (_ bytes: Int) -> Void)? = nil,
         onNotEncoded: (@Sendable () -> Void)? = nil
     ) -> Bool {
         switch source {
@@ -640,7 +640,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
         isRecoveryKeyframe: Bool,
         forceKeyframeOverride: Bool = false,
         rateBudget: VideoEncoder.EncodeRateBudget? = nil,
-        onEncoded: (@Sendable () -> Void)? = nil,
+        onEncoded: (@Sendable (_ bytes: Int) -> Void)? = nil,
         onNotEncoded: (@Sendable () -> Void)? = nil
     ) {
         let gen = activePipelineGeneration
@@ -660,7 +660,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
             isRecoveryKeyframe: isRecoveryKeyframe,
             rateBudget: rateBudget,
             pipelineGeneration: gen,
-            onEncoded: { [weak self] in
+            onEncoded: { [weak self] bytes in
                 if captureEpoch > 0 {
                     retryRef.onFrameEncoded(epoch: captureEpoch)
                     self?.videoQueue.async { [weak self] in
@@ -669,7 +669,7 @@ public final class ScreenCaptureEngine: NSObject, ScreenCapturing, SCStreamOutpu
                         }
                     }
                 }
-                onEncoded?()
+                onEncoded?(bytes)
             },
             onDropped: { [weak self] droppedIDs, dropGen in
                 onNotEncoded?()

@@ -42,6 +42,7 @@ public enum LocalUDPSelfCheck {
 
         if !runPeriodicKeyframeCheck(canvas: canvasA) { return 2 }
         if !runSharpeningRestoreCheck(canvas: canvasA) { return 3 }
+        reportSlowLinkSharpening(canvas: canvasA)
         if !runDynamicReconfigureAndRestartStressCheck(canvasA: canvasA, canvasB: canvasB) { return 4 }
 
         print("[Check 4] Starting \(String(format: "%.1f", durationSeconds))s IMPAIRED UDP check (RTT 80ms, 1% loss, 8 Mbps)...")
@@ -181,6 +182,50 @@ public enum LocalUDPSelfCheck {
             return false
         }
         return true
+    }
+
+    /// Prints how large the real encoder makes sharpening frames on a 3 Mbps connection. Not judged, because it depends
+    /// on the chip; about 49 KB (0.13 s) or less from the second frame on is what the sharpener aims for.
+    private static func reportSlowLinkSharpening(canvas: SyntheticCodeCanvas) {
+        final class Sizes: @unchecked Sendable {
+            let lock = NSLock()
+            var all: [Int] = []
+        }
+        let sizes = Sizes()
+        let encoder = VideoEncoder()
+        let sharpener = StaticScreenSharpener()
+        guard let buffer = canvas.makePixelBuffer(),
+              (try? encoder.configure(width: widthA, height: heightA, fps: 15, codec: .hevc, bitrateKbps: 3_000) { _, _, _, _, _ in }) != nil else {
+            print("[Check 2: Sharpening at 3 Mbps] 측정 못 함")
+            return
+        }
+        var now: TimeInterval = 0
+        for cycle in 0..<2 {
+            for step in 0..<15 {
+                now += 1.0 / 15
+                canvas.fillFrame(into: buffer, scrollY: ((cycle * 15 + step) * 24) % heightA)
+                encoder.encode(pixelBuffer: buffer, presentationTimeStamp: CMTime(seconds: now, preferredTimescale: 1_000_000))
+            }
+            encoder.flush()
+            sharpener.onScreenChanged(now: now, dirtyAreaRatio: 1)
+            for _ in 0..<3 {
+                now += 0.25
+                guard let pass = sharpener.nextPassIfDue(now: now, bandwidthBytesPerSec: 375_000, inFlightCount: 0) else { continue }
+                let passTime = now
+                encoder.encode(
+                    pixelBuffer: buffer,
+                    presentationTimeStamp: CMTime(seconds: now, preferredTimescale: 1_000_000),
+                    rateBudget: .sharpening(bitrateKbps: pass.targetBitrateKbps, maxFrameBytes: pass.maxFrameBytes),
+                    onEncoded: { bytes in
+                        sizes.lock.withLock { sizes.all.append(bytes) }
+                        sharpener.markPassEncoded(pass, encodedBytes: bytes, now: passTime)
+                    }
+                )
+                encoder.flush()
+            }
+        }
+        encoder.invalidate()
+        print("[Check 2: Sharpening at 3 Mbps] \(sizes.lock.withLock { sizes.all }) B (목표: 두 번째부터 49000 이하)")
     }
 
     // MARK: - Check 3: 200x Bitrate/FPS Changes + 20x Resolution Restarts + 1s Static Drain to inFlight == 0
