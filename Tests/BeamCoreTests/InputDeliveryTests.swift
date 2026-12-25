@@ -117,6 +117,43 @@ final class InputDeliveryTests: XCTestCase {
         await rig.wait("클립보드 뒤의 키", atMost: 1) { pressedKeys == [1, 2, 3] }
     }
 
+    /// Behind a phone with a weak signal a click once waited 14 s for all the movements and pings before it.
+    func testAClickDoesNotWaitBehindOldMovements() async {
+        rig.network.narrowUplink(toPacketsPerSecond: 40)
+        for step in UInt32(1)...240 {
+            rig.connection.send(TrackedInputPacket(event: .mouseMove(x: Float(step) / 240, y: 0.5, seq: step)))
+            await rig.pause(1.0 / 60)
+        }
+        rig.connection.send(TrackedInputPacket(event: .mouseDown(button: 0, x: 1, y: 0.5, clickCount: 1)))
+        let isPressed = { [rig] in rig!.input.events.contains { if case .mouseDown = $0 { return true } else { return false } } }
+        let took = await rig.wait("클릭", atMost: 12, until: isPressed)
+        XCTAssertLessThan(took, 0.8)
+
+        let beforeClick = rig.input.events.prefix { if case .mouseDown = $0 { return false } else { return true } }
+        XCTAssertEqual(beforeClick.last, .mouseMove(x: 1, y: 0.5, seq: 240), "클릭하기 전에 포인터가 손이 멈춘 곳까지 가 있어야 합니다.")
+    }
+
+    func testKeysDoNotWaitBehindTheirOwnCopies() async {
+        rig.network.narrowUplink(toPacketsPerSecond: 25)
+        await press(1...50, every: 0.08)
+        let took = await rig.wait("마지막 키", atMost: 12) { pressedKeys.count == 50 }
+        XCTAssertLessThan(took, 1.4)
+        XCTAssertEqual(pressedKeys, Array(1...50))
+    }
+
+    /// Over another network everything may take longer from the start, without anything waiting in line.
+    func testALongerWayIsNotMistakenForALine() async {
+        await press(1...1)
+        rig.network.setDelay(0.25)
+        rig.connection.networkChanged(LoopbackRig.hotspot)
+        await rig.waitForPicture("더 먼 길로 다시 접속")
+        await press(2...2)
+        await rig.pause(0.6)
+        let before = rig.viewer.pongs
+        await rig.pause(0.5)
+        XCTAssertGreaterThanOrEqual(rig.viewer.pongs - before, 14, "먼 길에서도 평소처럼 자주 보내야 합니다.")
+    }
+
     func testTheRadioIsKeptAwakeWhileTheIPadIsUsed() async {
         await press(1...1)
         let before = rig.viewer.pongs

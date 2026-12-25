@@ -20,12 +20,15 @@ final class TypingSimulation {
         /// The phone holds everything back for `stallLength`, then delivers it at once.
         var stallEvery: TimeInterval?
         var stallLength: TimeInterval = 0.4
+        /// For a while the phone gets less through to the Mac than usual. Whatever is more than that waits in a long line.
+        var narrowUplink: (kilobitsPerSecond: Double, during: ClosedRange<TimeInterval>)?
         /// A phone's radio dozes off when nothing passes for this long, and then listens only once per `wakeEvery`.
         var dozesAfter: TimeInterval?
         var wakeEvery: TimeInterval = 0.16
     }
 
-    enum Activity { case typing, scrolling }
+    /// Pointing is moving the mouse about and clicking.
+    enum Activity { case typing, scrolling, pointing }
 
     struct Result {
         /// From the key press until its effect was on the screen, in milliseconds.
@@ -68,6 +71,8 @@ final class TypingSimulation {
     private let keyframeRequests = KeyframeRequestScheduler(minIntervalSeconds: 0.25)
     private let decodeQueue = DecodeQueueGate<Int>()
     private let drawGate = CoalescingDrawGate<Int>()
+    private var backlog = UplinkBacklog()
+    private var heldMovement = HeldMovement()
 
     // MARK: - Models
 
@@ -150,6 +155,7 @@ final class TypingSimulation {
         switch activity {
         case .typing: type(from: 1)
         case .scrolling: scroll(from: 1)
+        case .pointing: point(from: 1)
         }
         while let next = events.first, next.at <= duration + 3 {
             events.removeFirst()
@@ -207,7 +213,10 @@ final class TypingSimulation {
             guard credit.bytes >= Double(bytes) else { return false }
             credit.bytes -= Double(bytes)
         }
-        busyUntil[lane] = max(busyUntil[lane], now) + Double(bytes) * 8 / (network.megabitsPerSecond * 1_000_000)
+        let startsAt = max(busyUntil[lane], now)
+        var bitsPerSecond = network.megabitsPerSecond * 1_000_000
+        if direction == .up, let narrow = network.narrowUplink, narrow.during.contains(startsAt) { bitsPerSecond = narrow.kilobitsPerSecond * 1_000 }
+        busyUntil[lane] = startsAt + Double(bytes) * 8 / bitsPerSecond
         let atRadio = busyUntil[lane] + network.oneWay * (direction == .down ? 0.6 : 0.1)
         guard random.nextUnitDouble() >= network.lossRate, !outages.contains(where: { $0.contains(atRadio) }) else { return false }
         at(atRadio) { [unowned self] in
@@ -282,6 +291,18 @@ final class TypingSimulation {
         }
     }
 
+    private func point(from start: TimeInterval) {
+        var time = start
+        while time < duration {
+            let click = time + random(0.4...1.2)
+            for movement in stride(from: time, to: click, by: 1.0 / 60) {
+                at(movement) { [unowned self] in self.moveMouse() }
+            }
+            at(click) { [unowned self] in self.press() }
+            time = click + random(0.1...0.6)
+        }
+    }
+
     /// The whole picture changes with every refresh. Counts how old each change is when it becomes visible.
     private func scroll(from start: TimeInterval) {
         for gesture in stride(from: start, to: duration, by: 2) {
@@ -310,19 +331,34 @@ final class TypingSimulation {
         after(0.07) { [unowned self] in self.sendInput {} }
     }
 
-    // MARK: - Clicks and keys, like `InputSender`
+    // MARK: - Clicks, keys and movements, like `InputSender` and `ClientConnection`
 
     private var effects: [() -> Void] = []
     private var sentInputs: [(input: TrackedInputPacket, at: TimeInterval)] = []
+    private var lastInputAt: TimeInterval = -10
+    private var lastPingAt: TimeInterval = -10
+    private var pause: TimeInterval { backlog.pause(at: now) }
     private var inputOrder = InputOrder()
 
     private func sendInput(_ effect: @escaping () -> Void) {
+        sendHeldMovement(evenIfEarly: true)
         let input = TrackedInputPacket(inputID: UInt32(effects.count), event: .keyDown(macKeyCode: 0))
         effects.append(effect)
         sentInputs.append((input, now))
+        lastInputAt = now
         let numbered = NumberedInputs(first: UInt32(sentInputs.count), inputs: [input])
         sendTCP(bytes: 100) { [unowned self] in self.received(numbered) }
-        repeatInputs()
+        if pause == 0 { repeatInputs() }
+    }
+
+    private func moveMouse() {
+        lastInputAt = now
+        _ = heldMovement.hold(.mouseMove(x: 0, y: 0, seq: 0))
+        sendHeldMovement()
+    }
+
+    private func sendHeldMovement(evenIfEarly: Bool = false) {
+        if heldMovement.take(at: now, pause: evenIfEarly ? 0 : pause) != nil { send(.up, bytes: 140) {} }
     }
 
     private func repeatInputs() {
@@ -337,18 +373,23 @@ final class TypingSimulation {
     }
 
     private func ping() {
-        let lastInputAt = sentInputs.last?.at ?? -10
         after(now - lastInputAt < 1.5 ? 0.025 : 0.1) { [unowned self] in self.ping() }
-        if now - lastInputAt < 0.1 { repeatInputs() }
+        sendHeldMovement()
+        if pause == 0, let last = sentInputs.last, now - last.at < 0.1 { repeatInputs() }
+        guard now - lastPingAt >= pause else { return }
+        lastPingAt = now
+        backlog.pingSent(at: now)
         let sentAt = now
         send(.up, bytes: 140) { [unowned self, lastRTT] in
             self.pingArrived(lastRTT: lastRTT)
-            self.send(.down, bytes: 150) { [unowned self] in self.pongArrived(sentAt: sentAt) }
+            let reachedMacAt = self.now
+            self.send(.down, bytes: 150) { [unowned self] in self.pongArrived(sentAt: sentAt, reachedMacAt: reachedMacAt) }
         }
     }
 
-    private func pongArrived(sentAt: TimeInterval) {
+    private func pongArrived(sentAt: TimeInterval, reachedMacAt: TimeInterval) {
         lastRTT = now - sentAt
+        backlog.pingAnswered(sentAt: sentAt, reachedMacAt: reachedMacAt, at: now)
         reassembler.roundTrip += (lastRTT - reassembler.roundTrip) / 8
         act(on: reassembler.somethingElseArrived(now: now))
     }

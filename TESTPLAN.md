@@ -163,6 +163,7 @@
 | S6-5 | 밖에서 화질이 15fps·3Mbps로 시작해 올라감 | **미확인** (자동 테스트 통과) | 핫스팟으로 접속해 1분 동안 HUD 관찰, 화질 선택(절약/표준/높음) 바꿔 보기 | 약 10초 뒤 표준 30fps·8Mbps까지 올라가고, 해상도는 집과 같음 | `RemoteQuality.swift`, `LinkSettling.swift`, `CodingQualityController.swift` |
 | S6-6 | 화면 캡처가 죽으면 스스로 다시 켜짐 | **미확인** (가짜 캡처 테스트 통과) | 접속 중 맥 화면을 잠갔다 풀거나 디스플레이를 끔 | 몇 초 안에 화면이 돌아오고, 못 돌아오면 iPad에 이유가 표시됨 | `HostServer.swift`(`retryCapture`), `ScreenCaptureEngine.swift` |
 | S6-7 | 손가락 위치 기준 스크롤과 관성 | **미확인** (계산은 자동 테스트 통과) | A2와 같음. 자연스러운 스크롤을 끄고도 확인 | 손가락 아래의 창이 움직이고, 느리게 움직여도 멈칫하지 않음 | `RemoteFingers.swift`, `RemoteMouse.swift`, `InputInjector.swift`, `Scrolling.swift` |
+| S6-8 | 신호가 약한 핫스팟에서도 클릭이 몇 초씩 밀리지 않음 | **미확인** (가짜 네트워크 테스트 통과) | 핫스팟으로 접속해 마우스를 계속 움직이며 클릭, 타자. 나중에 `.build/connection-log`에서 `roundTrip`이 1초를 넘은 구간을 찾음 | 왕복이 커진 구간에서도 `inputDelivery` 중앙값이 1초 아래. 이동은 잠시 띄엄띄엄해도 됨 | `UplinkBacklog.swift`, `InputSender.swift` |
 
 **S6-0 실측 (2026-12-24, MacBook Air, 코드로 가득 찬 화면에서 다른 파일로 전환).** dB는 글자 부분이 원본과 비슷한 정도로, 클수록 선명하다.
 

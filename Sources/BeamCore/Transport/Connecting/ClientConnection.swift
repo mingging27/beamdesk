@@ -28,6 +28,7 @@ public final class ClientConnection {
     private var probeNonce: UInt64 = 0
     private lazy var inputSender = InputSender(session: secureSession)
     private var lastInputAt: TimeInterval = -.infinity
+    private var lastPingAt: TimeInterval = -.infinity
     private var ticker: (timer: DispatchSourceTimer, interval: TimeInterval)?
     private nonisolated let pulse = LinkPulse()
 
@@ -98,8 +99,9 @@ public final class ClientConnection {
     }
 
     public func send(_ input: TrackedInputPacket) {
-        inputSender.send(input)
-        lastInputAt = ProcessInfo.processInfo.systemUptime
+        let now = ProcessInfo.processInfo.systemUptime
+        inputSender.send(input, at: now, pause: pulse.pause(at: now))
+        lastInputAt = now
         updateTicker()
     }
 
@@ -110,9 +112,7 @@ public final class ClientConnection {
 
     /// Returns the round trip in milliseconds.
     public nonisolated func linkPongReceived(_ pong: LinkPong, at now: TimeInterval) -> Double {
-        let rtt = max(0, now - Double(pong.echoedSentAtUs) / 1_000_000)
-        pulse.measured(rtt: rtt)
-        return rtt * 1_000
+        pulse.answered(pong, at: now) * 1_000
     }
 
     public nonisolated func udpProbeAnswered(nonce: UInt64) {
@@ -129,8 +129,10 @@ public final class ClientConnection {
             perform(action)
         }
         if case .tick = event, machine.status.isConnected {
-            inputSender.repeatLast()
-            sendLinkPing()
+            let now = ProcessInfo.processInfo.systemUptime
+            let pause = pulse.pause(at: now)
+            inputSender.tick(at: now, pause: pause)
+            if now - lastPingAt >= pause { sendLinkPing() }
         }
         updateTicker()
         if machine.status != status {
@@ -165,10 +167,10 @@ public final class ClientConnection {
     }
 
     private func sendLinkPing() {
-        let ping = LinkPing(
-            sentAtUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000),
-            lastRTTUs: UInt32(clamping: Int(pulse.lastRTT * 1_000_000))
-        )
+        let now = ProcessInfo.processInfo.systemUptime
+        let ping = LinkPing(sentAtUs: UInt64(now * 1_000_000), lastRTTUs: UInt32(clamping: Int(pulse.lastRTT * 1_000_000)))
+        lastPingAt = now
+        pulse.pingSent(at: now)
         secureSession.sendDatagram(ping.encodeInner())
     }
 
@@ -257,22 +259,35 @@ public final class ClientConnection {
     }
 }
 
-/// When the Mac was last heard and how long a round trip takes. Written on the UDP queue, read on the main one.
+/// When the Mac was last heard and how long the packets take. Used on the UDP queue and on the main one.
 private final class LinkPulse: @unchecked Sendable {
     private let lock = NSLock()
     private var _lastHeardAt: TimeInterval?
     private var _lastRTT: TimeInterval = 0
+    private var backlog = UplinkBacklog()
 
     var lastHeardAt: TimeInterval? { lock.withLock { _lastHeardAt } }
     var lastRTT: TimeInterval { lock.withLock { _lastRTT } }
 
     func heard(at now: TimeInterval) { lock.withLock { _lastHeardAt = now } }
-    func measured(rtt: TimeInterval) { lock.withLock { _lastRTT = rtt } }
+    func pingSent(at now: TimeInterval) { lock.withLock { backlog.pingSent(at: now) } }
+    func pause(at now: TimeInterval) -> TimeInterval { lock.withLock { backlog.pause(at: now) } }
+
+    /// Returns the round trip.
+    func answered(_ pong: LinkPong, at now: TimeInterval) -> TimeInterval {
+        let sentAt = Double(pong.echoedSentAtUs) / 1_000_000
+        return lock.withLock {
+            _lastRTT = max(0, now - sentAt)
+            backlog.pingAnswered(sentAt: sentAt, reachedMacAt: Double(pong.hostTimeUs) / 1_000_000, at: now)
+            return _lastRTT
+        }
+    }
 
     func reset() {
         lock.withLock {
             _lastHeardAt = nil
             _lastRTT = 0
+            backlog = UplinkBacklog()
         }
     }
 }

@@ -30,6 +30,13 @@ final class TypingDelayTests: XCTestCase {
         check(TypingSimulation(.scrolling, on: stalls, seconds: 40).run(), p95: 550, p99: 750)
     }
 
+    /// A phone with a weak signal passes on a third of what the iPad sends while it is used, and keeps the rest in line.
+    func testAWeakSignalDoesNotKeepInputsWaiting() {
+        let weak = TypingSimulation.Network(oneWay: 0.035, jitter: 0.012, lossRate: 0.002, narrowUplink: (40, 20...45))
+        check(TypingSimulation(.pointing, on: weak, seconds: 70).run(), p95: 700, p99: 1_000)
+        check(TypingSimulation(.typing, on: weak, seconds: 70).run(), p95: 900, p99: 1_500)
+    }
+
     /// The longer the way, the more frames are on it, and the more arrive at once after a stall.
     func testNothingIsThrownAwayAfterAStallOnALongWay() {
         let stalls = TypingSimulation.Network(oneWay: 0.06, stallEvery: 4, stallLength: 0.4)

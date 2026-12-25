@@ -6,6 +6,9 @@ import Foundation
 /// all arrive, in order and without delay. TCP alone is not enough for that: after a lost packet it holds back
 /// everything that follows, for 0.3 s and more on a phone hotspot. So they go over TCP, which makes sure that they
 /// arrive, and over UDP, where every packet also repeats the ones before.
+///
+/// While packets wait in line on the way to the Mac (`UplinkBacklog`), every packet makes the ones after it wait longer.
+/// Then clicks and keys go over TCP only, and movements become fewer.
 @MainActor
 final class InputSender {
     private struct Sent {
@@ -26,6 +29,7 @@ final class InputSender {
     /// The inputs with the numbers just before `nextNumber`, oldest first.
     private var recent: [Sent] = []
     private var isNextOnlyOverTCP = false
+    private var heldMovement = HeldMovement()
 
     init(session: ClientSecureSessionController) {
         self.session = session
@@ -36,6 +40,7 @@ final class InputSender {
         nextNumber = 1
         recent.removeAll()
         isNextOnlyOverTCP = false
+        heldMovement = HeldMovement()
         routes.reset()
     }
 
@@ -49,7 +54,30 @@ final class InputSender {
         isNextOnlyOverTCP = true
     }
 
-    func send(_ input: TrackedInputPacket, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    /// - Parameter pause: what `UplinkBacklog` asks for.
+    func send(_ input: TrackedInputPacket, at now: TimeInterval, pause: TimeInterval) {
+        guard input.event.isMovement else {
+            // A click must not overtake the movement to where it happens.
+            sendHeldMovement(at: now, pause: pause, evenIfEarly: true)
+            sendNow(input, at: now, pause: pause)
+            return
+        }
+        if let earlier = heldMovement.hold(input.event) { sendNow(TrackedInputPacket(event: earlier), at: now, pause: pause) }
+        sendHeldMovement(at: now, pause: pause)
+    }
+
+    /// Call every few hundredths of a second.
+    func tick(at now: TimeInterval, pause: TimeInterval) {
+        sendHeldMovement(at: now, pause: pause)
+        if pause == 0, let last = recent.last, now - last.at < Self.repeatLastFor { sendRecent(at: now) }
+    }
+
+    private func sendHeldMovement(at now: TimeInterval, pause: TimeInterval, evenIfEarly: Bool = false) {
+        guard let movement = heldMovement.take(at: now, pause: evenIfEarly ? 0 : pause) else { return }
+        sendNow(TrackedInputPacket(event: movement), at: now, pause: pause)
+    }
+
+    private func sendNow(_ input: TrackedInputPacket, at now: TimeInterval, pause: TimeInterval) {
         guard routes.route(for: input.event) == .numbered else {
             session.sendDatagram(input.encodeInner())
             return
@@ -63,13 +91,8 @@ final class InputSender {
             recent.removeAll()
         } else {
             recent.append(Sent(input: input, at: now))
-            sendRecent(at: now)
+            if pause == 0 { sendRecent(at: now) }
         }
-    }
-
-    /// Call every few hundredths of a second.
-    func repeatLast(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if let last = recent.last, now - last.at < Self.repeatLastFor { sendRecent(at: now) }
     }
 
     private func sendRecent(at now: TimeInterval) {

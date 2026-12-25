@@ -28,6 +28,8 @@ final class LoopbackNetwork: @unchecked Sendable {
     private var uplinkPacketsToLose = 0
     private var laneToTakeOneFrom: Lane?
     private var tcpHeldUntil: TimeInterval = 0
+    private var uplinkPacketsPerSecond: Double?
+    private var uplinkFreeAt: TimeInterval = 0
     private var reachable: [String: TransportPathKind] = [:]
     private var refusing: Set<String> = []
 
@@ -62,6 +64,9 @@ final class LoopbackNetwork: @unchecked Sendable {
 
     /// The Mac hears nothing from the iPad, but not the other way round.
     func setUplinkCut(_ cut: Bool) { lock.withLock { isUplinkCut = cut } }
+
+    /// Only so many packets a second get to the Mac. The others wait in one line, as behind a phone with a weak signal.
+    func narrowUplink(toPacketsPerSecond rate: Double?) { lock.withLock { uplinkPacketsPerSecond = rate } }
 
     /// The next UDP packets to the iPad disappear.
     func loseDownlink(packets: Int) { lock.withLock { downlinkPacketsToLose = packets } }
@@ -106,7 +111,12 @@ final class LoopbackNetwork: @unchecked Sendable {
                 laneToTakeOneFrom = nil
                 return
             }
-            lanes[lane.rawValue].append(InFlight(dueAt: Self.now + delay, deliver: deliver))
+            var leavesAt = Self.now
+            if let rate = uplinkPacketsPerSecond, lane == .tcpUp || lane == .udpUp {
+                uplinkFreeAt = max(uplinkFreeAt, leavesAt) + 1 / rate
+                leavesAt = uplinkFreeAt
+            }
+            lanes[lane.rawValue].append(InFlight(dueAt: leavesAt + delay, deliver: deliver))
         }
     }
 
