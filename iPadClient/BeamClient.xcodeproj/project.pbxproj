@@ -33,6 +33,7 @@
 		AA0000240000000000000001 /* ViewportTransformState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000001 /* ViewportTransformState.swift */; };
 		AA0000250000000000000001 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000240000000000000001 /* KeychainStore.swift */; };
 		AA0000260000000000000001 /* ClientSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000250000000000000001 /* ClientSettingsStore.swift */; };
+		AA0000270000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000260000000000000001 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +64,7 @@
 		BB0000230000000000000001 /* ViewportTransformState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewportTransformState.swift; sourceTree = "<group>"; };
 		BB0000240000000000000001 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		BB0000250000000000000001 /* ClientSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSettingsStore.swift; sourceTree = "<group>"; };
+		BB0000260000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -92,6 +94,7 @@
 			children = (
 				BB0000010000000000000001 /* BeamClientApp.swift */,
 				BB0000140000000000000001 /* Info.plist */,
+				BB0000260000000000000001 /* Assets.xcassets */,
 				EE0000030000000000000001 /* Models */,
 				EE0000040000000000000001 /* Media */,
 				EE0000050000000000000001 /* Network */,
@@ -235,6 +238,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000030000000000000001 /* Shaders.metal in Resources */,
+				AA0000270000000000000001 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,6 +335,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = BB0000200000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_DEBUG_DYLIB = NO;
@@ -357,6 +362,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = BB0000200000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_DEBUG_DYLIB = NO;
