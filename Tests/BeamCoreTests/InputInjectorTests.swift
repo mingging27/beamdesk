@@ -37,8 +37,15 @@ final class InputInjectorTests: XCTestCase {
     private final class Posted: @unchecked Sendable {
         private let lock = NSLock()
         private var _events: [Event] = []
+        private var _times: [TimeInterval] = []
         var events: [Event] { lock.withLock { _events } }
-        func add(_ event: CGEvent) { lock.withLock { _events.append(Event(event)) } }
+        var times: [TimeInterval] { lock.withLock { _times } }
+        func add(_ event: CGEvent) {
+            lock.withLock {
+                _events.append(Event(event))
+                _times.append(ProcessInfo.processInfo.systemUptime)
+            }
+        }
     }
 
     private let space = KeyCodeMap.macKeySpace, control: UInt16 = 0x3B, command: UInt16 = 0x37, r: UInt16 = 0x0F
@@ -89,6 +96,33 @@ final class InputInjectorTests: XCTestCase {
     }
 
     /// macOS 26 switches the input source back when the key and ⌃ are let go at the same moment.
+    /// It looks once per frame whether the button is down. A finger's tap brings both halves of a click at once, and so
+    /// does the end of a stall.
+    func testAGameSeesEveryClickThatArrivesAtOnce() {
+        let injector = makeInjector()
+        for _ in 1...3 {
+            injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+            injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+        }
+        XCTAssertEqual(finish(injector).map(\.mouse), [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
+        for (change, next) in zip(posted.times, posted.times.dropFirst()) {
+            XCTAssertGreaterThan(next - change, 1.0 / 60, "버튼이 눌리거나 떼진 채로 한 프레임은 있어야 합니다.")
+        }
+    }
+
+    func testAClickOfAHandIsNotSlowedDown() {
+        let injector = makeInjector()
+        let waited = (1...5).map { _ -> TimeInterval in
+            injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+            Thread.sleep(forTimeInterval: 0.05)
+            let releasedAt = ProcessInfo.processInfo.systemUptime
+            injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+            _ = finish(injector)
+            return posted.times.last! - releasedAt
+        }
+        XCTAssertLessThan(waited.min()!, 0.01)
+    }
+
     func testTheKeyAndTheModifierAreNotLetGoAtTheSameMoment() {
         let start = ProcessInfo.processInfo.systemUptime
         let injector = makeInjector()

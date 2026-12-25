@@ -38,6 +38,8 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private var heldInputs = PressedInputTracker()
     /// Of the latest click with each button. macOS expects the same number when the button comes up.
     private var clickCounts: [UInt8: Int64] = [:]
+    /// When each button last went down or came up.
+    private var buttonChangedAt: [UInt8: TimeInterval] = [:]
     private var keyRepeat = MacKeyRepeatController()
     private var repeatTimer: DispatchSourceTimer?
     private var displayBounds = CGDisplayBounds(CGMainDisplayID())
@@ -184,7 +186,17 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         return CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: button)
     }
 
+    /// A game looks once per frame whether a button is down. A press and its release arrive together after a stall or from
+    /// the tap of a finger, and it would never see such a click.
+    private func waitForOneFrame(sinceLastChangeOf button: UInt8) {
+        let earliest = (buttonChangedAt[button] ?? 0) + 0.02
+        let now = ProcessInfo.processInfo.systemUptime
+        if now < earliest { Thread.sleep(forTimeInterval: earliest - now) }
+        buttonChangedAt[button] = max(now, earliest)
+    }
+
     private func mouseDown(_ button: UInt8, at point: CGPoint, clickCount: Int64) {
+        waitForOneFrame(sinceLastChangeOf: button)
         heldInputs.recordMouseDown(button: button)
         clickCounts[button] = clickCount
         lastPointerPosition = point
@@ -199,6 +211,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     }
 
     private func mouseUp(_ button: UInt8, at point: CGPoint) {
+        waitForOneFrame(sinceLastChangeOf: button)
         heldInputs.recordMouseUp(button: button)
         lastPointerPosition = point
         postMouseUp(button, at: point)
