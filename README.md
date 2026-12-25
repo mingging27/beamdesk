@@ -52,7 +52,9 @@ BeamDesk-app/
 cd ~/.gemini/antigravity/scratch/BeamDesk-app && ./Scripts/install.sh
 ```
 
-두 앱을 빌드해서 맥 앱은 새 버전으로 다시 켜고, iPad에는 새 앱을 설치합니다. `./Scripts/install.sh ipad`는 iPad 앱만 다시 설치합니다. 설치할 때마다 무료 계정의 7일이 새로 채워지고, 언제까지 열리는지 끝에 나옵니다.
+두 앱을 빌드해서 맥 앱은 응용 프로그램 폴더에 넣고 다시 켜며, iPad에는 새 앱을 설치합니다. 평소에는 맥의 앱 검색에서 **BeamDesk Host**를 찾아 켜면 됩니다. `./Scripts/install.sh ipad`는 iPad 앱만 다시 설치합니다. 설치할 때마다 무료 계정의 7일이 새로 채워지고, 언제까지 열리는지 끝에 나옵니다.
+
+iPad용으로 빌드한 앱은 맥에서 열 수 없는데도 맥의 앱 검색에 나와서, 스크립트가 설치한 뒤에 지웁니다. Xcode에서 직접 `⌘R`로 설치하면 다시 나올 수 있습니다.
 
 이렇게 설치하면 맥 앱이 접속 상태를 5초마다 숫자로 `.build/connection-log`에 적습니다(지연, 왕복 시간, 잃어버린 조각 수, Tailscale 직접/중계 여부). 입력 내용, 화면, 주소는 적지 않습니다. 끄려면 `defaults delete com.beamdesk.machost connectionLogFolder`를 실행하고 맥 앱을 다시 켭니다.
 
@@ -68,11 +70,11 @@ cd ~/.gemini/antigravity/scratch/BeamDesk-app && ./Scripts/install.sh
 ### 빌드 및 실행
 ```bash
 cd ~/.gemini/antigravity/scratch/BeamDesk-app
-./Scripts/build_mac_app.sh
-open "dist/BeamDesk Host.app"
+./Scripts/install.sh mac
 ```
+- 빌드해서 `/Applications/BeamDesk Host.app`에 넣고 켭니다. 같은 앱이 `dist` 폴더에도 남지만, 두 개를 함께 켜지 않도록 응용 프로그램 폴더의 것만 씁니다.
 - 빌드 시 현재 Git 커밋 앞 7자리와 빌드 날짜가 앱 `Info.plist`에 자동 주입되어 맥 설정 화면과 iPad 설정·HUD에 표시됩니다.
-- 개발 중 서명 없이 번들만 확인할 때는 `./Scripts/build_mac_app.sh --skip-sign`을 사용할 수 있습니다.
+- 개발 중 서명 없이 번들만 확인할 때는 `./Scripts/build_mac_app.sh --skip-sign`을 사용할 수 있습니다(`dist` 폴더에만 만들어집니다).
 - 실행 후 상단 배너의 **[설정 열기]**에서 아래 두 권한을 허용합니다:
   1. **화면 기록 (Screen Recording)** — 화면 캡처에 필수
   2. **손쉬운 사용 (Accessibility)** — 마우스·키보드 원격 입력에 필수

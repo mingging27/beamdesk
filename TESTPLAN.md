@@ -67,7 +67,7 @@
 
 | ID | 항목 | 상태 | 방법 | 합격 기준 | 실패 시 의심할 단계 |
 |---|---|---|---|---|---|
-| S1-1 | Apple Development 서명 및 권한 유지 | **확인됨** (2026-12-24, `install.sh`로 새로 빌드한 `c1c7361`이 권한을 다시 묻지 않고 화면·입력 동작) | `dist/BeamDesk Host.app`을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
+| S1-1 | Apple Development 서명 및 권한 유지 | **확인됨** (2026-12-24, `install.sh`로 새로 빌드한 `c1c7361`이 권한을 다시 묻지 않고 화면·입력 동작) | 맥 앱을 실행해 화면 기록·손쉬운 사용 권한 부여 → 코드 수정 후 재빌드·재서명 → 앱 재실행 | 재빌드 후 macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한이 초기화되지 않고 유지됨 | 1단계 (`Scripts/build_mac_app.sh`) |
 | S1-2 | UDP 전용 스트리밍 및 UDP 차단 시 원인 표시 | **미확인** | ① 정상 집 Wi-Fi에서 접속해 UDP 확인 후 스트리밍 시작 확인 ② 호스트 UDP 포트(47920)를 임시 차단하거나 도달 불가 상태에서 접속 시도 | ① UDP 확인 완료 후에만 화면 표시 ② TCP 영상 폴백 없이 iPad 화면에 UDP 경로 실패 원인이 표시됨 | 1단계 (`TransportLayer.swift` `HostStreamGate`, `HostServer.swift`, `ClientConnection.swift`) |
 | S1-3 | 집 Wi-Fi 접속 허용 토글 및 타 Wi-Fi 이동 시 자동 꺼짐 | **미확인** | ① 맥 호스트에서 "집 Wi-Fi 접속"을 끄고 Wi-Fi 사설 IP로 접속 시도 → 거절 확인 ② 집 Wi-Fi 켠 상태에서 맥을 폰 핫스팟 등 다른 공유기로 전환 | ① 집 Wi-Fi IP 접속 거절(Tailscale만 허용) ② 다른 Wi-Fi(라우터/게이트웨이 변경) 감지 시 "집 Wi-Fi 접속" 토글이 자동으로 꺼짐 | 1단계 (`HostBindPolicy.swift`, `WiFiSignatureReader.swift`, `DirectHostTransport.swift`) |
 | S1-4 | 코딩 기본 화질 (iPad Air 4 맞춤 · 60fps · 12Mbps · 무음) | **미확인** | 기본 "코딩" 설정으로 연결해 HUD의 해상도·FPS·비트레이트 확인 및 VS Code 14px 코드·한글 주석 가독성 확인 | 맥 화면 비율 유지, 긴 변 ≤ 2360px(확대 없음), 최대 60fps, 상한 12Mbps, 오디오 꺼짐 | 1단계 (`StreamConfig.swift` `CodingResolutionCalculator`, `StreamLimits.swift`, `ScreenCaptureEngine.swift`) |
