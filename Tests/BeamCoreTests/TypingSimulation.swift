@@ -604,7 +604,7 @@ final class TypingSimulation {
     }
 
     private func clientMaintenance() {
-        if let ack = acks.latestAckForRetransmit() { send(ack) }
+        if let ack = acks.latestAckForRetransmit(at: now, pause: pause) { send(ack) }
         act(on: reassembler.poll(now: now))
         let isWaiting = reassembler.isAwaitingKeyframe || decodeQueue.isAwaitingKeyframe
         if keyframeRequests.pollRetry(isAwaitingKeyframe: isWaiting, isReceivingKeyframe: reassembler.isReceivingKeyframe, now: now) {
@@ -613,7 +613,7 @@ final class TypingSimulation {
     }
 
     private func acknowledge(_ frameID: UInt32, flags: FrameAckFlags = []) {
-        if let ack = acks.markProcessed(frameID: frameID, flags: flags) { send(ack) }
+        if let ack = acks.markProcessed(frameID: frameID, flags: flags, at: now) { send(ack) }
     }
 
     private func send(_ ack: FrameAckPacket) {

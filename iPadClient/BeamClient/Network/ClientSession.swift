@@ -460,6 +460,7 @@ final class ClientSession: ObservableObject {
             conn.heardFromMac(at: now)
             metrics.recordPacketArrival(at: now)
         }
+        receiver.uplinkPause = { conn.uplinkPause(at: $0) }
         receiver.onAudioFrame = { audioPkt in
             audio.enqueue(audioPkt)
         }

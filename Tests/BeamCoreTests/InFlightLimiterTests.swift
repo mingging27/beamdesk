@@ -232,4 +232,18 @@ final class InFlightLimiterTests: XCTestCase {
         XCTAssertEqual(hostFlow.inFlightCount, 0)
         XCTAssertEqual(hostFlow.linkEstimator.baseRTTMs(now: 1.160), 20.0, accuracy: 0.5)
     }
+
+    /// While packets wait in line on the way to the Mac, repeating one would only make the line longer.
+    func testARepeatedAckWaitsAsLongAsItIsAskedTo() {
+        let clientAck = ClientAckAccumulator()
+        XCTAssertNil(clientAck.latestAckForRetransmit(at: 1, pause: 0))
+        _ = clientAck.markProcessed(frameID: 1, at: 10)
+        XCTAssertNil(clientAck.latestAckForRetransmit(at: 10.2, pause: 0.3))
+        XCTAssertEqual(clientAck.latestAckForRetransmit(at: 10.3, pause: 0.3)?.latestProcessedFrameID, 1)
+        XCTAssertNil(clientAck.latestAckForRetransmit(at: 10.5, pause: 0.3), "되풀이한 것끼리도 그만큼 떨어져야 합니다.")
+        XCTAssertNotNil(clientAck.latestAckForRetransmit(at: 10.5, pause: 0))
+
+        XCTAssertEqual(clientAck.markProcessed(frameID: 2, at: 10.51)?.latestProcessedFrameID, 2, "새 회신은 기다리지 않습니다.")
+        XCTAssertNil(clientAck.latestAckForRetransmit(at: 10.7, pause: 0.3))
+    }
 }

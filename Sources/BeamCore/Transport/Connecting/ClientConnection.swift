@@ -115,6 +115,11 @@ public final class ClientConnection {
         pulse.answered(pong, at: now) * 1_000
     }
 
+    /// How long to wait before repeating something. 0 unless packets wait in line on the way to the Mac.
+    public nonisolated func uplinkPause(at now: TimeInterval) -> TimeInterval {
+        pulse.pause(at: now)
+    }
+
     public nonisolated func udpProbeAnswered(nonce: UInt64) {
         onMainQueue { [weak self] in
             guard let self, nonce == self.probeNonce else { return }

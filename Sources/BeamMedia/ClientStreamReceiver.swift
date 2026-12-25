@@ -22,6 +22,8 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     public var onUDPPathAck: (@Sendable (UInt64) -> Void)?
     public var onLinkPong: (@Sendable (LinkPong, TimeInterval) -> Void)?
     public var onPacketArrival: (@Sendable (TimeInterval) -> Void)?
+    /// How long to wait before repeating something because packets wait in line on the way to the Mac (`UplinkBacklog`).
+    public var uplinkPause: (@Sendable (TimeInterval) -> TimeInterval)?
 
     public init(keyframeMinIntervalSeconds: TimeInterval = 0.25) {
         self.keyframeScheduler = KeyframeRequestScheduler(minIntervalSeconds: keyframeMinIntervalSeconds)
@@ -113,7 +115,7 @@ public final class ClientStreamReceiver: @unchecked Sendable {
     /// keyframe requests.
     public func pollPeriodicMaintenance(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         // Re-send latest cumulative UDP ACK so a single lost ACK never triggers a 1s host stall
-        if let ack = ackAccumulator.latestAckForRetransmit() { send(ack.encodeInner()) }
+        if let ack = ackAccumulator.latestAckForRetransmit(at: now, pause: uplinkPause?(now) ?? 0) { send(ack.encodeInner()) }
 
         act(on: lock.withLock { reassembler.poll(now: now) }, now: now)
 

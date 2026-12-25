@@ -32,9 +32,14 @@ final class TypingDelayTests: XCTestCase {
 
     /// A phone with a weak signal passes on a third of what the iPad sends while it is used, and keeps the rest in line.
     func testAWeakSignalDoesNotKeepInputsWaiting() {
-        let weak = TypingSimulation.Network(oneWay: 0.035, jitter: 0.012, lossRate: 0.002, narrowUplink: (40, 20...45))
+        var weak = TypingSimulation.Network(oneWay: 0.035, jitter: 0.012, lossRate: 0.002)
+        weak.narrowUplink = (40, 20...45)
         check(TypingSimulation(.pointing, on: weak, seconds: 70).run(), p95: 700, p99: 1_000)
         check(TypingSimulation(.typing, on: weak, seconds: 70).run(), p95: 900, p99: 1_500)
+        // Now even the acknowledgements that are only repeated in case one got lost take up a third of it.
+        weak.narrowUplink = (25, 20...45)
+        check(TypingSimulation(.pointing, on: weak, seconds: 70).run(), p95: 900, p99: 1_800)
+        check(TypingSimulation(.typing, on: weak, seconds: 70).run(), p95: 1_800, p99: 3_000)
     }
 
     /// The longer the way, the more frames are on it, and the more arrive at once after a stall.
