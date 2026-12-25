@@ -2,11 +2,13 @@
 # 맥 앱과 iPad 앱을 새로 빌드해서 설치한다. iPad는 케이블로 연결하거나 같은 Wi-Fi에 두고 잠금을 풀어 둔다.
 # 사용법: ./Scripts/install.sh         (둘 다)
 #         ./Scripts/install.sh mac     (맥 앱만)
-#         ./Scripts/install.sh ipad    (iPad 앱만. 무료 계정으로 설치한 앱의 7일을 다시 채울 때)
+#         ./Scripts/install.sh ipad    (iPad 앱만. 무료 계정으로 설치한 앱의 7일을 새로 채울 때)
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 LOGS=".build/install"
+IPAD_APP=".build/ipad-derived/Build/Products/Release-iphoneos/BeamDesk.app"
+PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$LOGS"
 
 # 한 단계를 돌리고, 실패하면 기록의 끝부분을 보여 주고 멈춘다.
@@ -67,20 +69,54 @@ find_ipad() {
     echo "$not_reachable"
 }
 
+# iPad 앱의 프로필(설치 허가 파일)을 다른 폴더로 옮긴다. 다른 앱의 것은 건드리지 않는다.
+move_profiles() {
+    local profile
+    mkdir -p "$2"
+    for profile in "$1"/*.mobileprovision; do
+        LC_ALL=C grep -qaF ".com.beamdesk.ipadclient<" "$profile" 2> /dev/null && mv "$profile" "$2/"
+    done
+}
+
+xcodebuild_ipad() {
+    xcodebuild -project iPadClient/BeamClient.xcodeproj -scheme BeamClient \
+        -destination "id=$1" -derivedDataPath .build/ipad-derived -allowProvisioningUpdates build
+}
+
+# 무료 계정으로 설치한 앱은 프로필을 만든 지 7일이 지나면 열리지 않는데, Xcode는 유효한 프로필이 남아 있으면 새로 받지 않는다.
+# 그래서 치워 두고 빌드한다. 새로 받지 못하면(인터넷이 안 될 때 등) 되돌려 놓고 그것으로 빌드한다.
+build_ipad() {
+    local old="$LOGS/old-profiles"
+    move_profiles "$PROFILES" "$old"
+    if xcodebuild_ipad "$1"; then
+        rm -rf "$old"
+    else
+        move_profiles "$old" "$PROFILES"
+        xcodebuild_ipad "$1"
+    fi
+}
+
+# 방금 빌드한 iPad 앱이 언제까지 열리는지
+ipad_expiry() {
+    local utc
+    utc="$(security cms -D -i "$IPAD_APP/embedded.mobileprovision" | plutil -extract ExpirationDate raw -o - -)"
+    date -r "$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$utc" +%s)" '+%-m월 %-d일 %H시 %M분'
+}
+
 install_ipad() {
-    local udid
+    local udid expiry
     udid="$(find_ipad)"
     if [ -z "$udid" ]; then
         echo "iPad를 찾지 못했어요. 케이블로 연결하고 잠금을 푼 뒤 다시 해 주세요."
         exit 1
     fi
-    run "iPad 앱 빌드" ipad xcodebuild \
-        -project iPadClient/BeamClient.xcodeproj -scheme BeamClient \
-        -destination "id=$udid" -derivedDataPath .build/ipad-derived \
-        -allowProvisioningUpdates build
-    run "iPad에 설치" ipad-install xcrun devicectl device install app \
-        --device "$udid" .build/ipad-derived/Build/Products/Release-iphoneos/BeamDesk.app
+    run "iPad 앱 빌드" ipad build_ipad "$udid"
+    run "iPad에 설치" ipad-install xcrun devicectl device install app --device "$udid" "$IPAD_APP"
     echo "iPad 홈 화면의 BeamDesk 아이콘을 눌러 켜 주세요."
+    expiry="$(ipad_expiry 2> /dev/null)"
+    if [ -n "$expiry" ]; then
+        echo "iPad 앱은 ${expiry}까지 열려요. 그 전에 ./Scripts/install.sh ipad를 돌리면 다시 늘어나요."
+    fi
 }
 
 case "${1:-all}" in
