@@ -47,10 +47,17 @@ run_step() {
 
 run_step "테스트" test swift test
 run_step "맥 앱 빌드" mac swift build
+mkdir -p .build/ipad-derived
+touch .build/ipad-derived/.metadata_never_index
 run_step "iPad 앱 빌드" ipad xcodebuild \
     -project iPadClient/BeamClient.xcodeproj -scheme BeamClient \
     -destination 'generic/platform=iOS' -derivedDataPath .build/ipad-derived \
     CODE_SIGNING_ALLOWED=NO build
+for app in .build/ipad-derived/Build/Products/*-iphoneos/BeamDesk.app; do
+    [ -d "$app" ] || continue
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" > /dev/null 2>&1 || true
+    rm -rf "$app"
+done
 
 if [ "${1:-}" = "--full" ]; then
     run_step "자체 점검 (약 4분)" selfcheck swift run -c release BeamSelfCheck --duration 60

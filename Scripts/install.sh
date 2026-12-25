@@ -7,9 +7,24 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 LOGS=".build/install"
+MAC_APP_SRC="dist/BeamDesk Host.app"
+MAC_APP_DST="/Applications/BeamDesk Host.app"
 IPAD_APP=".build/ipad-derived/Build/Products/Release-iphoneos/BeamDesk.app"
 PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 mkdir -p "$LOGS"
+
+# macOS 앱 검색(Spotlight/LaunchServices)에 지원되지 않는 iOS 빌드 산출물이 🚫 아이콘으로 뜨지 않게 정리한다.
+cleanup_ios_app_bundles() {
+    local app
+    mkdir -p .build/ipad-derived
+    touch .build/ipad-derived/.metadata_never_index
+    for app in .build/ipad-derived/Build/Products/*-iphoneos/BeamDesk.app; do
+        [ -d "$app" ] || continue
+        "$LSREGISTER" -u "$app" > /dev/null 2>&1 || true
+        rm -rf "$app"
+    done
+}
 
 # 한 단계를 돌리고, 실패하면 기록의 끝부분을 보여 주고 멈춘다.
 run() {
@@ -37,17 +52,23 @@ install_mac() {
         done
         pkill -9 -x BeamHost
     fi
+    # 응용 프로그램 폴더에 설치해 Spotlight·앱 검색에서 바로 실행할 수 있게 한다.
+    rm -rf "$MAC_APP_DST"
+    ditto "$MAC_APP_SRC" "$MAC_APP_DST"
+    "$LSREGISTER" -u "$PWD/$MAC_APP_SRC" > /dev/null 2>&1 || true
+    "$LSREGISTER" -f "$MAC_APP_DST" > /dev/null 2>&1 || true
+    mdimport "$MAC_APP_DST" > /dev/null 2>&1 || true
     # 연결이 얼마나 빠르고 고른지 숫자만 적어 둔다(입력 내용, 화면, 주소는 없음). 느릴 때 원인을 찾는 데 쓴다.
     defaults write com.beamdesk.machost connectionLogFolder "$PWD/.build/connection-log"
     # 앱을 막 끈 뒤에는 macOS가 아직 켜져 있다고 여겨서 열지 못할 때가 있다(-600). 그래서 몇 번 더 해 본다.
     for _ in $(seq 20); do
-        if open "dist/BeamDesk Host.app" 2> /dev/null; then
-            echo "맥 앱을 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
+        if open "$MAC_APP_DST" 2> /dev/null; then
+            echo "맥 앱을 /Applications에 설치하고 새 버전으로 켰어요. 창에서 [호스트 시작]이 보이면 눌러 주세요."
             return
         fi
         sleep 0.5
     done
-    echo "맥 앱은 빌드했는데 켜지 못했어요. Finder에서 dist 폴더의 BeamDesk Host를 두 번 눌러 켜 주세요."
+    echo "맥 앱은 /Applications에 설치했는데 켜지 못했어요. 응용 프로그램 폴더의 BeamDesk Host를 두 번 눌러 켜 주세요."
 }
 
 # Xcode와 짝지어진 iPad의 UDID를 하나 고른다. 지금 닿는 기기가 먼저다.
@@ -110,10 +131,15 @@ install_ipad() {
         echo "iPad를 찾지 못했어요. 케이블로 연결하고 잠금을 푼 뒤 다시 해 주세요."
         exit 1
     fi
+    mkdir -p .build/ipad-derived
+    touch .build/ipad-derived/.metadata_never_index
+    trap cleanup_ios_app_bundles EXIT
     run "iPad 앱 빌드" ipad build_ipad "$udid"
     run "iPad에 설치" ipad-install xcrun devicectl device install app --device "$udid" "$IPAD_APP"
     echo "iPad 홈 화면의 BeamDesk 아이콘을 눌러 켜 주세요."
     expiry="$(ipad_expiry 2> /dev/null)"
+    cleanup_ios_app_bundles
+    trap - EXIT
     if [ -n "$expiry" ]; then
         echo "iPad 앱은 ${expiry}까지 열려요. 그 전에 ./Scripts/install.sh ipad를 돌리면 다시 늘어나요."
     fi
