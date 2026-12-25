@@ -48,11 +48,44 @@ final class InputInjectorTests: XCTestCase {
         }
     }
 
+    /// One window in front of the desktop.
+    private final class Windows: WindowLookup, @unchecked Sendable {
+        private static let desktop = 1, dialog = 2
+        private let lock = NSLock()
+        private var _isDialogOpen = true
+
+        func closeDialog() { lock.withLock { _isDialogOpen = false } }
+        private var isDialogOpen: Bool { lock.withLock { _isDialogOpen } }
+
+        /// As on the Mac, the answer comes from another thread a moment later.
+        func findWindow(at place: CGPoint, _ answer: @escaping @Sendable (Int) -> Void) {
+            let window = isDialogOpen ? Self.dialog : Self.desktop
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.002) { answer(window) }
+        }
+        func isWindow(_ number: Int, at place: CGPoint) -> Bool { number == Self.desktop || isDialogOpen }
+    }
+
     private let space = KeyCodeMap.macKeySpace, control: UInt16 = 0x3B, command: UInt16 = 0x37, r: UInt16 = 0x0F
     private let posted = Posted()
+    private let windows = Windows()
 
     private func makeInjector(settings: [String: Any] = [:]) -> InputInjector {
-        InputInjector(hotKeySettings: { settings }, post: { [posted] in posted.add($0) })
+        InputInjector(hotKeySettings: { settings }, windows: windows, post: { [posted] in posted.add($0) })
+    }
+
+    private func click(_ injector: InputInjector) {
+        injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+        injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+    }
+
+    /// Returns the mouse events so far, once the injector has done everything it was told.
+    private func mouseEvents(_ injector: InputInjector) -> [CGEventType] {
+        let before = posted.events.filter { $0.key == r }.count
+        injector.handle(.keyDown(macKeyCode: r))
+        injector.handle(.keyUp(macKeyCode: r))
+        let limit = ProcessInfo.processInfo.systemUptime + 2
+        while posted.events.filter({ $0.key == r }).count < before + 2, ProcessInfo.processInfo.systemUptime < limit { Thread.sleep(forTimeInterval: 0.002) }
+        return posted.events.compactMap(\.mouse)
     }
 
     /// Returns once everything the injector was told before has been done.
@@ -121,6 +154,62 @@ final class InputInjectorTests: XCTestCase {
             return posted.times.last! - releasedAt
         }
         XCTAssertLessThan(waited.min()!, 0.01)
+    }
+
+    /// The iPad still shows the window, so the person clicks again.
+    func testAnotherClickOnAClosedWindowDoesNotReachWhatIsBehindIt() {
+        let injector = makeInjector()
+        click(injector)
+        XCTAssertEqual(mouseEvents(injector), [.leftMouseDown, .leftMouseUp])
+        windows.closeDialog()
+        injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+        injector.handle(.mouseMove(x: 0.5, y: 0.5, seq: 1))
+        injector.handle(.mouseUp(button: 0, x: 0.5, y: 0.5))
+        XCTAssertEqual(mouseEvents(injector), [.leftMouseDown, .leftMouseUp, .mouseMoved], "누름을 무시했으면 끌기도 뗌도 없어야 합니다.")
+
+        Thread.sleep(forTimeInterval: 0.35)
+        click(injector)
+        XCTAssertEqual(mouseEvents(injector).suffix(2), [.leftMouseDown, .leftMouseUp], "창이 닫힌 것을 본 뒤의 클릭은 들어가야 합니다.")
+    }
+
+    /// After a stall both clicks arrive at once, and the app needs a moment to close its window after the first one.
+    func testTheSecondOfTwoClicksThatArriveAtOnceIsIgnoredToo() {
+        let injector = InputInjector(hotKeySettings: { [:] }, windows: windows, post: { [posted, windows] event in
+            posted.add(event)
+            if event.type == .leftMouseUp { DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { windows.closeDialog() } }
+        })
+        click(injector)
+        click(injector)
+        XCTAssertEqual(mouseEvents(injector), [.leftMouseDown, .leftMouseUp])
+    }
+
+    /// The connection broke off between the press and the release.
+    func testNoButtonStaysDownAfterAnIgnoredPress() {
+        let injector = makeInjector()
+        click(injector)
+        _ = mouseEvents(injector)
+        windows.closeDialog()
+        injector.handle(.mouseDown(button: 0, x: 0.5, y: 0.5, clickCount: 1))
+        _ = finish(injector)
+        click(injector)
+        XCTAssertEqual(mouseEvents(injector), [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
+    }
+
+    func testALongWayGivesThePersonMoreTimeToSeeTheClosedWindow() {
+        let injector = makeInjector()
+        injector.roundTripMeasured(0.6)
+        click(injector)
+        _ = mouseEvents(injector)
+        windows.closeDialog()
+        Thread.sleep(forTimeInterval: 0.45)
+        click(injector)
+        XCTAssertEqual(mouseEvents(injector), [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testClicksInAWindowThatStaysAllCount() {
+        let injector = makeInjector()
+        for _ in 1...10 { click(injector) }
+        XCTAssertEqual(mouseEvents(injector).count, 20)
     }
 
     func testTheKeyAndTheModifierAreNotLetGoAtTheSameMoment() {

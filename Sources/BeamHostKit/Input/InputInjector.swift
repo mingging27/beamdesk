@@ -10,6 +10,8 @@ public protocol RemoteInputInjecting: AnyObject, Sendable {
 
     func updateDisplay(displayID: UInt32)
     func handle(_ event: InputEvent)
+    /// What a packet to the Mac and its answer take right now.
+    func roundTripMeasured(_ roundTrip: TimeInterval)
     /// Inserts `text` in one piece at the cursor and then presses Return if asked to. Returns what went wrong, or `nil`.
     /// A repeated `id` is the same request again, whose answer got lost.
     @MainActor
@@ -28,6 +30,7 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.beamdesk.host.input", qos: .userInteractive)
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private let hotKeySettings: () -> [String: Any]
+    private let windows: any WindowLookup
     private let post: (CGEvent) -> Void
     @MainActor private lazy var textPaster = TextPaster(pasteboard: SystemPasteboard()) { [weak self] macKeyCode, modifiers in
         guard let self else { return }
@@ -40,6 +43,10 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     private var clickCounts: [UInt8: Int64] = [:]
     /// When each button last went down or came up.
     private var buttonChangedAt: [UInt8: TimeInterval] = [:]
+    private let closedWindowFilter = ClosedWindowFilter()
+    /// Held on the iPad, but not on the Mac.
+    private var ignoredButtons: Set<UInt8> = []
+    private var roundTrip: TimeInterval = 0
     private var keyRepeat = MacKeyRepeatController()
     private var repeatTimer: DispatchSourceTimer?
     private var displayBounds = CGDisplayBounds(CGMainDisplayID())
@@ -52,12 +59,14 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
     public convenience init() {
         self.init(
             hotKeySettings: { UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:] },
+            windows: SystemWindows(),
             post: { $0.post(tap: .cghidEventTap) }
         )
     }
 
-    init(hotKeySettings: @escaping () -> [String: Any], post: @escaping (CGEvent) -> Void) {
+    init(hotKeySettings: @escaping () -> [String: Any], windows: any WindowLookup, post: @escaping (CGEvent) -> Void) {
         self.hotKeySettings = hotKeySettings
+        self.windows = windows
         self.post = post
     }
 
@@ -76,6 +85,10 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         queue.async { self.inject(event) }
     }
 
+    public func roundTripMeasured(_ roundTrip: TimeInterval) {
+        queue.async { self.roundTrip = roundTrip }
+    }
+
     @MainActor
     public func paste(id: UUID, text: String, pressReturn: Bool) async -> String? {
         guard AXIsProcessTrusted() else { return "맥에서 BeamDesk의 '손쉬운 사용' 권한이 꺼져 있어 글을 넣을 수 없습니다." }
@@ -91,6 +104,8 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         stopRepeatTimer()
         stopMomentum()
         lastMouseSeq = 0
+        closedWindowFilter.reset()
+        ignoredButtons.removeAll()
 
         _ = keyRepeat.releaseAll()
         for event in heldInputs.drainReleaseEvents() {
@@ -197,6 +212,14 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
 
     private func mouseDown(_ button: UInt8, at point: CGPoint, clickCount: Int64) {
         waitForOneFrame(sinceLastChangeOf: button)
+        // Only now, because the window may close while this waits.
+        let isForClosedWindow = closedWindowFilter.ignores(button, at: point, at: ProcessInfo.processInfo.systemUptime, roundTrip: roundTrip) {
+            windows.isWindow($0, at: point)
+        }
+        guard !isForClosedWindow else {
+            ignoredButtons.insert(button)
+            return
+        }
         heldInputs.recordMouseDown(button: button)
         clickCounts[button] = clickCount
         lastPointerPosition = point
@@ -208,13 +231,18 @@ public final class InputInjector: RemoteInputInjecting, @unchecked Sendable {
         let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton)
         event?.setIntegerValueField(.mouseEventClickState, value: clickCount)
         postPointerEvent(event)
+
+        let click = closedWindowFilter.pressed(button, at: point)
+        windows.findWindow(at: point) { [closedWindowFilter] in closedWindowFilter.click(click, wentTo: $0) }
     }
 
     private func mouseUp(_ button: UInt8, at point: CGPoint) {
+        guard ignoredButtons.remove(button) == nil else { return }
         waitForOneFrame(sinceLastChangeOf: button)
         heldInputs.recordMouseUp(button: button)
         lastPointerPosition = point
         postMouseUp(button, at: point)
+        closedWindowFilter.released(button, at: point, at: ProcessInfo.processInfo.systemUptime)
     }
 
     private func postMouseUp(_ button: UInt8, at point: CGPoint) {

@@ -418,6 +418,7 @@ public final class HostServer: @unchecked Sendable {
         case .linkPing:
             guard let ping = LinkPing(body: body) else { return }
             mediaPipeline.linkPingArrived(ping)
+            inputInjector.roundTripMeasured(Double(ping.lastRTTUs) / 1_000_000)
             let pong = LinkPong(
                 echoedSentAtUs: ping.sentAtUs,
                 hostTimeUs: DispatchTime.now().uptimeNanoseconds / 1_000,

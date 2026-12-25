@@ -169,6 +169,13 @@ final class InputDeliveryTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rig.viewer.pongs - before, 14, "먼 길에서도 평소처럼 자주 보내야 합니다.")
     }
 
+    func testTheMacKnowsHowLongTheWayIs() async {
+        await press(1...1)
+        await rig.pause(0.3)
+        XCTAssertGreaterThan(rig.input.roundTrip, 0.04)
+        XCTAssertLessThan(rig.input.roundTrip, 0.5)
+    }
+
     func testTheRadioIsKeptAwakeWhileTheIPadIsUsed() async {
         await press(1...1)
         let before = rig.viewer.pongs

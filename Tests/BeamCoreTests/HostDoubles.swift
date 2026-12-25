@@ -194,7 +194,9 @@ final class FakeInput: RemoteInputInjecting, @unchecked Sendable {
     private var _isMouseDown = false
     private var _pastes: [Paste] = []
     private var pasteFailure: String?
+    private var _roundTrip: TimeInterval = 0
 
+    var roundTrip: TimeInterval { lock.withLock { _roundTrip } }
     var events: [InputEvent] { lock.withLock { _events } }
     var isMouseDown: Bool { lock.withLock { _isMouseDown } }
     var pastes: [Paste] { lock.withLock { _pastes } }
@@ -210,6 +212,8 @@ final class FakeInput: RemoteInputInjecting, @unchecked Sendable {
 
     func updateDisplay(displayID: UInt32) {}
 
+    func roundTripMeasured(_ roundTrip: TimeInterval) { lock.withLock { _roundTrip = roundTrip } }
+
     func handle(_ event: InputEvent) {
         lock.withLock {
             _events.append(event)
@@ -222,6 +226,12 @@ final class FakeInput: RemoteInputInjecting, @unchecked Sendable {
     }
 
     func releaseAllAndReset() { lock.withLock { _isMouseDown = false } }
+}
+
+/// Every window is gone after one click.
+struct ClosingWindows: WindowLookup {
+    func findWindow(at place: CGPoint, _ answer: @escaping @Sendable (Int) -> Void) { answer(1) }
+    func isWindow(_ number: Int, at place: CGPoint) -> Bool { false }
 }
 
 final class RecordingHostDelegate: HostServerDelegate, @unchecked Sendable {

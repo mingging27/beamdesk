@@ -151,7 +151,7 @@ final class GarbageTests: XCTestCase {
     }
 
     func testDamagedInputNeverStopsWhatMovesThePointerAndTypes() {
-        let injector = InputInjector(hotKeySettings: { [:] }, post: { _ in })
+        let injector = InputInjector(hotKeySettings: { [:] }, windows: ClosingWindows(), post: { _ in })
         // A shortcut takes its time, and has no numbers in it.
         let some = inputs.filter { if case .systemShortcut = $0 { false } else { true } }
         for round in 0..<5_000 {
