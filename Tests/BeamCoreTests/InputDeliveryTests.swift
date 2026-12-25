@@ -133,6 +133,21 @@ final class InputDeliveryTests: XCTestCase {
         XCTAssertEqual(beforeClick.last, .mouseMove(x: 1, y: 0.5, seq: 240), "클릭하기 전에 포인터가 손이 멈춘 곳까지 가 있어야 합니다.")
     }
 
+    /// A weak signal loses packets too, and TCP then holds back everything that follows the lost one.
+    func testAClickDoesNotWaitForALostTCPPacketWhenTheSignalIsWeak() async {
+        rig.network.narrowUplink(toPacketsPerSecond: 40)
+        for step in UInt32(1)...120 {
+            rig.connection.send(TrackedInputPacket(event: .mouseMove(x: Float(step) / 120, y: 0.5, seq: step)))
+            await rig.pause(1.0 / 60)
+        }
+        XCTAssertGreaterThan(rig.connection.uplinkPause(at: ProcessInfo.processInfo.systemUptime), 0, "길이 밀린 상태여야 합니다.")
+        rig.network.holdTCP(for: 2)
+        rig.connection.send(TrackedInputPacket(event: .mouseDown(button: 0, x: 1, y: 0.5, clickCount: 1)))
+        let isPressed = { [rig] in rig!.input.events.contains { if case .mouseDown = $0 { return true } else { return false } } }
+        let took = await rig.wait("클릭", atMost: 3, until: isPressed)
+        XCTAssertLessThan(took, 1)
+    }
+
     func testKeysDoNotWaitBehindTheirOwnCopies() async {
         rig.network.narrowUplink(toPacketsPerSecond: 25)
         await press(1...50, every: 0.08)

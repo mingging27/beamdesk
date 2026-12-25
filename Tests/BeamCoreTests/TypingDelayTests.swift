@@ -35,10 +35,12 @@ final class TypingDelayTests: XCTestCase {
         var weak = TypingSimulation.Network(oneWay: 0.035, jitter: 0.012, lossRate: 0.002)
         weak.narrowUplink = (40, 20...45)
         check(TypingSimulation(.pointing, on: weak, seconds: 70).run(), p95: 700, p99: 1_000)
+        check(TypingSimulation(.hammering, on: weak, seconds: 70).run(), p95: 1_100, p99: 1_700)
         check(TypingSimulation(.typing, on: weak, seconds: 70).run(), p95: 900, p99: 1_500)
         // Now even the acknowledgements that are only repeated in case one got lost take up a third of it.
         weak.narrowUplink = (25, 20...45)
         check(TypingSimulation(.pointing, on: weak, seconds: 70).run(), p95: 900, p99: 1_800)
+        check(TypingSimulation(.hammering, on: weak, seconds: 70).run(), p95: 2_700, p99: 4_000)
         check(TypingSimulation(.typing, on: weak, seconds: 70).run(), p95: 1_800, p99: 3_000)
     }
 

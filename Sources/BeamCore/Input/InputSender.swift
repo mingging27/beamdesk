@@ -8,7 +8,8 @@ import Foundation
 /// arrive, and over UDP, where every packet also repeats the ones before.
 ///
 /// While packets wait in line on the way to the Mac (`UplinkBacklog`), every packet makes the ones after it wait longer.
-/// Then clicks and keys go over TCP only, and movements become fewer.
+/// Then movements become fewer, and several clicks and keys share one UDP packet. When every click of a fast series was
+/// sent over UDP as well, the last ones waited for seconds.
 @MainActor
 final class InputSender {
     private struct Sent {
@@ -28,6 +29,7 @@ final class InputSender {
     private var nextNumber: UInt32 = 1
     /// The inputs with the numbers just before `nextNumber`, oldest first.
     private var recent: [Sent] = []
+    private var recentSentAt: TimeInterval = -.infinity
     private var isNextOnlyOverTCP = false
     private var heldMovement = HeldMovement()
 
@@ -91,7 +93,8 @@ final class InputSender {
             recent.removeAll()
         } else {
             recent.append(Sent(input: input, at: now))
-            if pause == 0 { sendRecent(at: now) }
+            // It takes up to twice the room of a ping.
+            if now - recentSentAt >= 2 * pause { sendRecent(at: now) }
         }
     }
 
@@ -99,6 +102,7 @@ final class InputSender {
         recent.removeAll { now - $0.at > Self.repeatFor }
         recent = recent.suffix(Self.mostRepeated)
         guard !recent.isEmpty else { return }
+        recentSentAt = now
         let numbered = NumberedInputs(first: nextNumber &- UInt32(recent.count), inputs: recent.map(\.input))
         session.sendDatagram(numbered.encodeInner())
     }

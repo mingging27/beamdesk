@@ -27,8 +27,8 @@ final class TypingSimulation {
         var wakeEvery: TimeInterval = 0.16
     }
 
-    /// Pointing is moving the mouse about and clicking.
-    enum Activity { case typing, scrolling, pointing }
+    /// Pointing is moving the mouse about and clicking. Hammering is clicking as fast as a hand can.
+    enum Activity { case typing, scrolling, pointing, hammering }
 
     struct Result {
         /// From the key press until its effect was on the screen, in milliseconds.
@@ -156,6 +156,7 @@ final class TypingSimulation {
         case .typing: type(from: 1)
         case .scrolling: scroll(from: 1)
         case .pointing: point(from: 1)
+        case .hammering: hammer(from: 1)
         }
         while let next = events.first, next.at <= duration + 3 {
             events.removeFirst()
@@ -303,6 +304,18 @@ final class TypingSimulation {
         }
     }
 
+    private func hammer(from start: TimeInterval) {
+        var time = start
+        while time < duration {
+            let end = min(duration, time + random(1.5...4))
+            while time < end {
+                at(time) { [unowned self] in self.press() }
+                time += random(0.12...0.17)
+            }
+            time += random(0.5...1.5)
+        }
+    }
+
     /// The whole picture changes with every refresh. Counts how old each change is when it becomes visible.
     private func scroll(from start: TimeInterval) {
         for gesture in stride(from: start, to: duration, by: 2) {
@@ -335,6 +348,7 @@ final class TypingSimulation {
 
     private var effects: [() -> Void] = []
     private var sentInputs: [(input: TrackedInputPacket, at: TimeInterval)] = []
+    private var inputsRepeatedAt: TimeInterval = -10
     private var lastInputAt: TimeInterval = -10
     private var lastPingAt: TimeInterval = -10
     private var pause: TimeInterval { backlog.pause(at: now) }
@@ -348,7 +362,7 @@ final class TypingSimulation {
         lastInputAt = now
         let numbered = NumberedInputs(first: UInt32(sentInputs.count), inputs: [input])
         sendTCP(bytes: 100) { [unowned self] in self.received(numbered) }
-        if pause == 0 { repeatInputs() }
+        if now - inputsRepeatedAt >= 2 * pause { repeatInputs() }
     }
 
     private func moveMouse() {
@@ -364,6 +378,7 @@ final class TypingSimulation {
     private func repeatInputs() {
         let recent = sentInputs.suffix(8).filter { now - $0.at <= 0.3 }
         guard !recent.isEmpty else { return }
+        inputsRepeatedAt = now
         let numbered = NumberedInputs(first: UInt32(sentInputs.count - recent.count + 1), inputs: recent.map(\.input))
         send(.up, bytes: 120 + 15 * recent.count) { [unowned self] in self.received(numbered) }
     }
