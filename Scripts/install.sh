@@ -54,7 +54,7 @@ install_mac() {
     fi
     # 응용 프로그램 폴더에 설치해 Spotlight·앱 검색에서 바로 실행할 수 있게 한다.
     rm -rf "$MAC_APP_DST"
-    ditto "$MAC_APP_SRC" "$MAC_APP_DST"
+    run "맥 앱 설치" mac-install ditto "$MAC_APP_SRC" "$MAC_APP_DST"
     "$LSREGISTER" -u "$PWD/$MAC_APP_SRC" > /dev/null 2>&1 || true
     "$LSREGISTER" -f "$MAC_APP_DST" > /dev/null 2>&1 || true
     mdimport "$MAC_APP_DST" > /dev/null 2>&1 || true
