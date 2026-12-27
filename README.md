@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0B1D3A,100:2F6FED&height=190&section=header&text=BeamDesk&fontSize=46&fontColor=ffffff&desc=%EC%BD%94%EB%94%A9%20%EC%9A%A9%EB%8F%84%EC%97%90%20%EB%A7%9E%EC%B6%B0%20%EB%94%9C%EB%A0%88%EC%9D%B4%EB%A5%BC%20%EC%A4%84%EC%9D%B8%20iPad%20%E2%86%92%20Mac%20%EC%9B%90%EA%B2%A9%20%EC%A0%91%EC%86%8D%20%EC%95%B1&descSize=17&descAlignY=72" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0B1D3A,100:2F6FED&height=190&section=header&text=BeamDesk&fontSize=46&fontAlignY=36&fontColor=ffffff&desc=%EC%BD%94%EB%94%A9%20%EC%9A%A9%EB%8F%84%EC%97%90%20%EB%A7%9E%EC%B6%B0%20%EB%94%9C%EB%A0%88%EC%9D%B4%EB%A5%BC%20%EC%A4%84%EC%9D%B8%20iPad%20%E2%86%92%20Mac%20%EC%9B%90%EA%B2%A9%20%EC%A0%91%EC%86%8D%20%EC%95%B1&descSize=17&descAlignY=58" width="100%"/>
 
-**코딩 용도에 맞춰 딜레이를 줄인 iPad → Mac 원격 접속 앱**
+**밀린 화면은 버리고 최신 화면만 보내서, 밖에서도 iPad로 맥을 바로 다룰 수 있게 만든 개인 프로젝트**
 
 <br/>
 
@@ -51,19 +51,19 @@ RustDesk로 iPad에서 맥에 접속했더니, 클릭하면 **맥은 바로 반�
 ```mermaid
 flowchart LR
     subgraph MAC["💻 맥"]
-        CAP["화면 캡처<br/>ScreenCaptureKit"] --> SLOT["최신 한 장만 대기"]
-        SLOT --> ENC["압축<br/>VideoToolbox HEVC"]
+        direction TB
+        CAP["화면 캡처<br/>ScreenCaptureKit"] --> SLOT["최신 한 장만 대기"] --> ENC["압축<br/>VideoToolbox HEVC"]
         RUN["입력 실행<br/>CGEvent"]
     end
     subgraph PAD["📱 iPad"]
-        REC["조각 맞추기<br/>FEC · 재요청"] --> DEC["압축 풀기<br/>VideoToolbox"]
-        DEC --> DRAW["표시<br/>Metal"]
+        direction TB
+        REC["조각 맞추기<br/>FEC · 재요청"] --> DEC["압축 풀기<br/>VideoToolbox"] --> DRAW["표시<br/>Metal"]
         INP["터치 · 마우스 · 키보드"]
     end
-    ENC -- "영상 (UDP)" --> REC
-    REC -. "받은 번호 회신 (ACK)" .-> SLOT
-    INP -- "클릭 · 키 (TCP + UDP)" --> RUN
-    INP -- "이동 · 스크롤 (UDP)" --> RUN
+    MAC -- "영상 (UDP)" --> PAD
+    PAD -. "받은 번호 회신 (ACK)" .-> MAC
+    PAD -- "클릭 · 키 (TCP + UDP)" --> MAC
+    PAD -- "이동 · 스크롤 (UDP)" --> MAC
 ```
 
 오가는 내용은 모두 종단간 암호화해요. 파일별 역할과 지켜야 하는 규칙은 [ARCHITECTURE.md](ARCHITECTURE.md)에 정리했어요.
