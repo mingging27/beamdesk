@@ -9,7 +9,7 @@
 
 ## 한 번에 하는 실기 테스트 (약 20분)
 
-**준비.** `./Scripts/check_all.sh --full` 통과 → 맥 앱 빌드·실행 → Xcode에서 iPad 앱 설치 → QR 페어링 ([README](README.md) 1, 2번).
+**준비.** `./Scripts/check_all.sh --full` 통과 → 맥 앱 빌드·실행 → Xcode에서 iPad 앱 설치 → QR 페어링 ([설치와 사용 안내](docs/setup-guide.md) 1, 2번).
 도구 막대의 막대그래프 버튼으로 HUD(화면 왼쪽 위 숫자)를 켜 두고, 표시된 곳에서 스크린샷만 찍으면 된다. 이상한 점은 번호와 함께 한 줄씩 적는다.
 
 ### A. 집 Wi-Fi (8분)
